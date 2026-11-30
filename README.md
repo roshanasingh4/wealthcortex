@@ -1,6 +1,6 @@
 # WealthCortex
 
-An open-source portfolio and wealth management platform, in the spirit of WealthSpectrum.
+An open-source version of WealthSpectrum — a portfolio and wealth management platform.
 
 ## Status
 
