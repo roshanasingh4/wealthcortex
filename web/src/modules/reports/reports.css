@@ -1,0 +1,220 @@
+/* Reports screens. Colours, sizes and spacing come from ui/tokens.css. */
+
+.wc-toolbar > .reports-search {
+  width: 300px;
+}
+
+/* Catalogue: a ruled list per category */
+.reports-category {
+  padding-bottom: var(--wc-2);
+  border-bottom: 1px solid var(--wc-ink);
+  font-size: var(--wc-text-lg);
+}
+
+.reports-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  border-top: 0;
+}
+
+.reports-list__item {
+  display: grid;
+  grid-template-columns: minmax(200px, 300px) 1fr;
+  gap: var(--wc-1) var(--wc-6);
+  align-items: baseline;
+  padding: var(--wc-2) var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.reports-list__item:last-child {
+  border-bottom: 0;
+}
+
+.reports-list__name {
+  font-weight: 560;
+}
+
+.reports-list__desc {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+}
+
+@media (max-width: 720px) {
+  .reports-list__item {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Run page */
+.reports-form {
+  max-width: 1080px;
+}
+
+.reports-form__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+  margin-top: var(--wc-4);
+  padding-top: var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}
+
+.reports-form__gap {
+  flex: 1;
+}
+
+.reports-coverage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2) var(--wc-3);
+  margin-bottom: var(--wc-4);
+  font-size: var(--wc-text-sm);
+}
+
+.reports-coverage--edit > .wc-input {
+  width: 200px;
+}
+
+.reports-coverage--edit > .wc-ref {
+  width: 280px;
+}
+
+.reports-split {
+  max-width: 320px;
+  margin-top: var(--wc-4);
+}
+
+/* Result: ledger-style tables */
+.reports-result {
+  margin-top: var(--wc-6);
+}
+
+.reports-result.is-stale {
+  opacity: 0.55;
+}
+
+.reports-result__head {
+  margin-bottom: var(--wc-4);
+  padding-bottom: var(--wc-2);
+  border-bottom: 1px solid var(--wc-ink);
+}
+
+.reports-result__title {
+  font-size: var(--wc-text-xl);
+  font-stretch: var(--wc-title-stretch);
+}
+
+.reports-section {
+  margin-bottom: var(--wc-6);
+}
+
+.reports-section__group {
+  margin: var(--wc-8) 0 var(--wc-3);
+  padding-bottom: var(--wc-1);
+  border-bottom: 1px solid var(--wc-rule-strong);
+  font-size: var(--wc-text-lg);
+}
+
+.reports-section:first-of-type .reports-section__group {
+  margin-top: 0;
+}
+
+.reports-section__title {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-md);
+  font-weight: 620;
+}
+
+/* A group heading or a subtotal inside the body of a table. */
+.reports-cell--heading,
+.reports-cell--subtotal {
+  font-weight: 620;
+}
+
+.reports-table tbody tr:has(.reports-cell--subtotal) td {
+  border-top: 1px solid var(--wc-ink);
+  border-bottom-color: var(--wc-rule-strong);
+}
+
+.reports-table tbody tr:has(.reports-cell--heading) td {
+  background: var(--wc-paper);
+}
+
+.reports-notes {
+  max-width: 96ch;
+  margin: 0;
+  padding-left: var(--wc-5);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+  list-style: decimal;
+}
+
+.reports-notes li + li {
+  margin-top: var(--wc-1);
+}
+
+/* Packs */
+.reports-pack-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-surface);
+}
+
+.reports-pack-item {
+  padding: var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.reports-pack-item:last-child {
+  border-bottom: 0;
+}
+
+.reports-pack-item__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+  margin-bottom: var(--wc-2);
+}
+
+.reports-pack-item__name {
+  flex: 1;
+  min-width: 160px;
+  font-weight: 620;
+}
+
+.reports-pack-add {
+  display: flex;
+  align-items: center;
+  gap: var(--wc-2);
+  margin-top: var(--wc-3);
+}
+
+.reports-pack-add > .wc-input {
+  max-width: 360px;
+}
+
+.reports-row-actions {
+  display: inline-flex;
+  gap: var(--wc-1);
+}
+
+.reports-runbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2) var(--wc-3);
+  margin-bottom: var(--wc-3);
+  font-size: var(--wc-text-sm);
+}
+
+.reports-runbar > .wc-input {
+  width: 240px;
+}

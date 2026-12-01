@@ -1,0 +1,271 @@
+# reports
+
+Lists, runs, renders, exports, stores, packs and schedules reports. A report itself is a small definition
+registered with `registerReport` from `lib/reports.js`; any module can add its own (see
+[How to add a report](#how-to-add-a-report)). This module registers the core set in `definitions/`.
+
+Files: `runner.js` (validation, coverage, roles, normalising), `format.js` (formatting by column type),
+`export/` (`csv.js`, `xlsx.js`, `pdf.js`, `index.js`), `bond.js` (pure fixed-income arithmetic), `store.js`
+(library and packs), `schedule.js` (next-run arithmetic, run-due, timer), `definitions/` (core reports),
+`index.js` (routes; re-exports the service functions), `testing.js` (the sample book used by the tests).
+
+Tables (migration `065_reports.sql`): `report_run`, `report_pack`, `report_pack_item`, `report_schedule`.
+
+## The result every report produces
+
+`runReport` returns, and every exporter and the screen consume:
+
+```js
+{
+  code, title, subtitle, category,
+  coverage_label,                    // 'All clients', a family group's name, ... (null when the report has no coverage)
+  coverage: { scope_kind, scope_id },
+  consolidate_by,                    // the level it was split by, or null
+  generated_at,                      // ISO timestamp
+  params,                            // the resolved parameters, defaults filled in
+  sections: [{ title, group?, columns: [{ key, label, type, signed? }], rows, totals }],
+  groups?: [{ key, label, sections }],   // only when split: the same sections, one group per entity
+  notes: [],                         // footnotes
+  row_count,
+}
+```
+
+- A definition that returns top-level `columns` / `rows` / `totals` becomes one untitled section.
+- Column types: `text`, `date`, `integer`, `quantity`, `price`, `money`, `percent`. A column may add
+  `signed: true` (gains, losses, flows): the screen colours it by sign.
+- `totals` is keyed by column key. It may put a label in a text column (`{ name: 'Net profit', amount }`);
+  when it does not, exporters and the screen print "Total" in the first column.
+- A row may carry `_style: 'heading'` (a group heading inside the table) or `_style: 'subtotal'`. Both print
+  bold; a subtotal gets a rule above it. Use them for one table with groups (the appraisal, profit and loss);
+  use several sections for separate tables (capital gains short term / long term).
+
+## How to add a report
+
+1. In your own module folder, create a file that calls `registerReport` and import it from your module's
+   `index.js` (importing is what registers it). Do not add files to this module.
+
+```js
+import { registerReport } from '../../lib/reports.js';
+import { myFeeRows } from './service.js';
+
+registerReport({
+  code: 'fee-invoices',                 // unique, kebab-case; it is the URL: /reports/fee-invoices
+  name: 'Fee invoices',
+  category: 'Fees',                     // Appraisal | Accounting | Income and gains | Performance | Fixed income |
+                                        // Allocation | Management | Fees | Fund | Compliance | Operations
+  description: 'One line shown in the catalogue',
+  coverage: true,                       // false when the report is not about a set of accounts
+  splittable: true,                     // optional: may be run once per account / owner / family group / strategy
+  roles: ['operations'],                // optional: only these roles (admin always) see and run it
+  params: [
+    { name: 'from', label: 'From', type: 'date', required: true, default: 'fy_start' },
+    { name: 'to', label: 'To', type: 'date', required: true, default: 'processing_date' },
+    { name: 'status', label: 'Status', type: 'select', options: [{ value: 'open', label: 'Open' }] },
+    { name: 'top_n', label: 'Rows', type: 'integer', default: 20, min: 1, max: 500 },
+  ],
+  async run(db, { accountIds, params, user, coverage }) {
+    const rows = await myFeeRows(db, accountIds, params.from, params.to);
+    return {
+      title: 'Fee invoices',
+      subtitle: `${params.from} to ${params.to}`,
+      columns: [
+        { key: 'account_code', label: 'Account' },
+        { key: 'invoice_date', label: 'Date', type: 'date' },
+        { key: 'amount', label: 'Amount', type: 'money' },
+      ],
+      rows,
+      totals: { amount: '…' },
+      notes: ['Amounts include tax.'],
+    };
+  },
+});
+```
+
+2. What you get for free: it appears in `GET /api/reports` and on the catalogue screen, gets a parameter form,
+   runs on screen, exports to PDF / XLSX / CSV, can be put in packs and schedules, and lands in the library.
+
+Rules for `run`:
+
+- `accountIds` is already resolved from the coverage and limited to what the user may see; never widen it.
+  With `splittable` and a `consolidate_by`, `run` is called once per entity with that entity's accounts
+  (`coverage.group = { key, label }`), so write it for "these accounts" and it splits by itself.
+- `params` are validated and typed before `run` is called: dates are `'YYYY-MM-DD'` strings, `integer` and
+  `ref` are numbers, `decimal` a string, `boolean` a boolean, absent optional values are `null`.
+  A `from` after `to` is rejected for you.
+- Param types: `text`, `integer` (optional `min`, `max`), `decimal`, `date`, `boolean`, `select` (`options`),
+  `ref` (`resource`: a CRUD resource name, e.g. `'securities'`). Add `help` for a line under the field.
+- Date defaults: a literal date, or `'processing_date'` (the firm's processing date, else today),
+  `'month_start'`, `'fy_start'` (1 April) and `'year_ago'`. The last three are worked out from the report's
+  own as-of date: its `as_of` parameter, else `to`, else the processing date. So name your parameters
+  `as_of`, or `from` and `to`; the file name, the screen and the scheduler rely on those names too.
+- Return decimals as strings and do the arithmetic with `lib/money.js`. Keep `run` thin: call your module's
+  service functions and shape the table.
+- Reports only read. Never write from `run`; it is called by exports, packs and the scheduler.
+- Test it by calling `runReport(db, code, params, user)` from `modules/reports/runner.js` in your own tests
+  (add `reports` to `WC_ONLY_MODULES` only if you need the routes).
+
+## Routes
+
+| Route | Roles | Result |
+|---|---|---|
+| `GET /api/reports` | any | `{ categories: [{ category, reports: [{ code, name, category, description, coverage, splittable, roles, params }] }], defaults: { processing_date, month_start, fy_start, year_ago }, consolidate_levels, formats }`. Only reports the user's roles allow. Categories come in the standard order |
+| `GET /api/reports/:code` | any | One definition plus `defaults`; 404 when unknown or not allowed |
+| `POST /api/reports/:code/run` | per report | Body: the report's params plus `scope_kind`, `scope_id`, `consolidate_by` (`account`, `owner`, `family_group`, `strategy`, `firm`). Returns the JSON result. With `format` = `csv`, `xlsx` or `pdf` (body or query) it stores a `report_run` and returns the file (`Content-Disposition: attachment; filename="<title>_<coverage>_<date>.<ext>"`, header `X-Report-Run-Id`) |
+| `GET /api/reports/:code/run?…` | per report | The same, with everything in the query string. The web app uses this for downloads |
+| `GET /api/reports/runs?code&requested_by&status&from&to&page&pageSize` | any | Library: `{ rows, total, page, pageSize }`, newest first, without file bytes. `from` / `to` filter on the day generated. Admin and operations see every run; everyone else sees their own |
+| `GET /api/reports/runs/:id/download` | owner, admin, operations | The stored file |
+| `DELETE /api/reports/runs/:id` | owner, admin, operations | 204 |
+| `GET /api/report-packs`, `GET /api/report-packs/:id` | any | Packs with their ordered `items: [{ position, report_code, report_name, params, available }]` |
+| `POST /api/report-packs`, `PUT /api/report-packs/:id`, `DELETE …` | admin, operations, relationship_manager, fund_manager, compliance | Body `{ name, description?, active?, items: [{ report_code, params }] }`; `PUT` replaces the items in the order given. 400 with `details` paths like `items.1.params.top_n` |
+| `POST /api/report-packs/:id/run` | any (needs every report's role) | Body `{ scope_kind, scope_id, output }`. `merged`: one PDF with every report for the coverage. `per_account`: one merged PDF per account in the coverage. 201 `{ output, runs: [{ id, file_name, coverage_label, account_id? }], run_ids }`; fetch the files from the library |
+| `GET /api/report-schedules`, `GET …/:id` | any | Schedules with `report_name` or `pack_name`, `coverage_label`, `last_run_at`, `last_status`, `last_error`, `next_run_at` |
+| `POST /api/report-schedules`, `PUT …/:id`, `DELETE …/:id` | admin, operations | Body `{ name, report_code \| report_pack_id, params?, scope_kind, scope_id, frequency, run_day, format, output, active }` |
+| `POST /api/report-schedules/:id/pause`, `…/resume` | admin, operations | Sets `active`; a paused schedule has no `next_run_at` |
+| `POST /api/report-schedules/run-due` | admin, operations | Runs every active schedule due now. `{ job_run_id, due, succeeded, failed, runs: [{ schedule_id, name, status, run_ids, error }] }` |
+
+Errors follow the usual shape: 400 `validation` with one `details` entry per bad parameter, 403 when the
+report is restricted to other roles, 404 for an unknown report, run, pack or schedule.
+
+## Behaviour to know
+
+- **Validation happens before anything is stored.** A download with a bad parameter returns 400 and leaves
+  no `report_run`. Scheduled runs that fail are stored with `status = 'failed'` and the error.
+- **Files are kept in the database** (`report_run.file`, `bytea`). Nothing prunes the library; delete runs
+  from the screen or with the route.
+- **Formats.** PDF: A4, landscape when any table has more than six columns; firm name (first `firm` row),
+  title, period, coverage and generation time; ruled tables with right-aligned numerals; the column header is
+  repeated after each page break; totals with a double rule; numbered footnotes; "Page n of m" and the
+  `report_footer` parameter on every page. XLSX: one sheet per section (bold frozen header, typed cells,
+  totals row, fitted widths) plus an "About" sheet. CSV: one file, sections one after another, each under a
+  title row; values are plain (`1234567.50`, ISO dates) so the file can be read back by a program.
+- **Number formats** (`format.js`): money 2 dp with Indian grouping (`12,34,567.50`), quantity up to 4 dp
+  trimmed, price 2 to 4 dp, percent 2 dp with a `%` sign (values are already in percent), dates `12 Mar 2026`.
+- **Schedules** fire at 01:00 UTC on the day they are due: `daily`; `weekly` on `run_day` 0 (Sunday) to 6;
+  `monthly` on `run_day` 1 to 31, which falls on the last day of a shorter month; `quarterly` on that day of
+  January, April, July and October. A schedule stores no dates: each run uses the report's defaults for the
+  day it runs. It runs as the user who created it (`run_as`), with that user's coverage limits and roles; if
+  that user is deactivated the run fails and says so. A schedule for a pack always produces PDF.
+- **Timer.** `register` starts an in-process timer that calls run-due every five minutes, unless
+  `process.env.VITEST` or `WC_DISABLE_SCHEDULER` is set. With several server processes, set
+  `WC_DISABLE_SCHEDULER` on all but one. Each run-due call that finds something due (and every call through
+  the route) records a `job_run` row named `report_schedules`.
+
+## Exported functions
+
+From `modules/reports/index.js` (or the file named).
+
+```js
+// runner.js
+runReport(db, code, rawParams, user)        // -> the normalised result above. 400 / 403 / 404 as HttpError
+resolveParams(db, def, raw)                 // -> validated params with defaults; throws 400 with details
+coerceParam(param, raw)                     // -> { value } | { error }
+catalogue(user)                             // -> [{ category, reports }] the user may run
+resolvedDefaults(db)                        // -> { processing_date, month_start, fy_start, year_ago }
+processingDate(db)                          // -> firm.processing_date, else today
+consolidationGroups(db, accountIds, by)     // -> [{ key, label, accountIds }]
+canRun(def, user)                           // role check for a definition
+sectionsOf(rawResult)                       // raw run() output -> normalised sections
+CONSOLIDATE_LEVELS, CATEGORY_ORDER, DATE_DEFAULTS, STANDARD_KEYS
+
+// export/index.js
+exportReport(result, format, ctx)           // -> Promise<Buffer>; format 'csv' | 'xlsx' | 'pdf'; PDF also takes an array of results
+exportContext(db)                           // -> { firmName, footer } for the PDF
+fileName(result, format, label?)            // -> 'holdings-statement_sample-family_2025-03-31.pdf'
+renderCsv(result) / renderXlsx(result) / renderPdf(results, ctx)
+pdfPageCount(buffer)                        // pages in a PDF made by renderPdf
+FORMATS                                     // { csv: { ext, contentType }, xlsx, pdf }
+
+// format.js
+formatMoney(v) formatQuantity(v) formatPrice(v) formatPercent(v) formatInteger(v) formatDate(v) formatDateTime(v)
+formatCell(value, type)                     // text for a cell by column type
+plainCell(value, type)                      // the CSV form
+groupIndian(digits) formatNumber(v, { minDp, maxDp }) labelledTotals(section) slug(text)
+
+// store.js
+generateRun(db, code, rawParams, format, user, { scheduleId?, packId?, recordFailure? })   // run + export + store -> { id, file_name, content_type, buffer, result }
+generatePackRuns(db, packId, { scope_kind, scope_id, output }, user, { scheduleId? })      // -> [{ id, file_name, coverage_label, account_id? }]
+listRuns(db, filters, user) getRun(db, id, user) deleteRun(db, id, user) seesAllRuns(user)
+listPacks(db) getPack(db, id) savePack(db, id | null, { name, description, active, items }, user)   // savePack inside withTx
+validatePackItems(db, items, user)
+
+// schedule.js
+nextRunAt({ frequency, run_day }, after = new Date())   // -> Date, strictly after `after` (pure)
+firesOn(schedule, day)                                  // does it fire on this UTC day (pure)
+runDueSchedules(db, now = new Date(), user = null)      // what the route and the timer call
+startScheduler(db, { intervalMs, log }) stopScheduler()
+FREQUENCIES, RUN_HOUR_UTC
+
+// bond.js (pure)
+yieldToMaturity({ price, face, couponRate, frequency, settle, maturity, redemption?, issue? })   // -> '7.7412' (percent) | null
+couponDates({ maturity, frequency, after, until })                                              // -> ['2025-07-01', ...]
+projectCashFlows({ security, quantity, schedule, after, until, unitPrincipal? })                // -> [{ date, kind, amount }]
+
+// definitions/appraisal.js
+positionLines(db, accountIds, asOf)   // holdings plus cash, other assets, payables: rows whose `value` adds up to net value
+mergeBySecurity(rows)                 // one line per security across accounts
+```
+
+## Core reports
+
+| Category | Code | Parameters | Notes |
+|---|---|---|---|
+| Appraisal | `holdings` | `as_of` | Per account and security, with a cash line; weights are of net value and add up to 100 |
+| | `portfolio-appraisal` | `as_of`, `group_by` (`asset_class`, `security_type`, `sector`) | One table with a heading and a subtotal per group; the same security in several accounts is one line |
+| | `diversification` | `as_of` | Sections by asset class and by sector |
+| | `portfolio-summary` | `as_of` | One line per account |
+| | `top-holdings` | `as_of`, `top_n` | Cash is not ranked but is part of the weight base |
+| | `whole-wealth` | `as_of` | Adds `held_away_asset` rows (valued on or before the date) of the owners in the coverage |
+| Accounting | `transaction-statement` | `from` (month start), `to`, `family`, `type` | Posted transactions only |
+| | `bank-book` | `from` (month start), `to` | One section per account with opening and closing balance |
+| | `security-ledger` | `from`, `to`, `security_id` | |
+| | `capital-register` | `from`, `to` | |
+| | `open-lots` | `as_of` | |
+| | `trial-balance` | `as_of` | |
+| | `profit-loss` | `from`, `to` | |
+| | `balance-sheet` | `as_of` | Investments at cost, market value in a footnote |
+| | `brokerage-summary` | `from`, `to` | By `txn.broker_id`; purchases and sales that moved cash |
+| | `corporate-benefits` | `from`, `to` | Dividends and interest on securities, plus any transaction of the corporate action family or with `source = 'corporate_action'` (signed quantity) |
+| Income and gains | `capital-gains` | `from` (financial year start), `to` | Sections Short term, Long term, Summary |
+| | `dividend-statement`, `interest-statement` | `from`, `to` | |
+| | `expense-statement` | `from`, `to` | With a summary by kind |
+| | `tds-summary` | `from`, `to` | Tax deducted on income plus `TDS` transactions |
+| | `lots-turning-long-term` | `as_of`, `days` (90) | Long term on acquisition date + threshold + 1 day, thresholds from `termThresholds` |
+| Fixed income | `fixed-income-portfolio` | `as_of` | Debt, deposit and discounted holdings with yield to maturity |
+| | `maturity-ladder` | `as_of` | Buckets by maturity year |
+| | `projected-cash-flows` | `as_of` | Next 12 months, from `debt_schedule` when recorded, else from coupon terms |
+| Management | `aum` | `as_of`, `by` (`strategy`, `relationship_manager`, `distributor`, `service_type`) | Roles: operations, fund_manager, relationship_manager, compliance (all Management reports) |
+| | `top-clients` | `as_of`, `level` (`family_group`, `owner`, `account`), `top_n` | |
+| | `new-accounts-flows` | `from` (month start), `to` | |
+| | `client-master` | `status` | |
+| | `account-anniversaries` | `as_of`, `days` (30) | Inception anniversaries of active and suspended accounts |
+| Operations | `missing-prices` | `as_of` | `findStalePrices` limited to securities held in the coverage |
+| | `negative-cash` | `as_of` | |
+| | `reversed-transactions` | `from` (month start), `to` | Roles: operations, checker, compliance. Reason and user from `audit_log` |
+
+All except `bank-book`, `security-ledger`, `capital-register`, `portfolio-summary`, `whole-wealth`,
+`brokerage-summary`, `corporate-benefits`, the Management reports and the Operations reports are `splittable`.
+
+## Known limits
+
+- Yield to maturity is for plain fixed-coupon instruments: it takes the price as clean, ignores call and put
+  dates, floating rates and day-count conventions other than actual days in the coupon period, and uses cost
+  per unit when a holding has no price.
+- `debt_schedule.amount` is read as an amount per unit held; a coupon row without an amount pays
+  face x rate / frequency. Projected cash flows are before tax.
+- Excel cells are numbers, so figures beyond 15 significant digits lose precision there (PDF and CSV do not).
+  XLSX uses the `#,##0.00` number format; grouping then follows the reader's Excel settings rather than
+  Indian grouping.
+- PDFs use the built-in Helvetica, which covers Latin-1 only: other characters are replaced (a rupee sign
+  becomes "Rs", anything else "?"). Long text is cut to the column width with "...".
+- A report runs in the request that asked for it; there is no queue. A very large firm-wide run holds the
+  request open, and a per-account pack runs the accounts one after another.
+- `per_account` produces separate files, not a zip (no zip library is installed).
+- No e-mail delivery and no password-protected output yet.
+- The scheduler has no missed-run catch-up beyond one run: after downtime a schedule runs once, then moves
+  to its next date.
+
+## Tests
+
+```
+WC_TEST_DB=wealthcortex_test_reports WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,reports WC_MIGRATION_PREFIXES=00,06 npx vitest run src/modules/reports
+```
