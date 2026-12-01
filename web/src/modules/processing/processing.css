@@ -1,0 +1,109 @@
+/* Daily processing. Colours, sizes and spacing come from ui/tokens.css. */
+
+.processing__calendar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.processing__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 52px;
+  padding: 0;
+  border: 1px solid var(--wc-rule);
+  border-bottom-width: 3px;
+  border-radius: var(--wc-radius);
+  background: var(--wc-surface);
+  color: var(--wc-ink);
+  font: inherit;
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.processing__day:hover {
+  background: var(--wc-hover);
+}
+
+.processing__day:focus-visible {
+  outline: var(--wc-focus);
+  outline-offset: 1px;
+}
+
+.processing__day-name {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+}
+
+.processing__day--done {
+  border-bottom-color: var(--wc-green);
+}
+
+.processing__day--failed {
+  border-bottom-color: var(--wc-brick);
+}
+
+.processing__day--partial,
+.processing__day--running {
+  border-bottom-color: var(--wc-rule-strong);
+}
+
+.processing__day--closed {
+  background: var(--wc-paper);
+  color: var(--wc-muted);
+}
+
+.processing__day.is-selected {
+  border-color: var(--wc-ink);
+  border-bottom-color: var(--wc-ink);
+  background: var(--wc-green-tint);
+}
+
+.processing__legend {
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-xs);
+}
+
+.processing__phase {
+  margin: 0 0 var(--wc-2);
+  font-size: var(--wc-text-lg);
+  font-weight: 600;
+}
+
+.processing__notice {
+  max-width: 860px;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.processing__notice--error {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.processing__error {
+  display: block;
+  color: var(--wc-brick-strong);
+}
+
+.processing__details {
+  margin: var(--wc-1) 0 0;
+  padding-left: var(--wc-4);
+  list-style: disc;
+  font-size: var(--wc-text-sm);
+}
+
+.processing__range {
+  display: flex;
+  gap: var(--wc-4);
+}

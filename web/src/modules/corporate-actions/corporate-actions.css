@@ -1,0 +1,60 @@
+/* Corporate action screens. Colours, sizes and spacing come from ui/tokens.css. */
+
+.wc-toolbar > .corporate-actions__security {
+  width: 260px;
+}
+
+.corporate-actions__form {
+  max-width: 860px;
+  padding: var(--wc-5);
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+}
+
+.corporate-actions__explain {
+  max-width: 860px;
+  padding: var(--wc-3) var(--wc-4);
+  border-left: 3px solid var(--wc-green);
+  background: var(--wc-green-tint);
+  font-size: var(--wc-text-md);
+  line-height: var(--wc-leading);
+}
+
+.corporate-actions__explain-label {
+  display: block;
+  margin-bottom: var(--wc-1);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+}
+
+.corporate-actions__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-4);
+  margin-top: var(--wc-6);
+  padding-top: var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}
+
+.corporate-actions__notice {
+  max-width: 860px;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.corporate-actions__notice--error {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.corporate-actions__error {
+  color: var(--wc-brick-strong);
+}
+
+.corporate-actions__summary {
+  margin-top: var(--wc-3);
+}
