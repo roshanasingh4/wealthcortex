@@ -38,7 +38,10 @@ export async function migrate(dbConfig = config.db, { log = () => {} } = {}) {
     await client.query('select pg_advisory_lock(727274)');
     await client.query('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())');
     const done = new Set((await client.query('select name from schema_migrations')).rows.map((r) => r.name));
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+    // WC_MIGRATION_PREFIXES=00,02 applies only files whose number starts with one of those two digits
+    // (00x foundation, 02x fees, ...). Used when several people test in parallel; leave unset normally.
+    const prefixes = process.env.WC_MIGRATION_PREFIXES ? process.env.WC_MIGRATION_PREFIXES.split(',').map((s) => s.trim()) : null;
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).filter((f) => !prefixes || prefixes.includes(f.slice(0, 2))).sort();
     for (const f of files) {
       if (done.has(f)) continue;
       const sql = expand(fs.readFileSync(path.join(dir, f), 'utf8'));

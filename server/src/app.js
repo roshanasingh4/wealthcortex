@@ -13,6 +13,8 @@ export async function loadModules() {
   const names = fs.readdirSync(modulesDir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(modulesDir, d.name, 'index.js')))
     .map((d) => d.name)
+    // WC_ONLY_MODULES=org,admin,fees limits what is loaded (used when several people test in parallel).
+    .filter((name) => !process.env.WC_ONLY_MODULES || process.env.WC_ONLY_MODULES.split(',').map((s) => s.trim()).includes(name))
     .sort();
   const mods = [];
   for (const name of names) {
