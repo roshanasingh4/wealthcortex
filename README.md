@@ -1,13 +1,89 @@
 # WealthCortex
 
-An open-source version of WealthSpectrum — a portfolio and wealth management platform.
+An open-source version of WealthSpectrum — a portfolio and wealth management platform for
+portfolio managers, alternative funds, advisors and family offices.
+
+WealthCortex is an independent project. It is not affiliated with or endorsed by the
+makers of WealthSpectrum.
+
+## What it does
+
+- **Clients**: family group → owner → account, with KYC details, holders, nominees, bank and
+  custody links, commitments and drawdowns, and an account lifecycle.
+- **Securities**: equities, mutual funds, bonds, deposits, discounted paper, futures and
+  options, with prices, ratings, custom classification and benchmarks.
+- **Transactions**: fast entry with a live preview of cash, tax lots and ledger entries;
+  batch entry; reversal and amendment.
+- **Accounting**: double-entry ledger, tax lots (FIFO, LIFO, average, highest cost),
+  realized gains split short and long term, bank book, trial balance, P&L, balance sheet.
+- **Valuation and performance**: holdings for any past date, time-weighted and
+  money-weighted returns, benchmark comparison, contribution, attribution, risk, composites.
+- **Corporate actions**: dividends, bonus, split, merger, demerger, rights, redemption and
+  more, applied across every holder with preview and reversal.
+- **Fees**: management and performance fee templates, fee runs, invoices, credit notes.
+- **Imports and reconciliation**: file uploads with column mapping, validation and
+  approval; holdings, cash and transaction reconciliation against custodian files.
+- **Trading**: model portfolios, rebalancing, order book with pre-trade checks, block
+  deals and allocation, systematic plans.
+- **Compliance**: investment constraints, breach review, regulatory working reports.
+- **Funds**: unitized funds with NAV, unit holder register and investor statements.
+- **Reports**: a catalogue of reports with PDF, Excel and CSV output, packs and schedules.
+- **Operations**: start-of-day and end-of-day processing, alerts, maker-checker approvals,
+  audit trail, role-based access limited to a user's own clients.
+
+See [docs/spec.md](docs/spec.md) for the functional spec, [docs/data-model.md](docs/data-model.md)
+for the original data model sketch, and [docs/architecture.md](docs/architecture.md) for
+how the code is organised.
+
+## Run it locally
+
+You need Node.js 20 or later and PostgreSQL 14 or later.
+
+```bash
+npm install
+```
+
+Create the database and tables. With a local PostgreSQL where your OS user can create
+databases, the defaults work; otherwise copy `.env.example` to `.env` and export the
+values, or start the bundled database with `docker compose up -d db`.
+
+```bash
+npm run db:setup
+```
+
+Load the demo firm (invented clients, securities, two years of prices and activity):
+
+```bash
+npm run db:seed
+```
+
+Start the API (port 4000) and the web app (port 5173):
+
+```bash
+npm run dev
+```
+
+Open http://localhost:5173 and sign in with one of the demo users printed by the seed
+command.
+
+## Tests
+
+The backend tests need PostgreSQL; they create and migrate their own database
+(`wealthcortex_test` by default).
+
+```bash
+npm test
+```
+
+## Project layout
+
+```
+server/   Node + Express API, PostgreSQL migrations, one folder per module
+web/      React app (Vite), one folder per module, shared design system in src/ui
+docs/     spec, data model, architecture and module guide
+```
 
 ## Status
 
-Early days — the project is just getting started.
-
-## Goals
-
-- Portfolio accounting across asset classes
-- Performance and holdings reporting
-- Client and advisor views
+Early and moving fast. Do not use it for real client money without your own review and
+testing. All sample data in this repository is invented.
