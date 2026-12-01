@@ -46,6 +46,14 @@ export async function createApp() {
   for (const mod of mods) for (const def of mod.resources || []) registerResource(router, def);
   for (const mod of mods) if (mod.register) await mod.register(router, ctx);
 
+  router.get('/meta/context', async (req, res, next) => {
+    try {
+      const { rows } = await dbApi.query('select name, short_name, base_currency, processing_date from firm order by id limit 1');
+      res.json(rows[0] ?? { name: null, short_name: null, base_currency: 'INR', processing_date: null });
+    } catch (err) {
+      next(err);
+    }
+  });
   router.get('/meta/resources', (req, res) => res.json(allResources().map(publicResource)));
   router.use((req, res, next) => next(new HttpError(404, 'not_found', `No such endpoint: ${req.method} ${req.originalUrl.split('?')[0]}`)));
 

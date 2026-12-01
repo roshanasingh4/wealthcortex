@@ -1,0 +1,101 @@
+.wc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wc-2);
+  height: var(--wc-control-h);
+  padding: 0 var(--wc-3);
+  border: 1px solid var(--wc-rule-strong);
+  border-radius: var(--wc-radius);
+  background: var(--wc-surface);
+  color: var(--wc-ink);
+  font-size: var(--wc-text-sm);
+  font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color var(--wc-ease), border-color var(--wc-ease);
+}
+
+.wc-btn:hover:not(:disabled) {
+  background: var(--wc-hover);
+  border-color: var(--wc-muted);
+  color: var(--wc-ink);
+}
+
+.wc-btn:active:not(:disabled) {
+  background: var(--wc-rule);
+}
+
+.wc-btn:disabled {
+  opacity: 0.55;
+}
+
+.wc-btn--sm {
+  height: var(--wc-control-h-sm);
+  padding: 0 var(--wc-2);
+  font-size: var(--wc-text-xs);
+}
+
+.wc-btn--primary {
+  background: var(--wc-green);
+  border-color: var(--wc-green);
+  color: #fff;
+}
+
+.wc-btn--primary:hover:not(:disabled),
+.wc-btn--primary:active:not(:disabled) {
+  background: var(--wc-green-strong);
+  border-color: var(--wc-green-strong);
+  color: #fff;
+}
+
+.wc-btn--danger {
+  border-color: var(--wc-brick);
+  color: var(--wc-brick);
+}
+
+.wc-btn--danger:hover:not(:disabled),
+.wc-btn--danger:active:not(:disabled) {
+  background: var(--wc-brick);
+  border-color: var(--wc-brick);
+  color: #fff;
+}
+
+.wc-btn--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--wc-green);
+}
+
+.wc-btn--quiet:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--wc-green-strong);
+}
+
+/* Busy: a thin bar travels along the bottom edge while the action runs. */
+.wc-btn.is-busy {
+  position: relative;
+  overflow: hidden;
+  opacity: 0.8;
+}
+
+.wc-btn.is-busy::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 40%;
+  height: 2px;
+  background: currentColor;
+  animation: wc-btn-busy 900ms linear infinite;
+}
+
+@keyframes wc-btn-busy {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}

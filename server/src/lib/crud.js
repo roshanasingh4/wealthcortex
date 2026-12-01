@@ -123,6 +123,8 @@ export function registerResource(router, def) {
     refJoins.forEach((f, i) => {
       const target = registry.get(f.resource);
       if (!target) return;
+      // `<field>_label` is what the frontend reads; `<field>__label` is kept for older callers.
+      cols.push(`${labelExpr(target, `r${i}`)} as "${f.name}_label"`);
       cols.push(`${labelExpr(target, `r${i}`)} as "${f.name}__label"`);
       joins.push(`left join ${target.table} r${i} on r${i}.id = t."${f.name}"`);
     });
@@ -147,7 +149,9 @@ export function registerResource(router, def) {
     res.json({ rows, total, page, pageSize });
   }));
 
-  router.get(`${base}/:id`, asyncHandler(async (req, res) => {
+  router.get(`${base}/:id`, asyncHandler(async (req, res, next) => {
+    // Let module routes such as /securities/search or /prices/missing through.
+    if (!/^\d+$/.test(req.params.id)) return next();
     const { cols, joins } = selectWithLabels();
     const row = await one(req.db, `select ${cols} from ${def.table} t ${joins} where t.id = $1`, [Number(req.params.id) || 0]);
     if (!row) throw notFound(def.label);

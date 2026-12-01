@@ -1,0 +1,153 @@
+.wc-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wc-1);
+  min-width: 0;
+}
+
+.wc-field__label {
+  font-size: var(--wc-text-sm);
+  font-weight: 560;
+}
+
+.wc-field__req {
+  font-weight: 400;
+  color: var(--wc-muted);
+}
+
+.wc-field__help {
+  font-size: var(--wc-text-xs);
+  color: var(--wc-muted);
+}
+
+.wc-field__error {
+  font-size: var(--wc-text-xs);
+  color: var(--wc-brick);
+  font-weight: 560;
+}
+
+.wc-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--wc-control-h);
+  padding: 0 var(--wc-2);
+  border: 1px solid var(--wc-rule-strong);
+  border-radius: var(--wc-radius);
+  background: var(--wc-surface);
+  color: var(--wc-ink);
+  font-size: var(--wc-text-sm);
+  transition: border-color var(--wc-ease);
+}
+
+.wc-input::placeholder {
+  color: var(--wc-muted);
+  opacity: 0.85;
+}
+
+.wc-input:hover:not(:disabled):not(:focus-visible) {
+  border-color: var(--wc-muted);
+}
+
+.wc-input:focus-visible {
+  outline: var(--wc-focus);
+  outline-offset: 0;
+  border-color: var(--wc-green);
+}
+
+.wc-input:disabled,
+.wc-input[readonly] {
+  background: var(--wc-paper);
+  color: var(--wc-muted);
+}
+
+.wc-input[aria-invalid='true'] {
+  border-color: var(--wc-brick);
+}
+
+.wc-input[aria-invalid='true']:focus-visible {
+  outline-color: var(--wc-brick);
+}
+
+.wc-input--num {
+  text-align: right;
+}
+
+.wc-input--date {
+  min-width: 9.5rem;
+}
+
+.wc-select {
+  appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2316241D' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+
+.wc-textarea {
+  height: auto;
+  min-height: calc(var(--wc-control-h) * 2);
+  padding: 6px var(--wc-2);
+  line-height: var(--wc-leading);
+  resize: vertical;
+}
+
+.wc-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-2);
+  min-height: var(--wc-control-h);
+  font-size: var(--wc-text-sm);
+  cursor: pointer;
+}
+
+.wc-checkbox.is-disabled {
+  color: var(--wc-muted);
+  cursor: not-allowed;
+}
+
+.wc-checkbox__box {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--wc-green);
+  flex: none;
+}
+
+/* FormGrid */
+.wc-formgrid {
+  display: grid;
+  grid-template-columns: repeat(var(--wc-formgrid-cols, 2), minmax(0, 1fr));
+  gap: var(--wc-4) var(--wc-6);
+  max-width: calc(var(--wc-formgrid-cols, 2) * 340px);
+  align-items: start;
+}
+
+/* A field without a label (a lone checkbox) sits on the control line of its neighbours. */
+.wc-formgrid > .wc-field:not(:has(> .wc-field__label)) {
+  padding-top: calc(var(--wc-text-sm) * var(--wc-leading) + var(--wc-1));
+}
+
+.wc-field--span-2 {
+  grid-column: span 2;
+}
+
+.wc-field--span-full {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+  .wc-formgrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .wc-formgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wc-field--span-2 {
+    grid-column: auto;
+  }
+}

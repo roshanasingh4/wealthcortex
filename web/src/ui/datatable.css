@@ -1,0 +1,184 @@
+/* Square, ruled, dense. The wrapper scrolls in both directions so the header row
+   stays in view; rows are separated by hairlines only. */
+.wc-table-wrap {
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  overflow: auto;
+  max-height: var(--wc-table-max-h, calc(100dvh - 15rem));
+  min-height: 0;
+}
+
+.wc-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.wc-table th,
+.wc-table td {
+  height: var(--wc-row-h);
+  padding: 0 var(--wc-3);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.wc-table td {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wc-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.wc-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--wc-surface);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  font-weight: 560;
+  border-bottom: 1px solid var(--wc-ink);
+}
+
+.wc-table .is-right {
+  text-align: right;
+}
+
+.wc-table .is-center {
+  text-align: center;
+}
+
+.wc-table__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 -4px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: var(--wc-radius);
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.wc-table th.is-right .wc-table__sort {
+  flex-direction: row-reverse;
+}
+
+.wc-table__sort:hover,
+.wc-table__sort.is-sorted {
+  color: var(--wc-ink);
+}
+
+.wc-table__sort svg {
+  opacity: 0;
+  transition: transform var(--wc-ease);
+}
+
+.wc-table__sort:hover svg {
+  opacity: 0.45;
+}
+
+.wc-table__sort.is-sorted svg {
+  opacity: 1;
+  color: var(--wc-green);
+}
+
+.wc-table__sort svg.is-desc {
+  transform: rotate(180deg);
+}
+
+.wc-table tbody tr.is-clickable {
+  cursor: pointer;
+}
+
+.wc-table tbody tr.is-clickable:hover td {
+  background: var(--wc-hover);
+}
+
+.wc-table tbody tr.is-selected td {
+  background: var(--wc-green-tint);
+}
+
+.wc-table tbody tr:focus-visible {
+  outline: var(--wc-focus);
+  outline-offset: -2px;
+}
+
+.wc-table__check {
+  width: 36px;
+  padding-right: 0 !important;
+}
+
+.wc-table__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--wc-green);
+}
+
+.wc-table.is-refreshing tbody {
+  opacity: 0.55;
+}
+
+.wc-table__state td {
+  height: auto;
+  max-width: none;
+  padding: var(--wc-2);
+  white-space: normal;
+}
+
+.wc-table__loading {
+  padding: var(--wc-6) var(--wc-4);
+}
+
+/* Totals: a single ink rule above and the accountant's double rule beneath. */
+.wc-table tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--wc-surface);
+  font-weight: 620;
+  border-top: 1px solid var(--wc-ink);
+  border-bottom: 3px double var(--wc-ink);
+}
+
+/* Pagination */
+.wc-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2) var(--wc-4);
+  padding-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.wc-pagination__range {
+  margin-right: auto;
+}
+
+.wc-pagination__size {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-2);
+}
+
+.wc-pagination__size .wc-input {
+  width: auto;
+  height: var(--wc-control-h-sm);
+}
+
+.wc-pagination__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-2);
+}

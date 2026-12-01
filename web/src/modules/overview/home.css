@@ -1,0 +1,37 @@
+.wc-home__asof {
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+}
+
+.wc-home__groups {
+  columns: 4 200px;
+  column-gap: var(--wc-8);
+  margin-top: var(--wc-3);
+  padding-top: var(--wc-4);
+  border-top: 1px solid var(--wc-ink);
+}
+
+.wc-home__group {
+  break-inside: avoid;
+  margin-bottom: var(--wc-5);
+}
+
+.wc-home__group h3 {
+  padding-bottom: var(--wc-1);
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.wc-home__group li {
+  padding: 3px 0;
+  font-size: var(--wc-text-sm);
+}
+
+.wc-home__group a {
+  color: var(--wc-ink);
+  text-decoration: none;
+}
+
+.wc-home__group a:hover {
+  color: var(--wc-green);
+  text-decoration: underline;
+}

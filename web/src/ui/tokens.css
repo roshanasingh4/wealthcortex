@@ -1,0 +1,61 @@
+/* Design tokens. Every colour, size and space in the product comes from here. */
+:root {
+  /* Palette */
+  --wc-paper: #f3f5f2; /* page */
+  --wc-surface: #ffffff; /* tables, panels, inputs */
+  --wc-ink: #16241d; /* text, context bar */
+  --wc-green: #0f5b46; /* primary actions, active nav, positive numbers */
+  --wc-green-strong: #0b4534; /* pressed / hover on green */
+  --wc-green-tint: #e3eee9; /* selected rows, active nav background */
+  --wc-ochre: #b7791f; /* pending / awaiting approval only */
+  --wc-ochre-tint: #f6ecd8;
+  --wc-brick: #b3261e; /* negative numbers, errors, destructive */
+  --wc-brick-strong: #8f1d17;
+  --wc-brick-tint: #f8e4e2;
+  --wc-rule: #d5dbd6; /* hairlines */
+  --wc-rule-strong: #a9b4ad; /* control borders */
+  --wc-muted: #5c6b63; /* secondary text */
+  --wc-hover: #ecf0ec; /* row and quiet-button hover */
+  --wc-on-ink: #f3f5f2; /* text on the ink bar */
+  --wc-on-ink-muted: #a9b9b0;
+  --wc-ink-raised: #24362d; /* controls on the ink bar */
+
+  /* Type: one family. Width axis is used for titles only. */
+  --wc-font: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --wc-text-xs: 0.75rem; /* 12px: help text, table headers */
+  --wc-text-sm: 0.8125rem; /* 13px: tables, controls */
+  --wc-text-md: 0.875rem; /* 14px: body */
+  --wc-text-lg: 1rem; /* 16px: section headings */
+  --wc-text-xl: 1.375rem; /* 22px: page titles */
+  --wc-text-2xl: 1.75rem; /* 28px: summary figures */
+  --wc-title-stretch: 112%;
+  --wc-leading: 1.45;
+
+  /* Space, on a 4px step */
+  --wc-1: 4px;
+  --wc-2: 8px;
+  --wc-3: 12px;
+  --wc-4: 16px;
+  --wc-5: 20px;
+  --wc-6: 24px;
+  --wc-8: 32px;
+  --wc-10: 40px;
+
+  /* Sizes */
+  --wc-radius: 4px; /* controls only; tables and panels are square */
+  --wc-control-h: 32px;
+  --wc-control-h-sm: 26px;
+  --wc-row-h: 33px;
+  --wc-rail-w: 232px;
+  --wc-bar-h: 44px;
+  --wc-gutter: 24px;
+
+  --wc-focus: 2px solid var(--wc-green);
+  --wc-ease: 140ms ease-out;
+}
+
+@media (max-width: 720px) {
+  :root {
+    --wc-gutter: 16px;
+  }
+}

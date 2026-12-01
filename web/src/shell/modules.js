@@ -1,0 +1,32 @@
+// Module discovery. Every folder under src/modules with an index.jsx is loaded;
+// there is no central list to edit. Nothing here runs at import time, because
+// modules may import shell helpers (an import cycle that is safe only if lazy).
+
+const found = import.meta.glob('../modules/*/index.jsx', { eager: true });
+
+/** Navigation groups in display order (see docs/architecture.md). */
+export const NAV_GROUPS = ['Overview', 'Clients', 'Securities', 'Transactions', 'Portfolio', 'Trading', 'Operations', 'Reports', 'Compliance', 'Reference', 'Administration'];
+
+let cache = null;
+
+export function getModules() {
+  if (!cache) {
+    cache = Object.keys(found)
+      .sort()
+      .map((file) => {
+        const definition = found[file].default || {};
+        return { name: file.split('/').slice(-2, -1)[0], nav: definition.nav || [], routes: definition.routes || [] };
+      });
+  }
+  return cache;
+}
+
+/** Every `{ path, element }` declared by a module. */
+export function getModuleRoutes() {
+  return getModules().flatMap((module) => module.routes);
+}
+
+/** Every `{ group, label, path }` declared by a module. */
+export function getModuleNav() {
+  return getModules().flatMap((module) => module.nav);
+}

@@ -1,0 +1,69 @@
+.wc-ref {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.wc-ref__input.has-clear {
+  padding-right: 28px;
+}
+
+.wc-ref__clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--wc-radius);
+  background: transparent;
+  color: var(--wc-muted);
+}
+
+.wc-ref__clear:hover {
+  background: var(--wc-hover);
+  color: var(--wc-ink);
+}
+
+.wc-ref__list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 2px);
+  left: 0;
+  min-width: 100%;
+  max-width: min(420px, 90vw);
+  max-height: 264px;
+  overflow-y: auto;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-ink);
+  font-size: var(--wc-text-sm);
+}
+
+.wc-ref__option,
+.wc-ref__note {
+  padding: 6px var(--wc-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wc-ref__option {
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+
+.wc-ref__option.is-active {
+  background: var(--wc-green-tint);
+  border-left-color: var(--wc-green);
+}
+
+.wc-ref__option.is-current {
+  font-weight: 620;
+}
+
+.wc-ref__note {
+  color: var(--wc-muted);
+  white-space: normal;
+}

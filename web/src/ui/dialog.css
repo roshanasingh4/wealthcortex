@@ -1,0 +1,84 @@
+.wc-dialog {
+  padding: 0;
+  border: 1px solid var(--wc-ink);
+  border-radius: 0;
+  background: var(--wc-surface);
+  color: var(--wc-ink);
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(720px, calc(100dvh - 32px));
+  overflow: visible;
+}
+
+.wc-dialog--sm {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.wc-dialog--lg {
+  width: min(820px, calc(100vw - 32px));
+}
+
+.wc-dialog::backdrop {
+  background: rgb(22 36 29 / 0.45);
+}
+
+.wc-dialog[open] {
+  animation: wc-dialog-in 140ms ease-out;
+}
+
+@keyframes wc-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.wc-dialog__frame {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+
+.wc-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wc-4);
+  padding: var(--wc-3) var(--wc-4);
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.wc-dialog__close {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 0;
+  border-radius: var(--wc-radius);
+  background: none;
+  color: var(--wc-muted);
+}
+
+.wc-dialog__close:hover {
+  background: var(--wc-hover);
+  color: var(--wc-ink);
+}
+
+.wc-dialog__body {
+  padding: var(--wc-4);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.wc-dialog__body > * + * {
+  margin-top: var(--wc-3);
+}
+
+.wc-dialog__foot {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+  padding: var(--wc-3) var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}

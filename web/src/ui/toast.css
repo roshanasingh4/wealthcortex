@@ -1,0 +1,63 @@
+.wc-toasts {
+  position: fixed;
+  z-index: 100;
+  right: var(--wc-4);
+  bottom: var(--wc-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--wc-2);
+  width: min(400px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.wc-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wc-3);
+  padding: var(--wc-3) var(--wc-3) var(--wc-3) var(--wc-4);
+  background: var(--wc-ink);
+  color: var(--wc-on-ink);
+  border-left: 4px solid var(--wc-on-ink-muted);
+  font-size: var(--wc-text-sm);
+  animation: wc-toast-in 160ms ease-out;
+}
+
+.wc-toast--success {
+  border-left-color: #4fae8f;
+}
+
+.wc-toast--error {
+  border-left-color: #e5675f;
+}
+
+.wc-toast__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.wc-toast__close {
+  flex: none;
+  padding: 0 var(--wc-1);
+  border: 0;
+  border-radius: var(--wc-radius);
+  background: none;
+  color: var(--wc-on-ink-muted);
+  font-size: var(--wc-text-xs);
+  text-decoration: underline;
+}
+
+.wc-toast__close:hover {
+  color: #fff;
+}
+
+.wc-toast__close:focus-visible {
+  outline-color: #fff;
+}
+
+@keyframes wc-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
