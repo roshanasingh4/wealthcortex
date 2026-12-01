@@ -1,0 +1,319 @@
+// Model portfolios, their versions and lines, assignments and allocation preferences.
+
+import { insert, many, one, update } from '../../db.js';
+import { badRequest, conflict, forbidden, notFound, rule } from '../../http.js';
+import { audit } from '../../lib/audit.js';
+import { isDate } from '../../lib/dates.js';
+import { D } from '../../lib/money.js';
+import { validateLines } from './engine.js';
+
+const SCOPE_TABLE = { account: 'account', strategy: 'strategy', family_group: 'family_group' };
+const SCOPE_LABEL = `case x.scope_kind when 'account' then (select a.code || ' - ' || a.name from account a where a.id = x.scope_id)
+  when 'strategy' then (select s.name from strategy s where s.id = x.scope_id)
+  when 'family_group' then (select g.name from family_group g where g.id = x.scope_id) end`;
+
+const MODEL_SQL = `
+  select m.*, s.name as strategy_name, b.name as benchmark_name, u.name as updated_by_name,
+    (select count(*)::int from model_version v where v.model_id = m.id) as version_count,
+    (select max(v.effective_date) from model_version v where v.model_id = m.id) as latest_effective_date,
+    (select count(*)::int from model_assignment x where x.model_id = m.id) as assignment_count
+  from model m left join strategy s on s.id = m.strategy_id left join benchmark b on b.id = m.benchmark_id left join app_user u on u.id = m.updated_by`;
+
+/** Models with strategy and benchmark names and counts. Filters: q, kind, active, approval_status, strategy_id. */
+export async function listModels(db, filters = {}) {
+  const where = [];
+  const params = [];
+  const add = (sql, v) => { params.push(v); where.push(sql.replace(/\?/g, `$${params.length}`)); };
+  if (filters.q) add('(m.code ilike ? or m.name ilike ?)', `%${filters.q}%`);
+  for (const k of ['kind', 'active', 'approval_status', 'strategy_id']) if (filters[k] !== undefined && filters[k] !== '') add(`m.${k} = ?`, filters[k]);
+  const rows = await many(db, `${MODEL_SQL} ${where.length ? `where ${where.join(' and ')}` : ''} order by m.name, m.id`, params);
+  return { rows, total: rows.length, page: 1, pageSize: rows.length };
+}
+
+const LINE_SQL = `
+  select l.*, s.code as security_code, s.name as security_name, st.family as security_family, s.lot_size, s.sector as security_sector,
+    coalesce(lac.name, sac.name) as asset_class, coalesce(l.asset_class_id, sac.id) as class_id
+  from model_line l left join security s on s.id = l.security_id left join security_type st on st.id = s.security_type_id
+  left join asset_class sac on sac.id = st.asset_class_id left join asset_class lac on lac.id = l.asset_class_id`;
+
+/** Lines of some versions, each with security and asset class names. Map(version_id -> lines). */
+async function linesOf(db, versionIds) {
+  const rows = await many(db, `${LINE_SQL} where l.model_version_id = any($1)
+    order by l.model_version_id, (l.line_kind = 'cash'), l.weight_pct desc, l.id`, [versionIds]);
+  const out = new Map(versionIds.map((id) => [id, []]));
+  for (const r of rows) out.get(r.model_version_id).push(r);
+  return out;
+}
+
+/** One model with `versions` (newest first, each with `lines` and `total_pct`) and `assignments`. */
+export async function getModel(db, id) {
+  const model = await one(db, `${MODEL_SQL} where m.id = $1`, [id]);
+  if (!model) throw notFound('Model');
+  const versions = await many(db, 'select * from model_version where model_id = $1 order by effective_date desc, id desc', [id]);
+  const lines = await linesOf(db, versions.map((v) => v.id));
+  return {
+    ...model,
+    versions: versions.map((v) => ({ ...v, lines: lines.get(v.id), total_pct: lines.get(v.id).reduce((s, l) => s.plus(D(l.weight_pct)), D(0)).toFixed(6) })),
+    assignments: await listAssignments(db, { model_id: id }),
+  };
+}
+
+function cleanLine(l) {
+  const kind = l.line_kind || (l.security_id ? 'security' : l.asset_class_id ? 'asset_class' : l.sector ? 'sector' : 'cash');
+  const num = (v) => (v === null || v === undefined || v === '' ? null : String(v).trim());
+  return {
+    line_kind: kind, security_id: kind === 'security' ? Number(l.security_id) || null : null, asset_class_id: kind === 'asset_class' ? Number(l.asset_class_id) || null : null,
+    sector: kind === 'sector' ? String(l.sector ?? '').trim() : null, weight_pct: num(l.weight_pct), min_pct: num(l.min_pct), max_pct: num(l.max_pct),
+  };
+}
+
+async function validateModel(db, payload, existing) {
+  const errors = [];
+  const m = { kind: 'static', active: true, ...(existing ?? {}), ...payload };
+  if (!String(m.code ?? '').trim()) errors.push({ path: 'code', message: 'Required' });
+  if (!String(m.name ?? '').trim()) errors.push({ path: 'name', message: 'Required' });
+  if (!['static', 'dynamic'].includes(m.kind)) errors.push({ path: 'kind', message: 'Must be static or dynamic' });
+  if (m.strategy_id && !(await one(db, 'select id from strategy where id = $1', [m.strategy_id]))) errors.push({ path: 'strategy_id', message: 'Not found' });
+  if (m.benchmark_id && !(await one(db, 'select id from benchmark where id = $1', [m.benchmark_id]))) errors.push({ path: 'benchmark_id', message: 'Not found' });
+  const versions = payload.versions;
+  if (!existing && (!Array.isArray(versions) || !versions.length)) errors.push({ path: 'versions', message: 'A model needs at least one version' });
+  const dates = new Set();
+  const securityIds = new Set();
+  (versions || []).forEach((v, i) => {
+    if (!isDate(v?.effective_date)) errors.push({ path: `versions.${i}.effective_date`, message: 'Required date (YYYY-MM-DD)' });
+    else if (dates.has(v.effective_date)) errors.push({ path: `versions.${i}.effective_date`, message: 'Another version has this date' });
+    dates.add(v?.effective_date);
+    const lines = (v?.lines || []).map(cleanLine);
+    errors.push(...validateLines(lines, m.kind, `versions.${i}.lines`));
+    lines.forEach((l) => l.security_id && securityIds.add(l.security_id));
+  });
+  if (securityIds.size) {
+    const found = new Set((await many(db, 'select id from security where id = any($1)', [[...securityIds]])).map((r) => r.id));
+    (versions || []).forEach((v, i) => (v?.lines || []).forEach((l, j) => {
+      if (l.security_id && !found.has(Number(l.security_id))) errors.push({ path: `versions.${i}.lines.${j}.security_id`, message: 'Unknown security' });
+    }));
+  }
+  if (errors.length) {
+    const total = errors.find((e) => /must total 100/.test(e.message));
+    throw badRequest(total ? total.message : 'Some fields are not valid', errors);
+  }
+  return m;
+}
+
+async function writeVersion(db, modelId, v, user) {
+  const version = await insert(db, 'model_version', { model_id: modelId, effective_date: v.effective_date, note: v.note ?? null, created_by: user?.id ?? null, updated_by: user?.id ?? null });
+  for (const l of (v.lines || []).map(cleanLine)) await insert(db, 'model_line', { model_version_id: version.id, ...l, created_by: user?.id ?? null });
+  return version;
+}
+
+/**
+ * Create (id = null) or update a model with its versions and lines in one payload:
+ * { code, name, strategy_id?, kind: 'static' | 'dynamic', benchmark_id?, notes?, active?,
+ *   versions: [{ effective_date, note?, lines: [{ security_id | asset_class_id | sector | line_kind: 'cash', weight_pct, min_pct?, max_pct? }] }] }
+ * Every version's weights must total exactly 100 including its cash line. On update, `versions` (when given)
+ * replaces all versions of the model. The model goes back to `pending` approval. Returns getModel().
+ */
+export async function saveModel(db, id, payload, user) {
+  const existing = id ? await one(db, 'select * from model where id = $1 for update', [id]) : null;
+  if (id && !existing) throw notFound('Model');
+  const m = await validateModel(db, payload ?? {}, existing);
+  const dup = await one(db, 'select id from model where lower(code) = lower($1) and id <> $2', [String(m.code).trim(), id ?? 0]);
+  if (dup) throw conflict(`Another model already uses the code ${String(m.code).trim()}`);
+  const fields = {
+    code: String(m.code).trim(), name: String(m.name).trim(), strategy_id: m.strategy_id || null, kind: m.kind, benchmark_id: m.benchmark_id || null, notes: m.notes ?? null,
+    active: m.active !== false && m.active !== 'false', approval_status: 'pending', approved_by: null, approved_at: null, rejection_reason: null, updated_by: user?.id ?? null,
+  };
+  let row;
+  if (existing) {
+    row = await update(db, 'model', id, fields);
+    if (Array.isArray(payload.versions)) {
+      await db.query('delete from model_version where model_id = $1', [id]);
+      for (const v of payload.versions) await writeVersion(db, id, v, user);
+    }
+  } else {
+    row = await insert(db, 'model', { ...fields, created_by: user?.id ?? null });
+    for (const v of payload.versions) await writeVersion(db, row.id, v, user);
+  }
+  await audit(db, user, 'model', row.id, existing ? 'update' : 'create', existing, row);
+  return getModel(db, row.id);
+}
+
+/** Copy a version's lines into a new version dated `effective_date` ("New version from this one"). Returns getModel(). */
+export async function cloneVersion(db, modelId, versionId, { effective_date, note = null } = {}, user) {
+  if (!isDate(effective_date)) throw badRequest('Give the date the new version takes effect', [{ path: 'effective_date', message: 'Required date (YYYY-MM-DD)' }]);
+  const source = await one(db, 'select * from model_version where id = $1 and model_id = $2', [versionId, modelId]);
+  if (!source) throw notFound('Model version');
+  if (await one(db, 'select id from model_version where model_id = $1 and effective_date = $2', [modelId, effective_date])) {
+    throw badRequest('This model already has a version on that date', [{ path: 'effective_date', message: 'Another version has this date' }]);
+  }
+  const lines = await many(db, 'select line_kind, security_id, asset_class_id, sector, weight_pct, min_pct, max_pct from model_line where model_version_id = $1 order by id', [versionId]);
+  await writeVersion(db, modelId, { effective_date, note: note ?? `Copied from the version of ${source.effective_date}`, lines }, user);
+  await db.query("update model set approval_status = 'pending', approved_by = null, approved_at = null, rejection_reason = null, updated_by = $2, updated_at = now() where id = $1", [modelId, user?.id ?? null]);
+  await audit(db, user, 'model', modelId, 'clone_version', null, { from: versionId, effective_date });
+  return getModel(db, modelId);
+}
+
+/** Approve or reject a pending model (never by the user who made the change). */
+export async function decideModel(db, id, decision, reason, user) {
+  if (decision === 'rejected' && !reason) throw badRequest('Give a reason for rejecting', [{ path: 'reason', message: 'Required' }]);
+  const existing = await one(db, 'select * from model where id = $1 for update', [id]);
+  if (!existing) throw notFound('Model');
+  if (existing.approval_status !== 'pending') throw rule('This model is not waiting for approval');
+  if (existing.updated_by === user.id) throw forbidden('You cannot approve or reject your own change');
+  const row = await one(db, 'update model set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1 returning *',
+    [id, decision, user.id, decision === 'rejected' ? reason : null]);
+  await audit(db, user, 'model', id, decision === 'approved' ? 'approve' : 'reject', existing, row);
+  return getModel(db, id);
+}
+
+export async function deleteModel(db, id, user) {
+  const existing = await one(db, 'select * from model where id = $1 for update', [id]);
+  if (!existing) throw notFound('Model');
+  if (await one(db, 'select id from model_assignment where model_id = $1 limit 1', [id])) throw rule('This model is assigned to accounts. Remove the assignments first, or mark the model inactive');
+  await db.query('delete from model where id = $1', [id]);
+  await audit(db, user, 'model', id, 'delete', existing, null);
+}
+
+// ---- assignments ----
+
+/** Model assignments with `model_name`, `model_code` and `scope_label`. Filters: model_id, scope_kind, scope_id. */
+export async function listAssignments(db, filters = {}) {
+  const where = [];
+  const params = [];
+  for (const k of ['model_id', 'scope_kind', 'scope_id']) {
+    if (!filters[k]) continue;
+    params.push(filters[k]);
+    where.push(`x.${k} = $${params.length}`);
+  }
+  return many(db, `select x.*, m.code as model_code, m.name as model_name, ${SCOPE_LABEL} as scope_label
+    from model_assignment x join model m on m.id = x.model_id ${where.length ? `where ${where.join(' and ')}` : ''} order by x.valid_from desc, x.id desc`, params);
+}
+
+/** CRUD beforeSave hook for assignments of a model or an allocation preference. */
+export async function assignmentBeforeSave(db, data, { existing }) {
+  const a = { ...(existing ?? {}), ...data };
+  if (!SCOPE_TABLE[a.scope_kind]) throw badRequest('Choose what to assign to', [{ path: 'scope_kind', message: 'Must be account, strategy or family_group' }]);
+  if (!(await one(db, `select id from ${SCOPE_TABLE[a.scope_kind]} where id = $1`, [a.scope_id]))) throw badRequest('Choose which one to assign to', [{ path: 'scope_id', message: 'Not found' }]);
+  return data;
+}
+
+const LEVEL = { account: 3, family_group: 2, strategy: 1 };
+
+/** Pick, per account, the assignment in force: the most specific level, then the latest valid_from on or before asOf. */
+function pickAssignments(assignments, accounts, asOf) {
+  const out = new Map();
+  for (const a of accounts) {
+    const mine = assignments.filter((x) => x.valid_from <= asOf && (
+      (x.scope_kind === 'account' && x.scope_id === a.id) || (x.scope_kind === 'family_group' && x.scope_id === a.family_group_id) || (x.scope_kind === 'strategy' && x.scope_id === a.strategy_id)))
+      .sort((p, q) => LEVEL[q.scope_kind] - LEVEL[p.scope_kind] || (q.valid_from < p.valid_from ? -1 : q.valid_from > p.valid_from ? 1 : q.id - p.id));
+    if (mine[0]) out.set(a.id, mine[0]);
+  }
+  return out;
+}
+
+const accountScopes = (db, accountIds) => many(db, 'select a.id, a.strategy_id, o.family_group_id from account a join owner o on o.id = a.owner_id where a.id = any($1)', [accountIds]);
+
+/**
+ * The model each account follows on a date.
+ * An account takes the model assigned to it directly, else to its family group, else to its strategy (the latest
+ * assignment on or before the date). Only approved, active models count; the version is the latest effective on or
+ * before the date. `forceModelId` uses that model for every account instead.
+ * @returns Map(account_id -> { model_id, model_code, model_name, kind, version_id, effective_date, assigned_via, lines })
+ *          Accounts with no usable model are absent. `lines` are model_line rows with security names and families.
+ */
+export async function modelsForAccounts(db, accountIds, asOf, forceModelId = null) {
+  const out = new Map();
+  if (!accountIds.length) return out;
+  const accounts = await accountScopes(db, accountIds);
+  let chosen;
+  if (forceModelId) chosen = new Map(accounts.map((a) => [a.id, { model_id: Number(forceModelId), scope_kind: 'forced' }]));
+  else chosen = pickAssignments(await many(db, 'select * from model_assignment'), accounts, asOf);
+  const modelIds = [...new Set([...chosen.values()].map((c) => c.model_id))];
+  if (!modelIds.length) return out;
+  const models = await many(db, "select * from model where id = any($1) and active and approval_status = 'approved'", [modelIds]);
+  const versions = await many(db, `select distinct on (model_id) * from model_version where model_id = any($1) and effective_date <= $2
+    order by model_id, effective_date desc, id desc`, [models.map((m) => m.id), asOf]);
+  const lines = await linesOf(db, versions.map((v) => v.id));
+  for (const [accountId, c] of chosen) {
+    const m = models.find((x) => x.id === c.model_id);
+    const v = m && versions.find((x) => x.model_id === m.id);
+    if (!v) continue;
+    out.set(accountId, {
+      model_id: m.id, model_code: m.code, model_name: m.name, kind: m.kind, version_id: v.id, effective_date: v.effective_date, assigned_via: c.scope_kind,
+      lines: lines.get(v.id).map((l) => ({ ...l, asset_class_id: l.class_id, sector: l.line_kind === 'sector' ? l.sector : l.security_sector, label: l.line_kind === 'asset_class' ? l.asset_class : l.line_kind === 'sector' ? `${l.sector} sector` : null })),
+    });
+  }
+  return out;
+}
+
+// ---- allocation preferences ----
+
+const PREF_LINES = `select l.*, c.name as asset_class, c.code as asset_class_code from allocation_preference_line l
+  join asset_class c on c.id = l.asset_class_id`;
+
+export async function listPreferences(db) {
+  const rows = await many(db, `select p.*, (select count(*)::int from allocation_preference_assignment x where x.allocation_preference_id = p.id) as assignment_count
+    from allocation_preference p order by p.name, p.id`);
+  const lines = await many(db, `${PREF_LINES} order by c.sort_order, l.id`);
+  return { rows: rows.map((p) => ({ ...p, lines: lines.filter((l) => l.allocation_preference_id === p.id) })), total: rows.length, page: 1, pageSize: rows.length };
+}
+
+export async function getPreference(db, id) {
+  const p = await one(db, 'select * from allocation_preference where id = $1', [id]);
+  if (!p) throw notFound('Allocation preference');
+  return {
+    ...p,
+    lines: await many(db, `${PREF_LINES} where l.allocation_preference_id = $1 order by c.sort_order, l.id`, [id]),
+    assignments: await many(db, `select x.*, ${SCOPE_LABEL} as scope_label from allocation_preference_assignment x where x.allocation_preference_id = $1 order by x.valid_from desc, x.id desc`, [id]),
+  };
+}
+
+/**
+ * Create or update an allocation preference: { name, notes?, active?, lines: [{ asset_class_id, target_pct, min_pct?, max_pct? }] }.
+ * Targets must total 100 and each min <= target <= max. Lines given on update replace the old ones.
+ */
+export async function savePreference(db, id, payload, user) {
+  const existing = id ? await one(db, 'select * from allocation_preference where id = $1 for update', [id]) : null;
+  if (id && !existing) throw notFound('Allocation preference');
+  const p = { ...(existing ?? {}), ...(payload ?? {}) };
+  const errors = [];
+  if (!String(p.name ?? '').trim()) errors.push({ path: 'name', message: 'Required' });
+  const lines = payload?.lines;
+  if (!existing || Array.isArray(lines)) {
+    errors.push(...validateLines((lines || []).map((l) => ({ line_kind: 'asset_class', asset_class_id: l.asset_class_id, weight_pct: l.target_pct, min_pct: l.min_pct, max_pct: l.max_pct })), 'dynamic')
+      .map((e) => ({ path: e.path.replace('weight_pct', 'target_pct'), message: e.message.replace('Weights total', 'Targets total') })));
+  }
+  if (errors.length) throw badRequest(errors.find((e) => /must total 100/.test(e.message))?.message ?? 'Some fields are not valid', errors);
+  const fields = { name: String(p.name).trim(), notes: p.notes ?? null, active: p.active !== false && p.active !== 'false', updated_by: user?.id ?? null };
+  const row = existing ? await update(db, 'allocation_preference', id, fields) : await insert(db, 'allocation_preference', { ...fields, created_by: user?.id ?? null });
+  if (Array.isArray(lines)) {
+    await db.query('delete from allocation_preference_line where allocation_preference_id = $1', [row.id]);
+    const blank = (v) => (v === null || v === undefined || v === '' ? null : v);
+    for (const l of lines) await insert(db, 'allocation_preference_line', { allocation_preference_id: row.id, asset_class_id: l.asset_class_id, target_pct: l.target_pct, min_pct: blank(l.min_pct), max_pct: blank(l.max_pct), created_by: user?.id ?? null });
+  }
+  await audit(db, user, 'allocation_preference', row.id, existing ? 'update' : 'create', existing, row);
+  return getPreference(db, row.id);
+}
+
+export async function deletePreference(db, id, user) {
+  const existing = await one(db, 'select * from allocation_preference where id = $1', [id]);
+  if (!existing) throw notFound('Allocation preference');
+  await db.query('delete from allocation_preference where id = $1', [id]);
+  await audit(db, user, 'allocation_preference', id, 'delete', existing, null);
+}
+
+/** The allocation preference each account follows on a date (same precedence as models). Map(account_id -> { id, name, lines }). */
+export async function preferencesForAccounts(db, accountIds, asOf) {
+  const out = new Map();
+  if (!accountIds.length) return out;
+  const accounts = await accountScopes(db, accountIds);
+  const assignments = await many(db, `select x.*, x.allocation_preference_id as model_id from allocation_preference_assignment x
+    join allocation_preference p on p.id = x.allocation_preference_id where p.active`);
+  const chosen = pickAssignments(assignments, accounts, asOf);
+  const prefs = (await listPreferences(db)).rows;
+  for (const [accountId, c] of chosen) {
+    const p = prefs.find((x) => x.id === c.model_id);
+    if (p) out.set(accountId, p);
+  }
+  return out;
+}

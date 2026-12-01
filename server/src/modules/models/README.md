@@ -1,0 +1,163 @@
+# models: model portfolios, allocation preferences and rebalancing
+
+Target weights, who follows them, and the arithmetic that turns the gap between an account and its model
+into proposed trades. Proposals become orders through `createOrders` in the orders module.
+
+Files: `engine.js` (pure: `rebalance`, `raiseCashPlan`, `validateLines`), `service.js` (models, versions,
+assignments, allocation preferences), `rebalance.js` (runs, proposals, drift, tools), `index.js` (routes,
+resources, reports; re-exports the others). Migration `042_models.sql`.
+
+```js
+import { previewRebalance, createOrdersFromRun, driftReport, raiseCash, swapSecurity, deployCash } from '../models/rebalance.js';
+import { modelsForAccounts } from '../models/service.js';
+import { rebalance } from '../models/engine.js';
+```
+
+## Tables
+
+- `model` (`code`, `name`, `strategy_id`, `kind` `static | dynamic`, `benchmark_id`, `notes`, `active`,
+  maker-checker), `model_version` (`model_id`, `effective_date`, `note`), `model_line`
+  (`line_kind` `security | asset_class | sector | cash`, `security_id`, `asset_class_id`, `sector`,
+  `weight_pct`, `min_pct`, `max_pct`). A version's weights total exactly 100 including its cash line.
+  A static model has security lines and a cash line; a dynamic one may also have asset class and sector lines.
+- `model_assignment` (`model_id`, `scope_kind` `account | strategy | family_group`, `scope_id`, `valid_from`).
+- `allocation_preference` + `allocation_preference_line` (asset class target / min / max) +
+  `allocation_preference_assignment`.
+- `rebalance_run` (`kind` `rebalance | raise_cash | swap | deploy_cash`, `params`, `scope_kind`, `scope_id`,
+  `as_of`, `status` `draft | orders_created | discarded`, `summary`, `batch_id`) and `rebalance_proposal`
+  (one row per account and security: current quantity, value and %, target % and value, drift, price,
+  `trade_side`, `trade_qty`, `trade_value`, `post_pct`, `note`, `skipped_reason`, `order_id`).
+
+Only models that are `active` and `approved` are used. An account follows the model assigned to it
+directly, else to its family group, else to its strategy (the latest assignment on or before the date);
+the version is the latest effective on or before the date.
+
+## Engine (`engine.js`, pure)
+
+```js
+rebalance(portfolio, model, prices, options) // -> { lines, cash, totals }
+// portfolio: { cash, positions: [{ security_id, security_name, quantity, price?, security_family, lot_size?, sector, asset_class_id, ... }] }
+// model:     { lines: [{ line_kind, security_id?, asset_class_id?, sector?, weight_pct, min_pct?, max_pct?, ...classification }] }
+// prices:    Map or object security_id -> price (a position's own price is the fallback)
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `cash` | `to_model` | `to_model`: the model's cash weight. `keep_current`: today's cash %. `fully_invest`: 0. `specified_pct`: `cash_pct`. Security weights are scaled so securities + target cash = 100% |
+| `drift_threshold` | 0 | Lines whose drift is smaller (in percentage points) are skipped |
+| `min_trade_value`, `min_trade_pct` | 0 | Smaller trades (in money, or as % of the portfolio) are skipped |
+| `not_in_model` | `sell` | Holdings the model does not name: `sell` them or `hold` them (they keep their weight) |
+| `charges_pct` | 0 | Estimated charges on both sides |
+| `sides` | `both` | `buys_only` or `sells_only` |
+| `rules` | `[]` | The account's constraint rules: `no_buy`, `no_sell` and `freeze_quantity` are respected |
+
+Rules of the arithmetic:
+
+- Portfolio value = cash + positions at the given prices. All percentages are of that value.
+- A line by asset class or sector is spread over the securities already held in it, in proportion to their
+  value. If nothing is held there the line is reported with a reason and its weight stays in cash.
+- A line is skipped with a plain-words `skipped_reason` when: the drift is below the threshold, it is inside
+  its own `min_pct`..`max_pct` band, the trade is too small, there is no price, or a no-buy / no-sell rule
+  applies. A freeze limits a sale to the unfrozen quantity (with a `note`).
+- Quantities: whole lots (`lot_size`, at least 1) for everything but funds; funds to 3 decimals. Sells round
+  to the nearest unit and never exceed the holding; a zero target sells the whole holding. Buys round down.
+- Sells first. Buys may spend cash + sale proceeds after charges − target cash. If they need more, every
+  buy is scaled by the same factor and rounded down again.
+- `totals.turnover_pct` = (buys + sells) ÷ portfolio value. `totals.total_abs_drift_pct` = Σ |current − target|
+  over every security and cash.
+
+`raiseCashPlan(portfolio, amount, prices, { method, targets, rules, charges_pct })`: sells that raise an
+amount after charges. `pro_rata` by value; `overweight_first` sells holdings above their target value first
+(down to the target), then pro-rata. Rounds up to the unit, respects no-sell and frozen quantity, reports
+`shortfall`.
+
+`validateLines(lines, kind, path)`: `[{ path, message }]`; the total message reads
+"Weights total 99.5%; they must total 100%".
+
+## Service API
+
+`db` is a transaction client for anything that writes.
+
+```js
+previewRebalance(db, { coverage: { scope_kind, scope_id }, as_of, modelId?, options? }, user)
+// -> run: { id, kind: 'rebalance', status: 'draft', as_of, params, summary: { totals, skipped_accounts: [{ account_id,
+//      account_code, account_name, reason }] }, accounts: [{ account_id, account_code, account_name, model_id, model_name,
+//      effective_date, cash, totals, lines: [rebalance_proposal rows + security_code/name] }] }
+// Every active account of the coverage the user may see, each against its assigned model (or `modelId`, which must be
+// approved and active). Holdings, cash and prices as of `as_of`; the account's constraint rules and the
+// `order_est_charges_pct` parameter are applied. Accounts with no model, and (unless
+// options.include_accounts_with_open_orders) accounts with open orders, are listed in skipped_accounts.
+// options: cash, cash_pct, drift_threshold, min_trade_value, min_trade_pct, not_in_model (400 on bad values).
+
+createOrdersFromRun(db, runId, user, { proposalIds = null } = {})
+// -> { run, orders, batch_id }. Draft runs only. The proposals with a trade (limited to proposalIds when given) go
+// to createOrders in one batch: source 'rebalance', source_ref = run id, reason REBALANCE (CASH_RAISE, MODEL_CHANGE or
+// DEPLOY for the tools). Orders are drafts with their own pre-trade checks. The run becomes 'orders_created'.
+
+discardRun(db, runId, user) / getRun(db, id) / listRuns(db, { status, kind })
+
+driftReport(db, accountIds, asOf)
+// -> [{ account_id, account_code, account_name, model_id, model_name, effective_date, net_value, total_abs_drift_pct,
+//      max_drift_pct, max_drift_name, cash_pct, target_cash_pct, cash_drift_pct, lines }] furthest first; accounts
+//      without a model last with model_id null.
+
+raiseCash(db, accountId, amount, { method: 'pro_rata' | 'overweight_first', as_of }, user)   // run of kind 'raise_cash'
+swapSecurity(db, { coverage, from_security_id, to_security_id, pct = 100, as_of }, user)       // run of kind 'swap'
+deployCash(db, { coverage, as_of, threshold_amount = 0, threshold_pct = 0, min_trade_value = 0 }, user) // 'deploy_cash'
+allocationVsPreference(db, accountIds, asOf)   // rows per account and asset class: actual, target, min, max, state
+
+modelsForAccounts(db, accountIds, asOf, forceModelId = null)
+// -> Map(account_id -> { model_id, model_code, model_name, kind, version_id, effective_date, assigned_via, lines })
+saveModel(db, id | null, payload, user)        // header + versions + lines in one payload; sets approval to pending
+cloneVersion(db, modelId, versionId, { effective_date, note }, user)
+decideModel(db, id, 'approved' | 'rejected', reason, user)
+getModel(db, id) / listModels(db, filters) / deleteModel(db, id, user)
+listAssignments(db, filters) / preferencesForAccounts(db, accountIds, asOf)
+savePreference(db, id | null, { name, notes, active, lines: [{ asset_class_id, target_pct, min_pct, max_pct }] }, user)
+```
+
+The swap tool sells `pct` of the holding and buys the other security with the proceeds after charges on
+both legs; a no-buy rule on the new security stops both legs for that account. Deploy cash is a
+buys-only rebalance (`not_in_model: 'hold'`) for accounts whose cash above the model weight exceeds both
+thresholds.
+
+## Routes
+
+| Route | Roles | Result |
+|---|---|---|
+| `GET /api/models?q&kind&active&approval_status&strategy_id` (`lookup=1` for pickers) | any | `{ rows, total }` |
+| `POST /api/models`, `PUT /api/models/:id` | fund_manager, operations | 201 / 200: the model with `versions` (each with `lines`, `total_pct`) and `assignments`. 400 names the total when a version is not 100. On update `versions` replaces all versions |
+| `GET /api/models/:id`, `DELETE /api/models/:id` | any / model roles | 422 on delete while assigned |
+| `POST /api/models/:id/versions/:versionId/clone` `{ effective_date, note? }` | model roles | 201 the model |
+| `POST /api/models/:id/approve`, `…/reject` `{ reason }` | checker (not the maker) | The model |
+| `GET /api/models/assignments?model_id&scope_kind&scope_id` | any | `{ rows }` with `model_name`, `scope_label` |
+| CRUD `/api/model-assignments`, `/api/allocation-preference-assignments` | model roles | `{ model_id \| allocation_preference_id, scope_kind, scope_id, valid_from }` |
+| CRUD `/api/model-headers` | model roles | The model header as a maker-checker resource, so pending models appear in the approvals inbox |
+| `GET /api/models/for-account/:accountId?as_of` | any | The account's row of `driftReport` plus `as_of`, `assigned_via` |
+| `GET/POST /api/models/preferences`, `GET/PUT/DELETE /api/models/preferences/:id` | write: fund_manager, operations, relationship_manager | Preference with `lines` and `assignments` |
+| `GET /api/models/preferences/allocation` + coverage, `as_of` | any | `{ as_of, rows }` from `allocationVsPreference` |
+| `POST /api/rebalance/preview` `{ scope_kind, scope_id, as_of?, model_id?, options? }` | fund_manager, operations, dealer, relationship_manager | 201 the run |
+| `GET /api/rebalance/runs?status&kind`, `GET /api/rebalance/runs/:id` | any | List; run |
+| `POST /api/rebalance/runs/:id/create-orders` `{ proposal_ids? }` | rebalance roles | 201 `{ run, orders, batch_id }` |
+| `POST /api/rebalance/runs/:id/discard` | rebalance roles | The run |
+| `GET /api/rebalance/drift` + coverage, `as_of`, `lines=1` | any | `{ as_of, rows, total }` |
+| `POST /api/rebalance/tools/raise-cash` `{ account_id, amount, method?, as_of? }` | rebalance roles | 201 the run |
+| `POST /api/rebalance/tools/swap` `{ scope…, from_security_id, to_security_id, pct?, as_of? }` | rebalance roles | 201 the run |
+| `POST /api/rebalance/tools/deploy-cash` `{ scope…, threshold_amount?, threshold_pct?, min_trade_value?, as_of? }` | rebalance roles | 201 the run |
+
+`as_of` defaults to the firm's processing date, then today.
+
+## Reports (category "Allocation")
+
+`model-drift` (model vs actual by account), `model-composition` (no coverage; lines of every active model in
+force on the date), `allocation-vs-preference`.
+
+## Known limits
+
+- A dynamic model does not choose new securities: a classification line with nothing held is reported and left in cash.
+- The engine values the portfolio as cash + positions; accrued income, margin and payables are not part of the base.
+- Orders are created with today's pre-trade checks, not the run's `as_of`.
+- Raise cash offers pro-rata and overweight-first; tax-aware selection (long-term lots with losses first) is not built.
+- The subscription and redemption workflow that marks accounts for deployment or liquidation is not built
+  (deploy cash and raise cash cover the trades).
+- Runs are not restricted by coverage when read by id.

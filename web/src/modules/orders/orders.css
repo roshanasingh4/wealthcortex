@@ -1,0 +1,74 @@
+.orders-check {
+  list-style: none;
+  min-width: 300px;
+  margin: 0;
+  padding: 4px 0;
+  font-size: var(--wc-text-sm);
+  white-space: normal;
+}
+
+.orders-check li + li {
+  margin-top: 2px;
+}
+
+.orders-check__label {
+  font-weight: 600;
+}
+
+.orders-check__error {
+  color: var(--wc-brick);
+}
+
+/* Warnings stay in muted ink: ochre is reserved for "waiting for approval". */
+.orders-check__warning,
+.orders-check__overridden {
+  color: var(--wc-muted);
+}
+
+.orders-check__ok {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+}
+
+.orders-checkpanel {
+  margin-top: var(--wc-4);
+  padding: var(--wc-3);
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-paper);
+}
+
+.orders-checkpanel h3 {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-md);
+}
+
+.orders-selection {
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.orders-section {
+  margin-top: var(--wc-6);
+}
+
+.orders-section h2 {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-lg);
+}
+
+.orders-rowactions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--wc-1);
+}
+
+.orders-note {
+  margin: var(--wc-3) 0;
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.orders-search {
+  width: 240px;
+}

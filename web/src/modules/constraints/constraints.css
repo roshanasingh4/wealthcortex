@@ -1,0 +1,55 @@
+.constraints-sentence {
+  margin-bottom: var(--wc-4);
+  padding: var(--wc-3);
+  border-left: 3px solid var(--wc-green);
+  background: var(--wc-green-tint);
+  font-size: var(--wc-text-lg);
+}
+
+.constraints-checkbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--wc-3);
+  margin-bottom: var(--wc-4);
+}
+
+.constraints-checkbar .wc-field {
+  width: 320px;
+}
+
+.constraints-findings {
+  list-style: none;
+  padding: 0;
+}
+
+.constraints-findings li {
+  padding: var(--wc-2) 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.constraints-finding--error {
+  color: var(--wc-brick);
+}
+
+.constraints-finding__label {
+  font-weight: 600;
+}
+
+.constraints-finding__rule {
+  display: block;
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+}
+
+.constraints-note {
+  margin: var(--wc-3) 0;
+  font-size: var(--wc-text-sm);
+}
+
+.constraints-wrap {
+  display: block;
+  min-width: 240px;
+  padding: 4px 0;
+  white-space: normal;
+}
