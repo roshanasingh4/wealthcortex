@@ -7,9 +7,8 @@ import { Button, DataTable, DateInput, Dialog, EmptyState, KeyValue, PageHeader,
 import { diffAudit, displayValue } from './auditDiff.js';
 import './admin.css';
 
-// The actions the server records today. The filter still works for any other
-// action name, but it has to be offered here to be picked.
-const ACTIONS = ['create', 'update', 'delete', 'approve', 'reject', 'reset_password', 'unlock', 'set_scopes'].map((value) => ({ value, label: humanize(value) }));
+// Offered until the server's list of recorded actions arrives (GET /admin/audit-log/actions), and if it cannot be read.
+const COMMON_ACTIONS = ['create', 'update', 'delete', 'approve', 'reject'];
 
 const who = (row) => row.user_name || row.user_login || (row.user_id ? `User ${row.user_id}` : 'System');
 
@@ -76,8 +75,10 @@ export function AuditLog() {
   const [open, setOpen] = useState(null);
 
   const entities = useQuery({ queryKey: ['admin', 'audit-log', 'entities'], queryFn: () => api.get('/admin/audit-log/entities'), enabled: canView });
-  // The list of users is for administrators only, so only they can filter by user.
-  const users = useQuery({ queryKey: ['admin', 'users', { q: '' }], queryFn: () => api.get('/admin/users'), enabled: isAdmin });
+  // Names only, readable by compliance as well as administrators.
+  const users = useQuery({ queryKey: ['admin', 'users', 'lookup'], queryFn: () => api.get('/admin/users/lookup'), enabled: canView });
+  // The actions actually recorded, for the chosen record type when there is one.
+  const actions = useQuery({ queryKey: ['admin', 'audit-log', 'actions', filters.entity || null], queryFn: () => api.get('/admin/audit-log/actions', { entity: filters.entity || undefined }), enabled: canView });
   const params = { ...filters, page, pageSize };
   const log = useQuery({
     queryKey: ['admin', 'audit-log', params],
@@ -101,15 +102,18 @@ export function AuditLog() {
   };
   const filtered = Object.values(filters).some(Boolean);
   const entityOptions = (Array.isArray(entities.data) ? entities.data : []).map((value) => ({ value, label: humanize(value) }));
-  const userOptions = (users.data?.rows || []).map((u) => ({ value: u.id, label: u.name ? `${u.name} (${u.login})` : u.login }));
+  const userOptions = (Array.isArray(users.data) ? users.data : []).map((u) => ({ value: u.id, label: u.label || u.login }));
+  const actionNames = Array.isArray(actions.data) && actions.data.length ? actions.data : COMMON_ACTIONS;
+  // Keep the chosen action in the list even when the record type just picked has no such action.
+  const actionOptions = [...new Set([...actionNames, ...(filters.action ? [filters.action] : [])])].map((value) => ({ value, label: humanize(value) }));
 
   return (
     <>
       <PageHeader title="Audit log" description="Every change to a record: who made it, when, and what it was before and after." />
       <Toolbar>
         <Select aria-label="Filter by record type" placeholder="Record type: any" value={filters.entity} onChange={set('entity')} options={entityOptions} />
-        <Select aria-label="Filter by action" placeholder="Action: any" value={filters.action} onChange={set('action')} options={ACTIONS} />
-        {isAdmin ? <Select aria-label="Filter by user" placeholder="User: anyone" value={filters.user_id} onChange={set('user_id')} options={userOptions} /> : null}
+        <Select aria-label="Filter by action" placeholder="Action: any" value={filters.action} onChange={set('action')} options={actionOptions} />
+        <Select aria-label="Filter by user" placeholder="User: anyone" value={filters.user_id} onChange={set('user_id')} options={userOptions} />
         <label className="admin-daterange">
           <span>From</span>
           <DateInput value={filters.from} max={filters.to || undefined} onChange={set('from')} />

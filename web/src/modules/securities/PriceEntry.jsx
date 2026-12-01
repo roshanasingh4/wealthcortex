@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatQty, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Field, NumberInput, PageHeader, Select, Tabs, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Button, DataTable, DateInput, Field, NumberInput, PageHeader, Pagination, Select, Tabs, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
 import { FAMILIES, familyLabel } from './families.js';
 import { price4 } from './SecuritySearch.jsx';
 import { sameDecimal, useDebounced, WRITE_ROLES } from './util.js';
@@ -38,11 +38,14 @@ export function PriceEntry() {
   const [rowErrors, setRowErrors] = useState({});
   const [summary, setSummary] = useState(null);
 
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  // Every active security, a page at a time, each with its last price on or before the chosen date.
   const search = useQuery({
-    queryKey: ['securities', 'search', term, family, false],
-    queryFn: () => api.get('/securities/search', { q: term, family }),
+    queryKey: ['securities', 'price-grid', date, term, family, page, pageSize],
+    queryFn: () => api.get('/securities/price-grid', { date, q: term, family, page, pageSize }),
     placeholderData: keepPreviousData,
-    enabled: tab === 'all',
+    enabled: tab === 'all' && Boolean(date),
   });
   const missing = useQuery({
     queryKey: ['securities', 'prices-missing', date],
@@ -55,7 +58,7 @@ export function PriceEntry() {
     .filter((r) => !family || r.family === family)
     .filter((r) => !term || `${r.code} ${r.name} ${r.isin || ''}`.toLowerCase().includes(term.toLowerCase()))
     .map((r) => ({ ...r, price: r.last_close, price_date: r.last_price_date }));
-  const rows = tab === 'missing' ? missingRows : search.data || [];
+  const rows = tab === 'missing' ? missingRows : search.data?.rows || [];
   const active = tab === 'missing' ? missing : search;
 
   const setDraft = (row, value) => {
@@ -147,13 +150,14 @@ export function PriceEntry() {
             max={today()}
             onChange={(value) => {
               setDate(value);
+              setPage(1);
               setRowErrors({});
               setSummary(null);
             }}
           />
         </Field>
-        <TextInput type="search" className="securities-search" aria-label="Search securities" placeholder="Code, name or ISIN" value={q} onChange={setQ} />
-        <Select aria-label="Filter by family" placeholder="Family: any" value={family} onChange={setFamily} options={FAMILIES} />
+        <TextInput type="search" className="securities-search" aria-label="Search securities" placeholder="Code, name or ISIN" value={q} onChange={(value) => { setQ(value); setPage(1); }} />
+        <Select aria-label="Filter by family" placeholder="Family: any" value={family} onChange={(value) => { setFamily(value); setPage(1); }} options={FAMILIES} />
         <ToolbarSpacer />
         {changed.length ? (
           <Button
@@ -200,7 +204,12 @@ export function PriceEntry() {
             : { title: 'No security matches', description: 'Check the spelling, try the ISIN, or clear the family filter.' }
         }
       />
-      {tab === 'all' && rows.length >= 25 ? <p className="muted securities-foot">Showing the first 25 matches. Search to reach other securities; the prices you have typed are kept.</p> : null}
+      {tab === 'all' ? (
+        <>
+          <Pagination page={page} pageSize={pageSize} total={search.data?.total} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
+          {changed.length ? <p className="muted securities-foot">The prices you have typed are kept while you search and change pages.</p> : null}
+        </>
+      ) : null}
     </>
   );
 }

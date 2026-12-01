@@ -18,3 +18,12 @@ export async function ensureParam(db, { category, key, value, data_type = 'text'
     [category, key, value, data_type, description, options ? JSON.stringify(options) : null],
   );
 }
+
+/**
+ * Maker-checker: may this user decide on a change last made by `makerId`? Never their own change, unless the
+ * `allow_self_approval` parameter (General, boolean, default false) is switched on.
+ */
+export async function mayDecideOn(db, user, makerId) {
+  if (makerId === null || makerId === undefined || makerId !== user?.id) return true;
+  return (await getParam(db, 'allow_self_approval', false)) === true;
+}

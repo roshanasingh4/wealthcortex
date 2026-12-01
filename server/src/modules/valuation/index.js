@@ -6,9 +6,12 @@ import { asyncHandler, badRequest } from '../../http.js';
 import { accountsFromRequest } from '../../lib/coverage.js';
 import { daysBetween, isDate, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
+import { closeChecks } from '../clients/accounts.js';
+import { closeCheck } from './closeCheck.js';
 import { rebuildDaily, valuationAsOf, valueSeries } from './service.js';
 
 export * from './service.js';
+export * from './closeCheck.js';
 
 const f4 = (v) => D(v).toFixed(4);
 const f6 = (v) => D(v).toFixed(6);
@@ -48,8 +51,13 @@ const HOLDING_COLUMNS = [
   { key: 'quantity', label: 'Quantity', type: 'quantity' }, { key: 'avg_cost', label: 'Average cost', type: 'price' },
   { key: 'cost', label: 'Cost', type: 'money' }, { key: 'price', label: 'Price', type: 'price' }, { key: 'price_date', label: 'Price date', type: 'date' },
   { key: 'market_value', label: 'Market value', type: 'money' }, { key: 'unrealized_gain', label: 'Unrealized gain', type: 'money' },
+  { key: 'gain_pct', label: 'Gain %', type: 'percent' },
   { key: 'accrued_income', label: 'Accrued income', type: 'money' }, { key: 'weight_pct', label: 'Weight %', type: 'percent' },
+  { key: 'weight_of_total_pct', label: 'Weight of total %', type: 'percent' },
 ];
+
+/** Unrealized gain as a percent of cost; null without a positive cost (and for cash lines). */
+const gainPct = (gain, cost) => (D(cost).gt(0) ? D(gain).times(100).div(D(cost)).toFixed(4) : null);
 
 /** A cash-like line (cash, or margin and application money) shaped like a holding row. */
 const syntheticRow = (account, code, name, amount) => ({
@@ -67,6 +75,12 @@ const syntheticRow = (account, code, name, amount) => ({
  * @param groupBy     asset_class | security_type | sector | account | none
  * @param consolidate merge the same security across accounts (weights are then of the whole coverage)
  * @returns { columns, rows, groups, totals }
+ *   rows:   holdings plus the synthetic cash lines. `weight_pct` is of the row's own account (of the whole coverage
+ *           when consolidated); `weight_of_total_pct` is always of the whole coverage; `gain_pct` = unrealized gain
+ *           / cost, null for cash lines, unpriced holdings and a cost that is not positive.
+ *   groups: subtotals with `gain_pct` over the group's holdings (cash lines carry no cost for this purpose).
+ *   totals: `cost`, `unrealized_gain` and `gain_pct` are of the holdings only, like `market_value`; cash is in
+ *           `cash` and `net_value`, never in `cost`.
  */
 export function holdingsView(core, { groupBy = 'asset_class', consolidate = false } = {}) {
   const totalNet = sumOf(core.accounts, 'net_value');
@@ -107,18 +121,30 @@ export function holdingsView(core, { groupBy = 'asset_class', consolidate = fals
   for (const r of rows) {
     const [key, label] = keyOf(r);
     r.group = key;
-    if (!groups.has(key)) groups.set(key, { key, label, count: 0, cost: ZERO, market_value: ZERO, unrealized_gain: ZERO, accrued_income: ZERO });
+    r.gain_pct = r.synthetic || r.priced === false ? null : gainPct(r.unrealized_gain, r.cost);
+    r.weight_of_total_pct = pct(D(r.market_value).plus(D(r.accrued_income)), totalNet);
+    if (!groups.has(key)) groups.set(key, { key, label, count: 0, cost: ZERO, market_value: ZERO, unrealized_gain: ZERO, accrued_income: ZERO, held_cost: ZERO, held_gain: ZERO });
     const g = groups.get(key);
     g.count += 1;
     for (const k of ['cost', 'market_value', 'unrealized_gain', 'accrued_income']) g[k] = g[k].plus(D(r[k]));
+    if (!r.synthetic) {
+      g.held_cost = g.held_cost.plus(D(r.cost));
+      g.held_gain = g.held_gain.plus(D(r.unrealized_gain));
+    }
   }
-  const money = (o) => ({ ...o, cost: f4(o.cost), market_value: f4(o.market_value), unrealized_gain: f4(o.unrealized_gain), accrued_income: f4(o.accrued_income) });
+  const money = ({ held_cost: heldCost, held_gain: heldGain, ...o }) => ({
+    ...o, cost: f4(o.cost), market_value: f4(o.market_value), unrealized_gain: f4(o.unrealized_gain), accrued_income: f4(o.accrued_income), gain_pct: gainPct(heldGain, heldCost),
+  });
+  // Cost and gain of what is held. Cash is not a cost: it is reported under `cash` and in `net_value`.
+  const held = rows.filter((r) => !r.synthetic);
+  const heldCost = sumOf(held, 'cost');
+  const heldGain = sumOf(held, 'unrealized_gain');
   return {
     columns: HOLDING_COLUMNS,
     rows,
     groups: [...groups.values()].map((g) => ({ ...money(g), weight_pct: pct(g.market_value.plus(g.accrued_income), totalNet) })),
     totals: {
-      cost: f4(sumOf(rows, 'cost')), market_value: f4(sumOf(core.accounts, 'market_value')), unrealized_gain: f4(sumOf(rows, 'unrealized_gain')),
+      cost: f4(heldCost), market_value: f4(sumOf(core.accounts, 'market_value')), unrealized_gain: f4(heldGain), gain_pct: gainPct(heldGain, heldCost),
       cash: f4(sumOf(core.accounts, 'cash')), accrued: f4(sumOf(core.accounts, 'accrued')), other_assets: f4(sumOf(core.accounts, 'other_assets')),
       payables: f4(sumOf(core.accounts, 'payables')), net_value: f4(totalNet),
     },
@@ -141,6 +167,9 @@ export function summaryView(core) {
 export default {
   name: 'valuation',
   register(router) {
+    // An account with holdings, cash, open orders or unposted invoices cannot be closed (registered once per process).
+    if (!closeChecks.includes(closeCheck)) closeChecks.push(closeCheck);
+
     router.get('/valuation/holdings', asyncHandler(async (req, res) => {
       const groupBy = req.query.group_by || 'asset_class';
       if (!GROUPS[groupBy]) throw badRequest(`group_by must be one of ${Object.keys(GROUPS).join(', ')}`, [{ path: 'group_by', message: 'Unknown grouping' }]);

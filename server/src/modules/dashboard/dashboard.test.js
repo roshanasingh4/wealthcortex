@@ -4,6 +4,7 @@ import { api, loginAs, makeAccount, makeSecurity, postTxn, resetDb } from '../..
 import { getReport } from '../../lib/reports.js';
 import { rebuildDaily } from '../valuation/service.js';
 import { AS_OF, buildScenario } from './scenario.js';
+import { attention, loadContext } from './service.js';
 
 const db = { query };
 const pick = (rows, ...keys) => rows.map((r) => (keys.length === 1 ? r[keys[0]] : Object.fromEntries(keys.map((k) => [k, r[k]]))));
@@ -204,8 +205,8 @@ describe('dashboard on the three-account scenario', () => {
 
   it('management reports: top holdings and capital flows by month', async () => {
     const ids = [s.a.id, s.b.id, s.c.id];
-    const top = await getReport('top-holdings').run(db, { accountIds: ids, params: { as_of: AS_OF, limit: 2 }, user: null });
-    expect(getReport('top-holdings').category).toBe('Management');
+    const top = await getReport('top-holdings-with-gains').run(db, { accountIds: ids, params: { as_of: AS_OF, limit: 2 }, user: null });
+    expect(getReport('top-holdings-with-gains').category).toBe('Management');
     expect(pick(top.rows, 'security_code', 'market_value')).toEqual([
       { security_code: 'ALPHA', market_value: '180000.0000' }, { security_code: 'GAMMA25', market_value: '101000.0000' },
     ]);
@@ -224,7 +225,8 @@ describe('dashboard on the three-account scenario', () => {
     const kinds = async (params) => Object.fromEntries((await client.get('/api/dashboard/attention', params)).body.rows.map((r) => [r.kind, r]));
 
     it('starts with only the bond that matures within 30 days', async () => {
-      const rows = (await client.get('/api/dashboard/attention')).body.rows;
+      // The scenario's processing date is long past, so "processing behind" is always there too; it has its own test.
+      const rows = (await client.get('/api/dashboard/attention')).body.rows.filter((r) => r.kind !== 'processing_behind');
       expect(rows).toEqual([{ kind: 'maturing_debt', label: 'Debt holding maturing in the next 30 days', count: 1, link: `/securities/${s.bond.id}` }]);
       // Sixty days earlier the maturity is too far away to mention.
       expect((await client.get('/api/dashboard/attention', { as_of: '2025-04-20' })).body.rows.some((r) => r.kind === 'maturing_debt')).toBe(false);
@@ -237,6 +239,19 @@ describe('dashboard on the three-account scenario', () => {
       expect((await kinds({ as_of: '2025-05-25' })).stale_prices).toMatchObject({ count: 1, label: 'Held security with a missing or stale price' });
       await insert(db, 'price', { security_id: s.bond.id, date: '2025-05-23', close: '1010', source: 'manual' });
       expect((await kinds({ as_of: '2025-05-25' })).stale_prices).toBeUndefined();
+    });
+
+    it('a deposit with no price is not a stale price, as in the daily processing check', async () => {
+      const deposit = await makeSecurity({ subtype: 'FD_BANK', name: 'Sample Bank deposit', coupon_rate: '7', coupon_frequency: 0, day_count: 'ACT/365', maturity_date: '2027-03-31' });
+      const unlisted = await makeSecurity({ name: 'Quartz Unlisted' });
+      const placed = await postTxn({ account_id: s.c.id, type: 'DEPOSIT_PLACE', security_id: deposit.id, trade_date: '2025-05-10', quantity: '1000', price: '1' });
+      expect((await kinds()).stale_prices).toBeUndefined();
+      // An unpriced equity, on the other hand, is counted.
+      const bought = await postTxn({ account_id: s.c.id, type: 'BUY', security_id: unlisted.id, trade_date: '2025-05-10', quantity: '1', price: '10' });
+      expect((await kinds()).stale_prices).toMatchObject({ count: 1 });
+      const { reverseTransaction } = await import('../transactions/service.js');
+      for (const t of [bought, placed]) await withTx((tx) => reverseTransaction(tx, t.txn.id, null, 'test clean-up'));
+      expect((await kinds()).stale_prices).toBeUndefined();
     });
 
     it('negative cash appears with the overdraft and goes when it is covered', async () => {
@@ -290,22 +305,87 @@ describe('dashboard on the three-account scenario', () => {
       expect(k.overdue_tasks).toBeUndefined();
     });
 
-    it('reads other modules defensively: absent tables add nothing, present ones are counted', async () => {
-      expect((await kinds()).constraint_breaches).toBeUndefined();
-      await query("create table constraint_breach (id bigint generated always as identity primary key, account_id bigint, status text not null default 'open')");
-      await query("create table import_batch (id bigint generated always as identity primary key, state text)"); // no status column: skipped
+    const tableThere = async (table) => Boolean((await query('select to_regclass($1) as t', [`public.${table}`])).rows[0].t);
+
+    it('daily processing behind the calendar', async () => {
+      const before = (await query('select processing_date from firm order by id limit 1')).rows[0].processing_date;
+      expect((await kinds()).processing_behind).toEqual({ kind: 'processing_behind', label: `Daily processing is behind: last processed ${before}`, count: 1, link: '/processing' });
+      await query('update firm set processing_date = current_date');
       try {
-        await query('insert into constraint_breach (account_id) values ($1), ($1)', [s.a.id]);
-        await query('insert into import_batch (state) values ($1)', ['pending']);
-        const k = await kinds();
-        expect(k.constraint_breaches).toMatchObject({ count: 2, label: 'Open constraint breaches' });
-        expect(k.import_batches).toBeUndefined();
-        await query("update constraint_breach set status = 'resolved'");
-        expect((await kinds()).constraint_breaches).toBeUndefined();
+        expect((await kinds({ as_of: AS_OF })).processing_behind).toBeUndefined();
       } finally {
-        await query('drop table constraint_breach');
-        await query('drop table import_batch');
+        await query('update firm set processing_date = $1', [before]);
       }
+    });
+
+    it('reads other modules defensively: absent tables add nothing, present ones are counted', async () => {
+      // "Module not installed" is simulated explicitly, whatever this database happens to hold.
+      const absent = await loadContext(db, client.user, { as_of: AS_OF });
+      absent.tableExists = async () => false;
+      const foreign = ['constraint_breaches', 'import_batches', 'corporate_actions_due', 'corporate_actions_draft', 'fee_runs', 'orders_with_errors', 'orders_to_block', 'recon_breaks', 'open_alerts', 'overdue_tasks'];
+      expect((await attention(absent)).rows.map((r) => r.kind).filter((k) => foreign.includes(k))).toEqual([]);
+
+      // Present: the fees module's own table when it is installed, otherwise a stand-in with the columns the count reads.
+      const real = await tableThere('fee_run');
+      if (!real) await query("create table fee_run (id bigint generated always as identity primary key, period_from date, period_to date, components text[], status text not null default 'draft')");
+      try {
+        expect((await kinds()).fee_runs).toBeUndefined();
+        await query("insert into fee_run (period_from, period_to, components) values ('2025-04-01', '2025-04-30', '{management}'), ('2025-05-01', '2025-05-31', '{management}')");
+        expect((await kinds()).fee_runs).toEqual({ kind: 'fee_runs', label: 'Fee runs awaiting approval', count: 2, link: '/fees/runs' });
+        await query("update fee_run set status = 'approved' where period_from = '2025-04-01'");
+        expect((await kinds()).fee_runs).toMatchObject({ count: 1, label: 'Fee run awaiting approval' });
+        await query("update fee_run set status = 'cancelled'");
+        expect((await kinds()).fee_runs).toBeUndefined();
+      } finally {
+        if (real) await query('delete from fee_run');
+        else await query('drop table fee_run');
+      }
+    });
+
+    it('counts what the other modules leave waiting, with links to their screens', async () => {
+      // Needs the real tables of the constraints, imports, corporate actions, orders and reconciliation modules.
+      for (const table of ['constraint_breach', 'import_batch', 'corporate_action', 'trade_order', 'recon_break']) if (!(await tableThere(table))) return;
+      const rule = await insert(db, 'constraint_rule', { kind: 'min_cash_pct', limit_value: '5', limit_unit: 'pct' });
+      await insert(db, 'constraint_breach', { rule_id: rule.id, account_id: s.a.id, date: AS_OF });
+      await insert(db, 'constraint_breach', { rule_id: rule.id, account_id: s.b.id, date: AS_OF, status: 'resolved' });
+      for (const status of ['uploaded', 'validated', 'pending_approval', 'approved', 'posted']) {
+        await insert(db, 'import_batch', { template_code: 'prices', file_hash: `hash-${status}`, status });
+      }
+      // Statements loaded for reconciliation stay 'validated' for ever and must not be counted.
+      for (const code of ['custodian_holdings', 'bank_balances', 'custodian_transactions']) {
+        await insert(db, 'import_batch', { template_code: code, file_hash: `hash-${code}`, status: 'validated' });
+      }
+      const ca = { security_id: s.alpha.id, kind: 'dividend', rate: '2' };
+      await insert(db, 'corporate_action', { ...ca, ex_date: '2025-05-01', payment_date: '2025-05-10', status: 'approved', approval_status: 'approved' });
+      await insert(db, 'corporate_action', { ...ca, ex_date: '2025-05-01', payment_date: '2025-06-10', status: 'approved', approval_status: 'approved' }); // not due yet
+      await insert(db, 'corporate_action', { ...ca, ex_date: '2025-04-01', payment_date: '2025-04-10', status: 'applied', approval_status: 'approved' });
+      await insert(db, 'corporate_action', { ...ca, ex_date: '2025-05-12', status: 'draft', approval_status: 'pending' });
+      const order = { account_id: s.a.id, security_id: s.alpha.id, side: 'buy', quantity: '10', order_date: AS_OF };
+      await insert(db, 'trade_order', { ...order, check_result: JSON.stringify({ errors: [{ code: 'insufficient_cash', message: 'Not enough cash' }] }) });
+      await insert(db, 'trade_order', { ...order, check_result: JSON.stringify({ errors: [] }) }); // a clean draft needs nobody yet
+      await insert(db, 'trade_order', { ...order, status: 'verified' });
+      await insert(db, 'trade_order', { ...order, status: 'verified' });
+      await insert(db, 'trade_order', { ...order, status: 'filled' });
+      const run = await insert(db, 'recon_run', { kind: 'cash', status: 'done' });
+      await insert(db, 'recon_break', { recon_run_id: run.id, account_id: s.a.id, key: 'A', break_type: 'amount' });
+      await insert(db, 'recon_break', { recon_run_id: run.id, account_id: s.a.id, key: 'B', break_type: 'amount', status: 'resolved' });
+
+      const k = await kinds();
+      expect(k.constraint_breaches).toEqual({ kind: 'constraint_breaches', label: 'Open constraint breach', count: 1, link: '/constraints/breaches' });
+      expect(k.import_batches).toEqual({ kind: 'import_batches', label: 'Import batches waiting to be approved or posted', count: 3, link: '/imports/batches' });
+      expect(k.corporate_actions_due).toEqual({ kind: 'corporate_actions_due', label: 'Corporate action due and not applied', count: 1, link: '/corporate-actions' });
+      expect(k.corporate_actions_draft).toEqual({ kind: 'corporate_actions_draft', label: 'Corporate action awaiting approval', count: 1, link: '/corporate-actions' });
+      expect(k['approval:corporate-actions']).toBeUndefined(); // not listed a second time as a generic approval
+      expect(k.orders_with_errors).toEqual({ kind: 'orders_with_errors', label: 'Draft order with errors', count: 1, link: '/orders' });
+      expect(k.orders_to_block).toEqual({ kind: 'orders_to_block', label: 'Verified orders not yet in a block', count: 2, link: '/orders' });
+      expect(k.recon_breaks).toEqual({ kind: 'recon_breaks', label: 'Open reconciliation break', count: 1, link: '/reconciliation' });
+      // A user limited to another family sees none of the account-bound items.
+      const rm = await loginAs('relationship_manager');
+      await insert(db, 'user_scope', { user_id: rm.user.id, scope_kind: 'account', scope_id: s.c.id });
+      const theirs = Object.fromEntries((await rm.get('/api/dashboard/attention')).body.rows.map((r) => [r.kind, r]));
+      expect(theirs.constraint_breaches).toBeUndefined();
+      expect(theirs.orders_to_block).toBeUndefined();
+      expect(theirs.recon_breaks).toBeUndefined();
     });
   });
 });

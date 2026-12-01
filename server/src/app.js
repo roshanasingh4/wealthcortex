@@ -6,6 +6,7 @@ import { registerAuthRoutes, requireAuth } from './auth.js';
 import * as dbApi from './db.js';
 import { errorMiddleware, HttpError } from './http.js';
 import { allResources, clearResources, publicResource, registerResource } from './lib/crud.js';
+import { getParam } from './lib/params.js';
 
 const modulesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'modules');
 
@@ -51,7 +52,9 @@ export async function createApp() {
   router.get('/meta/context', async (req, res, next) => {
     try {
       const { rows } = await dbApi.query('select name, short_name, base_currency, processing_date from firm order by id limit 1');
-      res.json(rows[0] ?? { name: null, short_name: null, base_currency: 'INR', processing_date: null });
+      // allow_self_approval is sent so that screens offer Approve to the maker only when the firm allows it.
+      const allowSelfApproval = (await getParam(dbApi, 'allow_self_approval', false)) === true;
+      res.json({ ...(rows[0] ?? { name: null, short_name: null, base_currency: 'INR', processing_date: null }), allow_self_approval: allowSelfApproval });
     } catch (err) {
       next(err);
     }

@@ -75,15 +75,15 @@ export function clientSearch(db, q = '', accountIds = null) {
   const match = (t) => `($1::text = '' or ${t}.code ilike $2 or ${t}.name ilike $2)`;
   return many(
     db,
-    `select kind, id, code, name from (
-       select 'family_group' as kind, 1 as ord, g.id, g.code, g.name from family_group g
+    `select kind, id, code, name, status from (
+       select 'family_group' as kind, 1 as ord, g.id, g.code, g.name, null::text as status from family_group g
        where ${match('g')} and ($3::bigint[] is null or exists (
          select 1 from owner o join account a on a.owner_id = o.id where o.family_group_id = g.id and a.id = any($3::bigint[])))
        union all
-       select 'owner', 2, o.id, o.code, o.name from owner o
+       select 'owner', 2, o.id, o.code, o.name, null from owner o
        where ${match('o')} and ($3::bigint[] is null or exists (select 1 from account a where a.owner_id = o.id and a.id = any($3::bigint[])))
        union all
-       select 'account', 3, a.id, a.code, a.name from account a
+       select 'account', 3, a.id, a.code, a.name, a.status from account a
        where ${match('a')} and ($3::bigint[] is null or a.id = any($3::bigint[]))
      ) x
      order by (lower(code) = lower($1)) desc, (lower(code) like lower($1) || '%' or lower(name) like lower($1) || '%') desc, ord, name, id

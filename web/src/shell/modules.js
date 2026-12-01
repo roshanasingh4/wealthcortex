@@ -26,7 +26,7 @@ export function getModuleRoutes() {
   return getModules().flatMap((module) => module.routes);
 }
 
-/** Every `{ group, label, path }` declared by a module. */
+/** Every `{ group, label, path, order? }` declared by a module (`order`: position within the group, lower first). */
 export function getModuleNav() {
   return getModules().flatMap((module) => module.nav);
 }

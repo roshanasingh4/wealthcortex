@@ -9,6 +9,9 @@ const STEPS = [
   ['debt_maturities', 'Redeem matured debt and deposits', 'start_of_day'], ['expire_derivatives', 'Close out expired derivatives', 'start_of_day'],
   ['verify_prices', 'Verify prices', 'end_of_day'], ['value_portfolios', 'Value portfolios', 'end_of_day'],
   ['compute_performance', 'Compute performance', 'end_of_day'], ['advance_processing_date', 'Advance the processing date', 'end_of_day'],
+  // Steps that belong to other modules; kept after the original eight so the indexes used below stay put.
+  ['generate_plan_orders', 'Create orders for systematic plans', 'start_of_day'], ['accrue_fees', 'Accrue management fees', 'end_of_day'],
+  ['review_constraints', 'Review investment constraints', 'end_of_day'], ['evaluate_alerts', 'Evaluate alert rules', 'end_of_day'],
 ];
 const blank = () => STEPS.map(([step, label, phase]) => ({ step, label, phase, status: 'pending', started_at: null, finished_at: null, duration_ms: null, summary: null, error: null }));
 const missing = [
@@ -27,6 +30,10 @@ function ran() {
   set(5, { summary: { accounts: 42, text: '42 accounts valued' }, duration_ms: 185000 });
   set(6, { status: 'skipped', summary: { skipped: true, text: 'The performance module is not installed, so no returns were computed' } });
   set(7, { summary: { text: 'Processing date is now 2025-04-02' } });
+  set(8, { summary: { plans: 1, orders: 1, text: '1 draft order created for 1 plan, 1 plan could not be ordered', warnings: [{ plan_id: 9, reason: 'The account is closed' }] } });
+  set(9, { summary: { text: '1,254.79 accrued for 12 accounts' } });
+  set(10, { summary: { text: '42 accounts reviewed: 1 breach opened, 0 continuing, 2 resolved' } });
+  set(11, { summary: { text: '3 rules evaluated, 2 new alerts, 1 rule could not be evaluated', warnings: [{ rule_id: 4, rule_name: 'Low cash', reason: 'Bad condition' }] } });
   return s;
 }
 const statusBody = (steps, o = {}) => ({ date: '2025-04-02', status: 'not_run', is_business_day: true, holiday: null, processing_date: '2025-04-01', next_date: '2025-04-02', running: false, steps, ...o });
@@ -73,6 +80,9 @@ describe('helpers', () => {
   it('turns warnings and per-account errors into lines', () => {
     expect(detailLines({ warnings: missing.slice(0, 2) })).toEqual(['QUARTZ Quartz Unlisted: no price at all', 'RIVER River Logistics: last price 20 Mar 2025']);
     expect(detailLines({ items: [{ corporate_action_id: 7, errors: [{ account_id: 3, error: 'Account AC003 is suspended' }] }] })).toEqual(['Corporate action 7, account 3: Account AC003 is suspended']);
+    // The orders and alerts steps warn about a plan or a rule, not a security.
+    expect(detailLines({ warnings: [{ plan_id: 9, reason: 'The account is closed' }, { rule_id: 4, rule_name: 'Low cash', reason: 'Bad condition' }] }))
+      .toEqual(['Systematic plan 9: The account is closed', 'Alert rule Low cash: Bad condition']);
     expect(detailLines(null)).toEqual([]);
   });
 });
@@ -88,9 +98,12 @@ describe('Processing', () => {
     const end = screen.getByRole('region', { name: 'End of day' });
     expect(within(end).getByText('Verify prices')).toBeInTheDocument();
     expect(within(end).getByText('Advance the processing date')).toBeInTheDocument();
-    expect(screen.getAllByText('Not run')).toHaveLength(8);
-    expect(screen.getByText('0 of 8 steps finished')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /^Run step: / })).toHaveLength(8);
+    // The steps of the fees, orders, constraints and alerts modules are listed in plain words in their phase.
+    expect(within(screen.getByRole('region', { name: 'Start of day' })).getByText('Create orders for systematic plans')).toBeInTheDocument();
+    for (const label of ['Accrue management fees', 'Review investment constraints', 'Evaluate alert rules']) expect(within(end).getByText(label)).toBeInTheDocument();
+    expect(screen.getAllByText('Not run')).toHaveLength(12);
+    expect(screen.getByText('0 of 12 steps finished')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Run step: / })).toHaveLength(12);
   });
 
   it('runs the day and shows each step with its status, duration and summary', async () => {
@@ -115,7 +128,12 @@ describe('Processing', () => {
     const performance = screen.getByText('Compute performance').closest('tr');
     expect(within(performance).getByText('Skipped')).toBeInTheDocument();
     expect(within(performance).getByText(/performance module is not installed/)).toBeInTheDocument();
-    expect(screen.getByText('8 of 8 steps finished')).toBeInTheDocument();
+    expect(screen.getByText('12 of 12 steps finished')).toBeInTheDocument();
+    expect(within(screen.getByText('Accrue management fees').closest('tr')).getByText('1,254.79 accrued for 12 accounts')).toBeInTheDocument();
+    expect(within(screen.getByText('Review investment constraints').closest('tr')).getByText(/1 breach opened/)).toBeInTheDocument();
+    const plans = screen.getByText('Create orders for systematic plans').closest('tr');
+    await user.click(within(plans).getByRole('button', { name: 'Show the list (1)' }));
+    expect(within(plans).getByText('Systematic plan 9: The account is closed')).toBeInTheDocument();
     // The page stays on the day it ran, and offers the way to the next one.
     expect(screen.getByLabelText('Business date')).toHaveValue('2025-04-02');
     expect(screen.getByRole('button', { name: 'Go to the next day to process' })).toBeInTheDocument();

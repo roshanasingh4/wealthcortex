@@ -4,8 +4,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { formatQty, humanize } from '../../lib/format.js';
-import { Button, DataTable, LinkButton, PageHeader, Pagination, Select, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { formatMoney, formatQty, humanize } from '../../lib/format.js';
+import { Button, DataTable, LinkButton, PageHeader, Pagination, Select, Stat, StatRow, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
 import { AccountPicker } from './AccountPicker.jsx';
 import { DateRange } from './DateRange.jsx';
 import { SecurityPicker } from './SecurityPicker.jsx';
@@ -151,6 +151,13 @@ export function TransactionList({ accountId }) {
             : { title: 'No transactions yet', description: 'Enter the first one with New transaction, or load a file from the imports screen.' }
         }
       />
+      {list.data?.totals && list.data.total ? (
+        <StatRow>
+          <Stat label="Cash in" value={formatMoney(list.data.totals.cash_in)} hint={`All ${formatQty(list.data.total)} matching, not only this page`} />
+          <Stat label="Cash out" value={formatMoney(list.data.totals.cash_out)} hint="Reversed entries are left out" />
+          <Stat label="Net cash" value={formatMoney(list.data.totals.net, { sign: true })} signValue={list.data.totals.net} />
+        </StatRow>
+      ) : null}
       <Pagination page={Number(filters.page)} pageSize={Number(filters.pageSize)} total={list.data?.total} onPageChange={(p) => update({ page: String(p) })} onPageSizeChange={(size) => update({ pageSize: String(size), page: '1' })} />
     </>
   );

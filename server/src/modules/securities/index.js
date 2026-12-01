@@ -138,8 +138,23 @@ export async function getSecurityFull(db, id, asOf = today()) {
   return { ...security, as_of: asOf, dimensions, ratings, latest_rating, latest_price, debt_schedule };
 }
 
-/** Securities matching code, name or ISIN, each with its latest price. Active only unless `all`. */
-export function searchSecurities(db, q = '', { all = false, family = null, limit = 25 } = {}) {
+/** 'debt,deposit' or ['debt', 'deposit'] -> ['debt', 'deposit']; null when no family was asked for. */
+function familyList(family) {
+  const list = (Array.isArray(family) ? family : String(family ?? '').split(',')).map((f) => String(f).trim()).filter(Boolean);
+  return list.length ? list : null;
+}
+
+const SEARCH_WHERE = `
+  ($1::text = '' or s.code ilike $2 or s.name ilike $2 or s.isin ilike $2)
+  and (s.active or $3::boolean) and ($4::text[] is null or st.family = any($4))`;
+const SEARCH_ORDER = "(lower(s.code) = lower($1)) desc, (lower(s.code) like lower($1) || '%') desc, s.name, s.id";
+
+/**
+ * Securities matching code, name or ISIN, each with its latest price. Active only unless `all`.
+ * @param options { all, family: one family, a comma-separated list or an array, limit: 1 to 200 (default 25),
+ *                  asOf: the price is the latest on or before this date (default: the latest of any date) }
+ */
+export function searchSecurities(db, q = '', { all = false, family = null, limit = 25, asOf = null } = {}) {
   const term = String(q ?? '').trim();
   return many(
     db,
@@ -147,14 +162,37 @@ export function searchSecurities(db, q = '', { all = false, family = null, limit
      from security s
      join security_type st on st.id = s.security_type_id
      left join lateral (
-       select p.close, p.date from price p where p.security_id = s.id order by p.date desc, p.id desc limit 1
+       select p.close, p.date from price p where p.security_id = s.id and ($5::date is null or p.date <= $5) order by p.date desc, p.id desc limit 1
      ) lp on true
-     where ($1::text = '' or s.code ilike $2 or s.name ilike $2 or s.isin ilike $2)
-       and (s.active or $3::boolean) and ($4::text is null or st.family = $4)
-     order by (lower(s.code) = lower($1)) desc, (lower(s.code) like lower($1) || '%') desc, s.name, s.id
-     limit ${Math.min(25, Math.max(1, Number(limit) || 25))}`,
-    [term, like(term), !!all, family || null],
+     where ${SEARCH_WHERE}
+     order by ${SEARCH_ORDER}
+     limit ${Math.min(200, Math.max(1, Number(limit) || 25))}`,
+    [term, like(term), !!all, familyList(family), asOf || null],
   );
+}
+
+/**
+ * A page of securities for the price-entry screen: each with its last price on or before `date`
+ * (`price`, `price_date`, `price_source`), so a price already entered for the date shows as such.
+ * Same matching and ordering as searchSecurities, but paged over every match.
+ * @returns { date, rows, total, page, pageSize }
+ */
+export async function priceGrid(db, date, { q = '', family = null, all = false, page = 1, pageSize = 50 } = {}) {
+  const term = String(q ?? '').trim();
+  const size = Math.min(200, Math.max(1, Number(pageSize) || 50));
+  const pageNo = Math.max(1, Number(page) || 1);
+  const params = [term, like(term), !!all, familyList(family)];
+  const from = 'from security s join security_type st on st.id = s.security_type_id';
+  const { total } = await one(db, `select count(*)::int as total ${from} where ${SEARCH_WHERE}`, params);
+  const rows = await many(db, `
+    select s.id, s.code, s.name, s.isin, st.family, lp.close as price, lp.date as price_date, lp.source as price_source
+    ${from}
+    left join lateral (
+      select p.close, p.date, p.source from price p where p.security_id = s.id and p.date <= $5 order by p.date desc, p.id desc limit 1
+    ) lp on true
+    where ${SEARCH_WHERE}
+    order by ${SEARCH_ORDER} limit ${size} offset ${(pageNo - 1) * size}`, [...params, date]);
+  return { date, rows, total, page: pageNo, pageSize: size };
 }
 
 export default {
@@ -162,7 +200,15 @@ export default {
   resources,
   register(router) {
     router.get('/securities/search', asyncHandler(async (req, res) => {
-      res.json(await searchSecurities(req.db, req.query.q, { all: !!req.query.all, family: req.query.family }));
+      const asOf = req.query.as_of ? dateParam(req.query.as_of, null, 'as_of') : null;
+      const limit = req.query.limit === undefined || req.query.limit === '' ? 25 : Number(req.query.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be a whole number from 1 to 200', [{ path: 'limit', message: 'From 1 to 200' }]);
+      res.json(await searchSecurities(req.db, req.query.q, { all: !!req.query.all, family: req.query.family, limit, asOf }));
+    }));
+
+    router.get('/securities/price-grid', asyncHandler(async (req, res) => {
+      const date = dateParam(req.query.date, today(), 'date');
+      res.json(await priceGrid(req.db, date, { q: req.query.q, family: req.query.family, all: !!req.query.all, page: req.query.page, pageSize: req.query.pageSize }));
     }));
 
     router.get('/securities/:id/full', asyncHandler(async (req, res) => {

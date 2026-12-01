@@ -5,11 +5,19 @@ import { Providers, mockFetch } from '../../test/helpers.jsx';
 import { Holdings } from './Holdings.jsx';
 import { gainPct, holdingsSummary, priceFlag, sortRows, withShare } from './holdingsMath.js';
 
-const holding = (over) => ({
+// As the server sends them: gain % of cost (null for cash lines and unpriced holdings) and the weight in the whole coverage.
+const NET = 1588844;
+const served = (row) => ({
+  ...row,
+  gain_pct: row.synthetic || row.priced === false || !(Number(row.cost) > 0) ? null : ((Number(row.unrealized_gain) * 100) / Number(row.cost)).toFixed(4),
+  weight_of_total_pct: ((Number(row.market_value) * 100) / NET).toFixed(4),
+});
+const holding = (over) => served({
   account_id: 1, account_code: 'AC001', account_name: 'Sample Growth Account', security_id: 1, security_code: 'ALPHA', security_name: 'Alpha Industries', isin: 'INE000A01011',
   asset_class: 'Equity', quantity: '300.000000', avg_cost: '240.240000', cost: '72072.0000', price: '260.000000', price_date: '2026-11-28', priced: true,
   market_value: '78000.0000', unrealized_gain: '5928.0000', accrued_income: '0.0000', weight_pct: '7.2976', group: 'EQ', ...over,
 });
+const group = (g, heldCost) => ({ ...g, gain_pct: heldCost ? ((Number(g.unrealized_gain) * 100) / heldCost).toFixed(4) : null });
 const cash = (over) => holding({ security_id: null, security_code: 'CASH', security_name: 'Cash', quantity: null, avg_cost: null, price: null, price_date: null, unrealized_gain: '0.0000', synthetic: true, group: 'CASH', ...over });
 
 const PER_ACCOUNT = {
@@ -23,11 +31,11 @@ const PER_ACCOUNT = {
     cash({ account_id: 2, account_code: 'AC002', cost: '442000.0000', market_value: '442000.0000', weight_pct: '85.0000' }),
   ],
   groups: [
-    { key: 'EQ', label: 'Equity', count: 3, cost: '237072.0000', market_value: '258000.0000', unrealized_gain: '20928.0000', weight_pct: '16.2375' },
-    { key: 'FI', label: 'Fixed income', count: 1, cost: '101000.0000', market_value: '101000.0000', unrealized_gain: '0.0000', weight_pct: '6.3565' },
-    { key: 'CASH', label: 'Cash and equivalents', count: 2, cost: '1229844.0000', market_value: '1229844.0000', unrealized_gain: '0.0000', weight_pct: '77.4060' },
+    group({ key: 'EQ', label: 'Equity', count: 3, cost: '237072.0000', market_value: '258000.0000', unrealized_gain: '20928.0000', weight_pct: '16.2375' }, 237072),
+    group({ key: 'FI', label: 'Fixed income', count: 1, cost: '101000.0000', market_value: '101000.0000', unrealized_gain: '0.0000', weight_pct: '6.3565' }, 101000),
+    group({ key: 'CASH', label: 'Cash and equivalents', count: 2, cost: '1229844.0000', market_value: '1229844.0000', unrealized_gain: '0.0000', weight_pct: '77.4060' }, 0),
   ],
-  totals: { cost: '1567916.0000', market_value: '359000.0000', unrealized_gain: '20928.0000', cash: '1229844.0000', net_value: '1588844.0000' },
+  totals: { cost: '338072.0000', market_value: '359000.0000', unrealized_gain: '20928.0000', gain_pct: '6.1904', cash: '1229844.0000', net_value: '1588844.0000' },
 };
 
 const COMBINED = {
@@ -75,15 +83,16 @@ describe('Holdings', () => {
     setup();
     const table = await screen.findByRole('table', { name: 'Holdings' });
     expect(within(table).getByRole('columnheader', { name: 'Equity' })).toBeInTheDocument();
-    expect(cells(within(table).getByRole('row', { name: /^Subtotal: Equity/ }))).toEqual(['Subtotal: Equity', '', '', '2,37,072.00', '', '2,58,000.00', '20,928.00', '8.83%', '16.24%']);
-    expect(cells(within(table).getByRole('row', { name: /^Subtotal: Fixed income/ }))).toEqual(['Subtotal: Fixed income', '', '', '1,01,000.00', '', '1,01,000.00', '0.00', '0.00%', '6.36%']);
-    expect(cells(within(table).getByRole('row', { name: /^Total/ }))).toEqual(['Total', '', '', '15,67,916.00', '', '15,88,844.00', '20,928.00', '', '']);
+    expect(cells(within(table).getByRole('row', { name: /^Subtotal: Equity/ }))).toEqual(['Subtotal: Equity', '', '', '2,37,072.00', '', '2,58,000.00', '20,928.00', '8.83%', '', '16.24%']);
+    expect(cells(within(table).getByRole('row', { name: /^Subtotal: Fixed income/ }))).toEqual(['Subtotal: Fixed income', '', '', '1,01,000.00', '', '1,01,000.00', '0.00', '0.00%', '', '6.36%']);
+    expect(cells(within(table).getByRole('row', { name: /^Total/ }))).toEqual(['Total', '', '', '15,67,916.00', '', '15,88,844.00', '20,928.00', '', '', '']);
 
     const alpha = within(table).getAllByRole('row', { name: /Alpha Industries/ })[0];
-    expect(cells(alpha)).toEqual(['Alpha Industries ALPHA · AC001', '300', '240.24', '72,072.00', '260.00 28 Nov 2026', '78,000.00', '+5,928.00', '+8.23%', '7.30%']);
+    expect(cells(alpha)).toEqual(['Alpha Industries ALPHA · AC001', '300', '240.24', '72,072.00', '260.00 28 Nov 2026', '78,000.00', '+5,928.00', '+8.23%', '7.30%', '4.91%']);
     expect(within(table).getByRole('row', { name: /Beta Finance/ })).toHaveTextContent('510.00 1 Oct 2026, stale');
     expect(within(table).getByRole('row', { name: /Sample Bond/ })).toHaveTextContent('No price, at cost');
-    expect(screen.getByText(/Each line's weight is of its own account's net value/)).toBeInTheDocument();
+    expect(within(table).getByRole('columnheader', { name: 'Weight of total %' })).toBeInTheDocument();
+    expect(screen.getByText(/Weight in account is of that account's net value/)).toBeInTheDocument();
   });
 
   it('draws the allocation as a legend table, not a pie', async () => {
@@ -118,13 +127,14 @@ describe('Holdings', () => {
     mockFetch({
       'GET /api/valuation/holdings': PER_ACCOUNT,
       'GET /api/valuation/summary': SUMMARY,
-      'GET /api/accounting/open-lots': {
-        as_of: '2026-12-01',
-        rows: [
+      // The server filters by security_id, as the real route does.
+      'GET /api/accounting/open-lots': (url) => {
+        const wanted = Number(new URL(url, 'http://test').searchParams.get('security_id'));
+        const rows = [
           { lot_id: 2, security_id: 1, account_code: 'AC001', acquired_date: '2026-06-10', quantity: '300.000000', cost: '72072.0000', holding_days: 174, term: 'short', unrealized_gain: '5928.0000' },
           { lot_id: 5, security_id: 2, account_code: 'AC001', acquired_date: '2026-05-02', quantity: '200.000000', cost: '96000.0000', holding_days: 213, term: 'short', unrealized_gain: '6000.0000' },
-        ],
-        totals: {},
+        ];
+        return { as_of: '2026-12-01', rows: rows.filter((lot) => lot.security_id === wanted), totals: {} };
       },
       'GET /api/transactions': { rows: [{ id: 4, trade_date: '2026-06-10', type_name: 'Buy', quantity: '500.000000', price: '240.000000', net_amount: '-120120.0000' }], total: 1, page: 1, pageSize: 10 },
     });
@@ -148,9 +158,9 @@ describe('Holdings', () => {
 });
 
 describe('holdings arithmetic', () => {
-  it('leaves cash lines out of invested cost and the holdings count', () => {
+  it('shows the server totals (cost and gain of holdings only) and counts holdings without cash lines', () => {
     const s = holdingsSummary(PER_ACCOUNT);
-    expect(s).toMatchObject({ invested_cost: '338072.0000', unrealized_gain: '20928.0000', unrealized_gain_pct: '6.19', cash: '1229844.0000', holdings: 4, accounts: 2 });
+    expect(s).toMatchObject({ invested_cost: '338072.0000', unrealized_gain: '20928.0000', unrealized_gain_pct: '6.1904', cash: '1229844.0000', holdings: 4, accounts: 2 });
   });
 
   it('gives gain % only where there is a cost', () => {

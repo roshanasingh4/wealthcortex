@@ -4,6 +4,7 @@ import {
   api, loginAs, makeAccount, makeFamilyGroup, makeFuture, makeOwner, makePrice, makeSecurity, postTxn, resetDb, seedBasics,
 } from '../../../test/helpers.js';
 import { resolveAccounts } from '../../lib/coverage.js';
+import { accountLeftovers } from './closeCheck.js';
 import { accountValue, cashBalance, holdingsAsOf, rebuildDaily, valuationAsOf, valueSeries } from './service.js';
 
 const db = { query };
@@ -192,6 +193,14 @@ describe('routes', () => {
     ]);
     expect(res.body.totals).toMatchObject({ market_value: '800.0000', cash: '89540.0000', accrued: '25.0000', net_value: '90365.0000' });
     expect(res.body.groups.map((g) => g.key)).toEqual(['EQ', 'CASH']);
+    // Cost and gain are of the holdings only (50 left at a cost of 600, worth 800): cash is never added to cost.
+    expect(res.body.totals).toMatchObject({ cost: '600.0000', unrealized_gain: '200.0000', gain_pct: '33.3333' });
+    expect(pick(res.body.rows, 'security_code', 'cost', 'gain_pct', 'weight_of_total_pct')).toEqual([
+      { security_code: equity.code, cost: '600.0000', gain_pct: '33.3333', weight_of_total_pct: '0.9130' },
+      { security_code: 'CASH', cost: '89540.0000', gain_pct: null, weight_of_total_pct: '99.0870' },
+    ]);
+    expect(pick(res.body.groups, 'key', 'cost', 'gain_pct')).toEqual([{ key: 'EQ', cost: '600.0000', gain_pct: '33.3333' }, { key: 'CASH', cost: '89540.0000', gain_pct: null }]);
+    expect(res.body.columns.map((c) => c.key)).toEqual(expect.arrayContaining(['gain_pct', 'weight_pct', 'weight_of_total_pct']));
   });
 
   it('family group coverage, consolidated and not', async () => {
@@ -200,12 +209,20 @@ describe('routes', () => {
     const split = await admin.get('/api/valuation/holdings', { ...scope, group_by: 'account' });
     expect(split.body.rows).toHaveLength(7); // 1 + cash, 3 + cash + margin
     expect(split.body.groups).toHaveLength(2);
+    // Per account the weight is of that account (825 of 90,365); the weight of the total is of the family (141,315).
+    expect(split.body.rows.find((r) => r.account_id === a.id && r.security_id === equity.id)).toMatchObject({ weight_pct: '0.9130', weight_of_total_pct: '0.5838' });
+    const held = split.body.rows.filter((r) => !r.synthetic);
+    expect(split.body.totals.cost).toBe(held.reduce((sum, r) => sum + Number(r.cost), 0).toFixed(4));
+    expect(Number(split.body.totals.cost)).toBeLessThan(Number(split.body.totals.cash)); // cash is not in it
     const merged = await admin.get('/api/valuation/holdings', { ...scope, consolidate: 'true', group_by: 'none' });
     const eq = merged.body.rows.find((r) => r.security_id === equity.id);
     expect(eq).toMatchObject({ quantity: '60.000000', cost: '710.0000', market_value: '960.0000', unrealized_gain: '250.0000', accounts: 2, avg_cost: '11.833333' });
     expect(merged.body.rows.find((r) => r.security_code === 'CASH').market_value).toBe('136430.0000');
     expect(merged.body.rows.find((r) => r.security_code === 'OTHER_ASSETS').market_value).toBe('3000.0000');
     expect(merged.body.totals.net_value).toBe('141315.0000');
+    expect(eq).toMatchObject({ gain_pct: '35.2113', weight_pct: eq.weight_of_total_pct }); // 250 on 710; consolidated, both weights are of the whole
+    expect(merged.body.totals.cost).toBe(split.body.totals.cost);
+    expect(merged.body.totals.gain_pct).toBe(split.body.totals.gain_pct);
 
     const summary = await admin.get('/api/valuation/summary', scope);
     expect(pick(summary.body.rows, 'key', 'market_value')).toEqual([{ key: 'EQ', market_value: '1860.0000' }, { key: 'CASH', market_value: '139430.0000' }]);
@@ -230,5 +247,50 @@ describe('routes', () => {
     expect(series.body.rows).toHaveLength(30);
     expect(series.body.rows.at(-1)).toMatchObject({ date: '2024-06-30', net_value: '141315.0000' });
     expect(series.body.totals).toEqual({ net_flow: '-10000.0000', expenses: '500.0000' });
+  });
+});
+
+describe('closing an account', () => {
+  const tableThere = async (table) => Boolean((await query('select to_regclass($1) as t', [`public.${table}`])).rows[0].t);
+
+  it('is refused while the account still has holdings or cash, naming what is left', async () => {
+    const admin = await api();
+    const res = await admin.post(`/api/accounts/${a.id}/close`, { effective_date: '2024-07-01' });
+    expect(res.status).toBe(422);
+    // Account A holds 50 of the equity and 89,540 of cash.
+    expect(res.body.error.message).toBe(`Account ${a.code} cannot be closed: it still has 1 holding (${equity.code}) and a cash balance of 89,540.00. `
+      + 'Sell or transfer out the holdings, withdraw the cash, cancel the orders and post or cancel the invoices first');
+    expect((await query('select status, closed_date from account where id = $1', [a.id])).rows[0]).toEqual({ status: 'active', closed_date: null });
+    expect(await accountLeftovers(db, a.id)).toEqual([`1 holding (${equity.code})`, 'a cash balance of 89,540.00']);
+  });
+
+  it('is allowed once the account is empty, and open orders or unposted invoices also stop it', async () => {
+    const admin = await api();
+    const empty = await makeAccount({ name: 'Emptied account' });
+    await postTxn({ account_id: empty.id, type: 'DEPOSIT', trade_date: '2024-05-02', gross_amount: '5000' });
+    await postTxn({ account_id: empty.id, type: 'BUY', security_id: equity.id, trade_date: '2024-05-03', quantity: '100', price: '10' });
+    await postTxn({ account_id: empty.id, type: 'SELL', security_id: equity.id, trade_date: '2024-05-10', quantity: '100', price: '12' });
+    expect(await accountLeftovers(db, empty.id)).toEqual(['a cash balance of 5,200.00']);
+    await postTxn({ account_id: empty.id, type: 'WITHDRAWAL', trade_date: '2024-05-11', gross_amount: '5200' });
+    expect(await accountLeftovers(db, empty.id)).toEqual([]);
+
+    // The orders and fees modules' tables are read when those modules are installed.
+    if (await tableThere('trade_order')) {
+      const order = (await query("insert into trade_order (account_id, security_id, side, quantity, order_date) values ($1, $2, 'buy', 10, '2024-05-12') returning id", [empty.id, equity.id])).rows[0];
+      expect(await accountLeftovers(db, empty.id)).toEqual(['1 open order']);
+      expect((await admin.post(`/api/accounts/${empty.id}/close`, { effective_date: '2024-06-01' })).body.error.message).toMatch(/it still has 1 open order\./);
+      await query("update trade_order set status = 'cancelled' where id = $1", [order.id]);
+    }
+    if (await tableThere('invoice')) {
+      const run = (await query("insert into fee_run (period_from, period_to, components) values ('2024-04-01', '2024-06-30', '{management}') returning id")).rows[0];
+      const invoice = (await query(`insert into invoice (fee_run_id, account_id, number, period_from, period_to, invoice_date)
+        values ($1, $2, 'INV/TEST/0001', '2024-04-01', '2024-06-30', '2024-06-30') returning id`, [run.id, empty.id])).rows[0];
+      expect(await accountLeftovers(db, empty.id)).toEqual(['1 fee invoice not yet posted']);
+      expect((await admin.post(`/api/accounts/${empty.id}/close`, { effective_date: '2024-06-01' })).status).toBe(422);
+      await query("update invoice set status = 'cancelled' where id = $1", [invoice.id]);
+    }
+    const closed = await admin.post(`/api/accounts/${empty.id}/close`, { effective_date: '2024-06-01' });
+    expect(closed.status).toBe(200);
+    expect(closed.body).toMatchObject({ status: 'closed', closed_date: '2024-06-01' });
   });
 });

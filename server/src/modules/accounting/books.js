@@ -176,7 +176,7 @@ export async function capitalRegister(db, accountIds, from, to) {
  *            unrealized_gain, holding_days, term } - quantity and cost are negative for short lots
  *   totals { cost, market_value, unrealized_gain, short_term_gain, long_term_gain }
  */
-export async function openLots(db, accountIds, asOf) {
+export async function openLots(db, accountIds, asOf, { securityId = null } = {}) {
   const lots = await many(db, `
     with lot as (
       select l.id as lot_id, l.account_id, l.security_id, l.side, l.open_txn_id, l.open_date, l.acquired_date, l.quantity_open, l.cost_per_unit,
@@ -187,6 +187,7 @@ export async function openLots(db, accountIds, asOf) {
         select sum(c.quantity) as quantity, sum(case when l.side = 'short' then c.proceeds else c.cost end) as amount
         from lot_closure c where c.tax_lot_id = l.id and c.close_date <= $2) c on true
       where l.account_id = any($1) and l.open_date <= $2 and l.quantity_open - coalesce(c.quantity, 0) > 0
+        and ($3::bigint is null or l.security_id = $3)
     ), px as (
       select distinct on (p.security_id) p.security_id, p.close, p.date from price p
       where p.date <= $2 and p.security_id in (select security_id from lot) order by p.security_id, p.date desc, p.id desc
@@ -199,7 +200,7 @@ export async function openLots(db, accountIds, asOf) {
     join security_type st on st.id = s.security_type_id
     left join security_subtype ss on ss.id = s.security_subtype_id
     left join px on px.security_id = lot.security_id
-    order by lot.account_id, s.name, lot.security_id, lot.acquired_date, lot.open_date, lot.lot_id`, [accountIds, asOf]);
+    order by lot.account_id, s.name, lot.security_id, lot.acquired_date, lot.open_date, lot.lot_id`, [accountIds, asOf, securityId]);
   const thresholds = await termThresholds(db);
   const totals = { cost: ZERO, market_value: ZERO, unrealized_gain: ZERO, short_term_gain: ZERO, long_term_gain: ZERO };
   const rows = lots.map(({ multiplier, family, equity_oriented: equity, ...l }) => {
@@ -229,7 +230,7 @@ export async function openLots(db, accountIds, asOf) {
  *            security_name, side, buy_date (acquisition date), open_date, sell_date, quantity, cost, proceeds, gain, holding_days, term }
  *   totals { cost, proceeds, gain, short_term_gain, long_term_gain }
  */
-export async function realizedGains(db, accountIds, from, to) {
+export async function realizedGains(db, accountIds, from, to, { securityId = null } = {}) {
   const rows = await many(db, `
     select c.id as closure_id, c.close_txn_id, tt.code as type_code, c.account_id, ${ACCOUNT_COLS}, c.security_id, ${SECURITY_COLS}, l.side,
       l.acquired_date as buy_date, l.open_date, c.close_date as sell_date, c.quantity, c.cost, c.proceeds, c.gain, c.holding_days, c.term
@@ -239,8 +240,8 @@ export async function realizedGains(db, accountIds, from, to) {
     join txn_type tt on tt.id = t.txn_type_id
     join account a on a.id = c.account_id
     join security s on s.id = c.security_id
-    where c.account_id = any($1) and c.close_date between $2 and $3
-    order by c.account_id, s.name, c.security_id, c.close_date, c.close_txn_id, l.acquired_date, c.id`, [accountIds, from, to]);
+    where c.account_id = any($1) and c.close_date between $2 and $3 and ($4::bigint is null or c.security_id = $4)
+    order by c.account_id, s.name, c.security_id, c.close_date, c.close_txn_id, l.acquired_date, c.id`, [accountIds, from, to, securityId]);
   const of = (term) => rows.filter((r) => r.term === term);
   return {
     columns: [col('account_code', 'Account'), col('security_name', 'Security'), col('buy_date', 'Bought', 'date'), col('sell_date', 'Sold', 'date'),

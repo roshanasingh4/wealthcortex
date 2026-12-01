@@ -10,6 +10,8 @@ import { accountValue } from '../valuation/service.js';
 import { accrueDividends, accrueInterest } from './accruals.js';
 import { businessDays, periodStart, processingStatus, runDay, runStep, STEP_NAMES } from './service.js';
 
+const OPTIONAL_STEPS = ['generate_plan_orders', 'accrue_fees', 'compute_performance', 'review_constraints', 'evaluate_alerts'];
+
 let admin; let viewer;
 const user = () => admin.user;
 const statuses = (out) => Object.fromEntries(out.steps.map((s) => [s.step, s.status]));
@@ -141,10 +143,22 @@ describe('a day of processing', () => {
     const out = await runDay(pool, '2025-04-01', user());
     expect(out.status).toBe('done');
     expect(out.steps.map((s) => s.step)).toEqual(STEP_NAMES);
-    expect(statuses(out)).toEqual({
+    expect(STEP_NAMES).toEqual([
+      'apply_due_corporate_actions', 'accrue_income', 'debt_maturities', 'expire_derivatives', 'generate_plan_orders',
+      'verify_prices', 'accrue_fees', 'value_portfolios', 'compute_performance', 'review_constraints', 'evaluate_alerts', 'advance_processing_date',
+    ]);
+    // Steps of this module always run. Those that belong to other modules run when that module is installed and are
+    // skipped with a note otherwise; either way they do not hold up the day.
+    expect(statuses(out)).toMatchObject({
       apply_due_corporate_actions: 'done', accrue_income: 'done', debt_maturities: 'done', expire_derivatives: 'done',
-      verify_prices: 'done', value_portfolios: 'done', compute_performance: 'skipped', advance_processing_date: 'done',
+      verify_prices: 'done', value_portfolios: 'done', advance_processing_date: 'done',
     });
+    for (const step of OPTIONAL_STEPS) {
+      const res = stepOf(out, step);
+      expect(['done', 'skipped']).toContain(res.status);
+      if (res.status === 'skipped') expect(res.summary.text).toMatch(/not installed/);
+      else expect(typeof res.summary.text).toBe('string');
+    }
     // The dividend due on 1 Apr was applied: 100 x 5 = 500
     expect(stepOf(out, 'apply_due_corporate_actions').summary).toMatchObject({ actions: 1, accounts_applied: 1, accounts_failed: 0 });
     expect(Number(await cashOf(account.id)) - Number(cash)).toBe(500);
@@ -153,7 +167,6 @@ describe('a day of processing', () => {
     expect(stepOf(out, 'accrue_income').summary).toMatchObject({ interest_rows: 2, interest_amount: '52.1918' });
     expect(stepOf(out, 'verify_prices').summary).toMatchObject({ missing: 0 });
     expect(stepOf(out, 'value_portfolios').summary.text).toMatch(/accounts? valued/);
-    expect(stepOf(out, 'compute_performance').summary.text).toMatch(/not installed/);
 
     const value = (await query('select * from account_value_daily where account_id = $1 and date = $2', [account.id, '2025-04-01'])).rows[0];
     // Market value: 100 x 425 + 10 x 995 + deposit at cost 2,50,000 + 2 futures x 421 x 50 = 3,44,550
@@ -181,11 +194,14 @@ describe('a day of processing', () => {
     const res = await viewer.get('/api/processing/status', { date: '2025-04-01' });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ date: '2025-04-01', status: 'done', is_business_day: true, processing_date: '2025-04-01', next_date: '2025-04-02', running: false });
-    expect(res.body.steps.map((s) => [s.step, s.phase, s.status])).toEqual([
-      ['apply_due_corporate_actions', 'start_of_day', 'done'], ['accrue_income', 'start_of_day', 'done'], ['debt_maturities', 'start_of_day', 'done'],
-      ['expire_derivatives', 'start_of_day', 'done'], ['verify_prices', 'end_of_day', 'done'], ['value_portfolios', 'end_of_day', 'done'],
-      ['compute_performance', 'end_of_day', 'skipped'], ['advance_processing_date', 'end_of_day', 'done'],
+    expect(res.body.steps.map((s) => [s.step, s.phase])).toEqual([
+      ['apply_due_corporate_actions', 'start_of_day'], ['accrue_income', 'start_of_day'], ['debt_maturities', 'start_of_day'],
+      ['expire_derivatives', 'start_of_day'], ['generate_plan_orders', 'start_of_day'], ['verify_prices', 'end_of_day'], ['accrue_fees', 'end_of_day'],
+      ['value_portfolios', 'end_of_day'], ['compute_performance', 'end_of_day'], ['review_constraints', 'end_of_day'], ['evaluate_alerts', 'end_of_day'],
+      ['advance_processing_date', 'end_of_day'],
     ]);
+    expect(res.body.steps.every((s) => (OPTIONAL_STEPS.includes(s.step) ? ['done', 'skipped'] : ['done']).includes(s.status))).toBe(true);
+    expect(res.body.steps.every((s) => s.label && s.label === s.label.trim())).toBe(true);
     expect(res.body.steps[0].duration_ms).toBeGreaterThanOrEqual(0);
     // With no date it shows the next day to process, not yet run.
     const next = await viewer.get('/api/processing/status');
@@ -211,7 +227,7 @@ describe('a day of processing', () => {
     expect(res.body.steps[0].summary.items[0].errors[0].error).toMatch(/suspended/);
     const status = await processingStatus(pool, '2025-04-02');
     expect(status.status).toBe('failed');
-    expect(status.steps.map((s) => s.status)).toEqual(['failed', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
+    expect(status.steps.map((s) => s.status)).toEqual(['failed', ...STEP_NAMES.slice(1).map(() => 'pending')]);
     expect(status.steps[0].error).toMatch(/could not be applied/);
     expect((await query('select processing_date from firm')).rows[0].processing_date).toBe('2025-04-01');
     expect((await query('select status from job_run order by id desc limit 1')).rows[0].status).toBe('failed');
@@ -266,6 +282,7 @@ describe('a day of processing', () => {
     const cash = await cashOf(account.id);
     const res = await admin.post('/api/processing/run-range', { from: '2025-04-03', to: '2025-04-08' });
     expect(res.status).toBe(200);
+    expect(res.body.days.filter((d) => d.status !== 'done')).toEqual([]);
     expect(res.body.status).toBe('done');
     expect(res.body.days.map((d) => [d.date, d.status])).toEqual([['2025-04-03', 'done'], ['2025-04-07', 'done'], ['2025-04-08', 'done']]);
     expect((await query('select processing_date from firm')).rows[0].processing_date).toBe('2025-04-08');
@@ -321,6 +338,52 @@ describe('a day of processing', () => {
     const none = await runStep(pool, '2025-04-08', 'compute_performance', user(), { performanceBatch: null });
     expect(none.status).toBe('skipped');
     expect(none.summary.note).toMatch(/not installed/);
+  });
+
+  it('runs the other modules\' steps through their functions and skips each one when its module is absent', async () => {
+    const date = '2025-04-08';
+    const calls = [];
+    const note = (name, result) => async (...args) => { calls.push([name, args]); return result; };
+    // Present: the function is called with the business date and its summary is kept on the step.
+    const plans = await runStep(pool, date, 'generate_plan_orders', user(), {
+      generatePlanOrders: note('plans', { job_run_id: 5, date, plans: 2, orders: 3, completed: 1, failed: [{ plan_id: 9, message: 'The account is closed' }], order_ids: [1, 2, 3] }),
+    });
+    expect(plans).toMatchObject({ status: 'done', summary: { plans: 2, orders: 3, text: '3 draft orders created for 2 plans, 1 plan could not be ordered', warnings: [{ plan_id: 9, reason: 'The account is closed' }] } });
+    expect(calls[0][1][1]).toBe(date);
+
+    const fees = await runStep(pool, date, 'accrue_fees', user(), { accrueFees: note('fees', { accounts: 2, days: 1, rows: 2, total: '54.7945' }) });
+    expect(fees).toMatchObject({ status: 'done', summary: { from: date, to: date, accounts: 2, rows: 2, total: '54.7945', text: '54.79 accrued for 2 accounts' } });
+    const [, feeAccounts, feeFrom, feeTo] = calls[1][1];
+    expect(feeAccounts).toContain(account.id);
+    expect([feeFrom, feeTo]).toEqual([date, date]);
+
+    const review = await runStep(pool, date, 'review_constraints', user(), { reviewAll: note('review', { job_run_id: 6, date, accounts: 2, rules: 4, violations: 1, opened: 1, updated: 0, resolved: 2 }) });
+    expect(review).toMatchObject({ status: 'done', summary: { opened: 1, resolved: 2, text: '2 accounts reviewed: 1 breach opened, 0 continuing, 2 resolved' } });
+    expect(calls[2][1][1]).toBe(date);
+
+    const alerts = await runStep(pool, date, 'evaluate_alerts', user(), {
+      evaluateAlerts: note('alerts', { job_run_id: 7, date, rules_evaluated: 3, rules_skipped: 1, rules_failed: 1, events_created: 2, events_existing: 0, rules: [{ id: 4, name: 'Low cash', error: 'Bad condition' }, { id: 5, name: 'Fine' }] }),
+    });
+    expect(alerts).toMatchObject({ status: 'done', summary: { events_created: 2, text: '3 rules evaluated, 2 new alerts, 1 rule could not be evaluated', warnings: [{ rule_id: 4, rule_name: 'Low cash', reason: 'Bad condition' }] } });
+    expect(calls[3][1][1]).toBe(date);
+
+    // Absent: skipped with a note that names the module, and the day still completes.
+    const absent = { generatePlanOrders: null, accrueFees: null, performanceBatch: null, reviewAll: null, evaluateAlerts: null };
+    const day = await runDay(pool, date, user(), absent);
+    expect(day.status).toBe('done');
+    expect(Object.fromEntries(OPTIONAL_STEPS.map((step) => [step, stepOf(day, step).status]))).toEqual({
+      generate_plan_orders: 'skipped', accrue_fees: 'skipped', compute_performance: 'skipped', review_constraints: 'skipped', evaluate_alerts: 'skipped',
+    });
+    expect(OPTIONAL_STEPS.map((step) => stepOf(day, step).summary.text)).toEqual([
+      'The orders module is not installed, so no plan orders were created', 'The fees module is not installed, so no fees were accrued',
+      'The performance module is not installed, so no returns were computed', 'The constraints module is not installed, so no constraints were reviewed',
+      'The alerts module is not installed, so no alert rules were evaluated',
+    ]);
+    expect((await processingStatus(pool, date)).status).toBe('done');
+    // A step of another module that throws fails the day at that step like any other.
+    const broken = await runStep(pool, date, 'review_constraints', user(), { reviewAll: async () => { throw Object.assign(new Error('Rule 3 has no limit'), { status: 422 }); } });
+    expect(broken).toMatchObject({ status: 'failed', error: 'Rule 3 has no limit' });
+    expect((await runStep(pool, date, 'review_constraints', user(), { reviewAll: null })).status).toBe('skipped');
   });
 
   it('flags an expired derivative with no settlement price instead of guessing', async () => {

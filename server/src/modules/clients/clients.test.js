@@ -433,16 +433,20 @@ describe('account detail, tree, search and coverage', () => {
     const res = await admin.get('/api/clients/search', { q: 'sharma' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual([
-      { kind: 'family_group', id: s.sharma.id, code: 'FG-SHARMA', name: 'Sharma family' },
-      { kind: 'owner', id: s.anil.id, code: 'OW-ANIL', name: 'Anil Sharma' },
-      { kind: 'owner', id: s.bina.id, code: 'OW-BINA', name: 'Bina Sharma' },
+      { kind: 'family_group', id: s.sharma.id, code: 'FG-SHARMA', name: 'Sharma family', status: null },
+      { kind: 'owner', id: s.anil.id, code: 'OW-ANIL', name: 'Anil Sharma', status: null },
+      { kind: 'owner', id: s.bina.id, code: 'OW-BINA', name: 'Bina Sharma', status: null },
     ]);
     expect((await admin.get('/api/clients/search', { q: 'core' })).body).toEqual([
-      { kind: 'account', id: s.a1.id, code: 'SH-001', name: 'Anil - Core' },
-      { kind: 'account', id: s.b1.id, code: 'SH-003', name: 'Bina - Core' },
+      { kind: 'account', id: s.a1.id, code: 'SH-001', name: 'Anil - Core', status: 'active' },
+      { kind: 'account', id: s.b1.id, code: 'SH-003', name: 'Bina - Core', status: 'active' },
     ]);
+    // An account carries its lifecycle status, so pickers can mark or leave out the ones that cannot transact.
+    await query("update account set status = 'suspended' where id = $1", [s.b1.id]);
+    expect((await admin.get('/api/clients/search', { q: 'core' })).body.map((r) => [r.code, r.status])).toEqual([['SH-001', 'active'], ['SH-003', 'suspended']]);
+    await query("update account set status = 'active' where id = $1", [s.b1.id]);
     // An exact code comes first, then things that start with the text.
-    expect((await admin.get('/api/clients/search', { q: 'iy-001' })).body).toEqual([{ kind: 'account', id: s.c1.id, code: 'IY-001', name: 'Chitra - Growth' }]);
+    expect((await admin.get('/api/clients/search', { q: 'iy-001' })).body).toEqual([{ kind: 'account', id: s.c1.id, code: 'IY-001', name: 'Chitra - Growth', status: 'closed' }]); // closed in the fixture
     expect((await admin.get('/api/clients/search', { q: 'chitra' })).body.map((r) => r.kind)).toEqual(['owner', 'account']);
     expect((await admin.get('/api/clients/search', { q: 'zzz' })).body).toEqual([]);
     expect((await admin.get('/api/clients/search')).body).toHaveLength(11); // 3 groups + 4 owners + 4 accounts
@@ -554,6 +558,12 @@ describe('commitments and drawdowns', () => {
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ purpose: 'investment', pct: '12.500000' });
     drawdown = res.body;
+    // Reads say what the drawdown covers in words: a strategy by name, an account by code and name.
+    expect((await ops.get(`/api/drawdowns/${drawdown.id}`)).body.scope_label).toBe(strategy.name);
+    const forAccount = await ops.post('/api/drawdowns', { ...base, scope_kind: 'account', scope_id: a1.id, date: '2025-03-02' });
+    const listed = (await ops.get('/api/drawdowns', { sort: 'date' })).body.rows;
+    expect(listed.map((r) => [r.id, r.scope_label])).toEqual([[drawdown.id, strategy.name], [forAccount.body.id, `${a1.code} - ${a1.name}`]]);
+    expect((await ops.delete(`/api/drawdowns/${forAccount.body.id}`)).status).toBe(204);
   });
 
   it('generates the amount due from each covered account once', async () => {
@@ -593,7 +603,7 @@ describe('commitments and drawdowns', () => {
     expect(first.body).toMatchObject({ amount_due: '187500.0000', amount_paid: '100000.0000', paid_date: '2025-03-05' });
     const tooMuch = await ops.post(url, { amount: '87500.01', paid_date: '2025-03-20' });
     expect(tooMuch.status).toBe(422);
-    expect(tooMuch.body.error.message).toBe('Only 87500.0000 is still due on this drawdown');
+    expect(tooMuch.body.error.message).toBe('Only 87,500.00 is still due on this drawdown');
     const second = await ops.post(url, { amount: 87500, paid_date: '2025-03-20' });
     expect(second.body).toMatchObject({ amount_paid: '187500.0000', paid_date: '2025-03-20' });
     expect((await ops.post(url, { amount: '0.01', paid_date: '2025-03-21' })).status).toBe(422);

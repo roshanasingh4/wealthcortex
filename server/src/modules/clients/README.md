@@ -25,13 +25,15 @@ field, e.g. `GET /api/account-banks?account_id=7`.
 | `client-lists` | `client_list` | `owner_user_id` is set to the creator; also writable by relationship and fund managers |
 | `client-list-members` | `client_list_member` | one row per (list, account) |
 | `commitments` | `commitment` | `amount` > 0 |
-| `drawdowns` | `drawdown` | `pct` in (0, 100]; `scope_kind` `account` or `strategy` with an existing `scope_id`; `pct` and scope are frozen once amounts are generated; cannot be deleted once money is received |
+| `drawdowns` | `drawdown` | reads carry `scope_label` (the strategy's name, or the account's code and name); `pct` in (0, 100]; `scope_kind` `account` or `strategy` with an existing `scope_id`; `pct` and scope are frozen once amounts are generated; cannot be deleted once money is received |
 | `drawdown-payments` | `drawdown_payment` | `amount_paid` cannot exceed `amount_due`; cannot be deleted once money is received |
 | `held-away-assets` | `held_away_asset` | per owner |
 
 Accounts:
 
 - `status` and `closed_date` are read-only in the CRUD API. A new account is always `pending`.
+- `fee_template_id` is a `ref` to the fees module's `fee-templates` resource, so reads carry
+  `fee_template_id_label`. The fees module keeps the column in step with its assignments.
 - Approving an account (`POST /api/accounts/:id/approve`) that is `pending` and has an
   `inception_date` makes it `active` on that date and writes an `account_status_history` row.
   Without an inception date it stays `pending` until `/activate` is called.
@@ -51,7 +53,7 @@ Accounts:
 | `POST /api/accounts/:id/reopen` | admin, operations | `closed → active`; clears `closed_date` |
 | `GET /api/accounts/:id/full` | any | Account row plus `owner_code/name`, `family_group_id/code/name`, `strategy_code/name`, `distributor_code/name`, `pool_name`, and arrays `holders`, `nominees`, `banks` (with `bank_code/name`), `custody` (with `custodian_code/name`), `brokers` (with `broker_code/name`), `benchmarks` (with `benchmark_code/name`, `asset_class_name`), `status_history` |
 | `GET /api/clients/tree?q=` | any | `{ groups: [{ id, code, name, owners: [{ id, code, name, accounts: [{ id, code, name, status }] }] }], account_count, truncated }`. `q` matches code or name at any level. At most 200 accounts. |
-| `GET /api/clients/search?q=` | any | Up to 30 of `{ kind, id, code, name }`, `kind` being `family_group`, `owner` or `account` (the coverage scope kinds) |
+| `GET /api/clients/search?q=` | any | Up to 30 of `{ kind, id, code, name, status }`, `kind` being `family_group`, `owner` or `account` (the coverage scope kinds). `status` is the account's lifecycle status (`pending`, `active`, `suspended`, `closed`) and null for the other kinds |
 | `POST /api/drawdowns/:id/generate` | admin, operations | `{ created, skipped_existing, skipped_no_commitment, payments }` |
 | `POST /api/drawdown-payments/:id/receive` | admin, operations | Body `{ amount, paid_date }`. Adds to `amount_paid`; 422 if it would exceed `amount_due`. Returns the row. |
 | `GET /api/drawdowns/ageing?as_of=&scope_kind=&scope_id=` | any | `{ as_of, rows, totals }`; see `drawdownAgeing`. Takes the usual coverage parameters. |
@@ -89,7 +91,8 @@ defaultCustody(db, accountId)
 closeChecks
 // Array of async (db, account) => void. Push a function that throws (use rule() from http.js
 // for a 422) to stop an account from being closed, e.g. while it still has holdings. They run
-// inside the closing transaction, before anything is written.
+// inside the closing transaction, before anything is written. The valuation module registers one
+// that refuses while the account has holdings, cash, open orders or unposted fee invoices.
 
 changeAccountStatus(db, id, action, { effective_date, reason }, user)
 // action: 'activate' | 'suspend' | 'close' | 'reopen'. The logic behind the lifecycle routes;

@@ -367,5 +367,46 @@ describe('security routes', () => {
     const capped = await admin.get('/api/securities/search', { q: 'filler' });
     expect(capped.body).toHaveLength(25);
     expect((await admin.get('/api/securities/search')).body).toHaveLength(25);
+
+    // Several families at once, a larger limit, and the price as of a date.
+    expect((await admin.get('/api/securities/search', { q: 'zenith', family: 'fund,equity' })).body.map((r) => r.code)).toEqual(['ZENITH', 'MFZEN']);
+    expect((await admin.get('/api/securities/search', { q: 'zenith', family: 'debt, deposit' })).body).toEqual([]);
+    expect((await admin.get('/api/securities/search', { q: 'filler', limit: 200 })).body).toHaveLength(30);
+    expect((await admin.get('/api/securities/search', { q: 'filler', limit: 7 })).body).toHaveLength(7);
+    for (const limit of [0, 201, 'many', 2.5]) {
+      const bad = await admin.get('/api/securities/search', { limit });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.details).toEqual([{ path: 'limit', message: 'From 1 to 200' }]);
+    }
+    const asOf = (date) => admin.get('/api/securities/search', { q: 'ZENITH', family: 'equity', as_of: date }).then((r) => [r.body[0].price, r.body[0].price_date]);
+    expect(await asOf('2025-03-27')).toEqual(['410.000000', '2025-03-27']);
+    expect(await asOf('2025-04-30')).toEqual(['415.500000', '2025-03-28']);
+    expect(await asOf('2025-03-01')).toEqual([null, null]);
+    expect((await admin.get('/api/securities/search', { as_of: 'last week' })).status).toBe(400);
+  });
+
+  it('pages the price grid with the last price on or before the date', async () => {
+    const all = await admin.get('/api/securities/price-grid', { date: '2025-03-27', q: 'zenith' });
+    expect(all.status).toBe(200);
+    expect(all.body).toMatchObject({ date: '2025-03-27', total: 2, page: 1, pageSize: 50 });
+    expect(all.body.rows.map((r) => [r.code, r.family, r.price, r.price_date, r.price_source])).toEqual([
+      ['ZENITH', 'equity', '410.000000', '2025-03-27', 'manual'], ['MFZEN', 'fund', null, null, null], // the exact code first, as in the search
+    ]);
+    // A later date picks up the later price; an earlier one has none yet.
+    expect((await admin.get('/api/securities/price-grid', { date: '2025-03-31', q: 'ZENITH' })).body.rows[0]).toMatchObject({ code: 'ZENITH', price: '415.500000', price_date: '2025-03-28' });
+    expect((await admin.get('/api/securities/price-grid', { date: '2025-03-01', q: 'ZENITH' })).body.rows[0]).toMatchObject({ code: 'ZENITH', price: null, price_date: null });
+    // Every match can be reached page by page, unlike the search.
+    const first = await admin.get('/api/securities/price-grid', { date: '2025-03-31', q: 'filler', pageSize: 20 });
+    const second = await admin.get('/api/securities/price-grid', { date: '2025-03-31', q: 'filler', pageSize: 20, page: 2 });
+    expect(first.body).toMatchObject({ total: 30, page: 1, pageSize: 20 });
+    expect(first.body.rows).toHaveLength(20);
+    expect(second.body.rows).toHaveLength(10);
+    expect(new Set([...first.body.rows, ...second.body.rows].map((r) => r.id)).size).toBe(30);
+    expect(first.body.rows.map((r) => r.name)).toEqual([...first.body.rows.map((r) => r.name)].sort());
+    expect((await admin.get('/api/securities/price-grid', { date: '2025-03-31', family: 'fund,debt' })).body.rows.every((r) => ['fund', 'debt'].includes(r.family))).toBe(true);
+    expect((await admin.get('/api/securities/price-grid', { date: '2025-03-31', q: 'zenith' })).body.rows.map((r) => r.code)).not.toContain('ZOLD'); // inactive
+    expect((await admin.get('/api/securities/price-grid', { date: '2025-03-31', q: 'zenith', all: 1 })).body.rows.map((r) => r.code)).toContain('ZOLD');
+    expect((await admin.get('/api/securities/price-grid', { date: '31/03/2025' })).status).toBe(400);
+    expect((await admin.get('/api/securities/price-grid')).body.date).toMatch(/^\d{4}-\d{2}-\d{2}$/); // today by default
   });
 });

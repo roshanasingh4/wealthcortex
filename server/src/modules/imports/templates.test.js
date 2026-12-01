@@ -1,10 +1,11 @@
 // Every system template on a small realistic file: what validation says, and what posting leaves in the books.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { query } from '../../db.js';
 import {
   loginAs, makeAccount, makeBank, makeBenchmark, makeBond, makeBroker, makeCustodian, makeFamilyGroup, makeOwner, makeSecurity, makeStaff, postTxn, resetDb, seedBasics,
 } from '../../../test/helpers.js';
 import { cashBalance, holdingsAsOf } from '../valuation/service.js';
+import { corporateActionsProbe } from './templates/corporateActions.js';
 import { csvOf, loadApproved, rowsOf, uploadBatch } from './testkit.js';
 
 const db = { query };
@@ -354,28 +355,47 @@ describe('corporate_actions', () => {
     [sec, 'dividend', '15/07/2025', '', '', '', '2.50'],
     [sec, 'split', '20/07/2025', '', '', '', ''],
   ]);
-  afterAll(() => query('drop table if exists corporate_action'));
-
-  it('reports that it is not available while the corporate actions table does not exist', async () => {
-    const up = await uploadBatch(ops, 'corporate_actions', file());
-    expect(up.status).toBe(422);
-    expect(up.body.error.message).toMatch(/Corporate actions are not available/);
+  // The corporate-actions module's table when that module is installed in this database; otherwise a stand-in with a
+  // subset of its columns, created here and dropped afterwards. The real table is never dropped.
+  let standIn = false;
+  beforeAll(async () => {
+    const real = (await query("select to_regclass('public.corporate_action') as t")).rows[0].t;
+    if (real) return;
+    standIn = true;
+    await query(`create table corporate_action (
+      id bigint generated always as identity primary key, security_id bigint not null references security (id), kind text not null, ex_date date,
+      record_date date, ratio_old numeric(24,6), ratio_new numeric(24,6), rate numeric(20,6), status text not null default 'draft',
+      approval_status text not null default 'approved', created_by bigint)`);
+  });
+  afterAll(async () => {
+    if (standIn) await query('drop table corporate_action');
   });
 
-  it('creates drafts once the table exists, writing only the columns it has', async () => {
-    await query(`create table corporate_action (
-      id bigint generated always as identity primary key, security_id bigint not null references security (id), kind text not null, ex_date date not null,
-      record_date date, ratio_num numeric, ratio_den numeric, amount_per_unit numeric, status text not null default 'announced', source text, created_by bigint)`);
-    expect((await ops.get('/api/imports/templates')).body.find((t) => t.code === 'corporate_actions').available).toBe(true);
+  it('reports that it is not available when the corporate actions module is not installed', async () => {
+    const absent = vi.spyOn(corporateActionsProbe, 'tableExists').mockResolvedValue(false);
+    try {
+      const listed = (await ops.get('/api/imports/templates')).body.find((t) => t.code === 'corporate_actions');
+      expect(listed).toMatchObject({ available: false });
+      expect(listed.unavailable_reason).toMatch(/not available/);
+      const up = await uploadBatch(ops, 'corporate_actions', file());
+      expect(up.status).toBe(422);
+      expect(up.body.error.message).toMatch(/Corporate actions are not available/);
+    } finally {
+      absent.mockRestore();
+    }
+  });
+
+  it('creates drafts awaiting approval, writing only the columns the table has', async () => {
+    expect((await ops.get('/api/imports/templates')).body.find((t) => t.code === 'corporate_actions')).toMatchObject({ available: true, unavailable_reason: null });
     const b = await loadApproved(ops, checker, 'corporate_actions', file());
     expect(b).toMatchObject({ posted_rows: 2, error_rows: 1 });
     expect(problems(await rowsOf(ops, b.id, 'error'))).toEqual([[4, 'ratio_num: Required for a split']]);
-    const drafts = (await query('select kind, ex_date, record_date, ratio_num, ratio_den, amount_per_unit, status, source, created_by from corporate_action order by id')).rows;
+    const drafts = (await query('select kind, ex_date, record_date, ratio_new, ratio_old, rate, status, approval_status, created_by from corporate_action order by id')).rows;
     expect(drafts).toEqual([
-      { kind: 'bonus', ex_date: '2025-07-10', record_date: '2025-07-11', ratio_num: '1', ratio_den: '2', amount_per_unit: null, status: 'draft', source: 'import', created_by: ops.user.id },
-      { kind: 'dividend', ex_date: '2025-07-15', record_date: null, ratio_num: null, ratio_den: null, amount_per_unit: '2.5', status: 'draft', source: 'import', created_by: ops.user.id },
+      { kind: 'bonus', ex_date: '2025-07-10', record_date: '2025-07-11', ratio_new: '1.000000', ratio_old: '2.000000', rate: null, status: 'draft', approval_status: 'pending', created_by: ops.user.id },
+      { kind: 'dividend', ex_date: '2025-07-15', record_date: null, ratio_new: null, ratio_old: null, rate: '2.500000', status: 'draft', approval_status: 'pending', created_by: ops.user.id },
     ]);
-    await query("update corporate_action set status = 'processed' where kind = 'bonus'");
+    await query("update corporate_action set status = 'approved', approval_status = 'approved' where kind = 'bonus'");
     expect((await ops.post(`/api/imports/batches/${b.id}/delete`)).status).toBe(422); // one is no longer a draft
     expect((await query('select count(*)::int as n from corporate_action')).rows[0].n).toBe(2);
   });

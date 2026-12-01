@@ -3,8 +3,8 @@ import { Constraints } from './Constraints.jsx';
 
 export default {
   nav: [
-    { group: 'Compliance', label: 'Constraints', path: '/constraints' },
-    { group: 'Compliance', label: 'Breaches', path: '/constraints/breaches' },
+    { group: 'Compliance', label: 'Constraint rules', path: '/constraints', order: 1 },
+    { group: 'Compliance', label: 'Constraint breaches', path: '/constraints/breaches', order: 2 },
   ],
   routes: [
     { path: '/constraints', element: <Constraints tab="rules" /> },

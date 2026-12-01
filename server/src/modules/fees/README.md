@@ -100,6 +100,14 @@ hurdle-adjusted base))`. Performance slabs are over the excess return in percent
 - `charge_frequency`: a performance fee is calculated only when the period ends on a charge date
   (`annual` 31 March, `quarterly` a quarter end, `on_anniversary` the day before the anniversary of
   inception); otherwise the account gets a note and no performance line.
+  The fee is measured over the whole performance period that ends on that date (the financial year
+  for `annual`, the quarter for `quarterly`, the year to the anniversary for `on_anniversary`;
+  `performancePeriodStart` in `calc.js`), or from inception for an account that started during it.
+  A run that starts later than that, for example a January to March run for a template charged
+  `annual`, does not measure the hurdle over its own shorter period: the account gets a note ("No
+  performance fee: it is charged once for the whole financial year ... Bill it in a run of its own
+  for that period") and no performance line. Bill an annual performance fee as its own run for the
+  whole year with `components: ['performance']`.
 - `partial_withdrawal = 'crystallize_proportionally'`: on a day with a net withdrawal W the fee
   accrued to that day is charged on the units leaving (`W / unit value`), hurdle pro-rated to that
   day; the period-end fee is on the remaining units. It is billed in the period's invoice.

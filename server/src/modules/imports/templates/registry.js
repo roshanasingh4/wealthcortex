@@ -15,6 +15,7 @@
 //     async postRow(ctx, row) {},            // returns { status: 'posted' | 'skipped', created_ref?, message? }
 //     async undoRow(ctx, row) {},            // reverse what postRow did; throw to refuse
 //     undoOrder(rows) {},                    // optional: order in which rows are undone (default: reverse of file order)
+//     async undoBatch(ctx, rows) {},         // optional, instead of undoRow: undo every row at once; return [{ row_no, message }] for rows that cannot be undone
 //   }
 //
 // Column types: text, date, number, integer, boolean, select (with `options`), code (with `lookup`,

@@ -41,15 +41,18 @@ export default {
       res.json({ as_of: asOf, ...(await fn(req, accountIds, asOf)) });
     }));
 
-    ranged('bank-book', (req, ids, from, to) => bankBook(req.db, ids, from, to));
-    ranged('security-ledger', (req, ids, from, to) => {
+    /** Optional `security_id` filter: null when absent, 400 when it is not a record id. */
+    const securityFilter = (req) => {
       const raw = req.query.security_id;
       const securityId = raw === undefined || raw === '' ? null : Number(raw);
       if (securityId !== null && (!Number.isInteger(securityId) || securityId <= 0)) throw badRequest('security_id is not valid', [{ path: 'security_id', message: 'Must be a record id' }]);
-      return securityLedger(req.db, ids, securityId, from, to);
-    });
+      return securityId;
+    };
+
+    ranged('bank-book', (req, ids, from, to) => bankBook(req.db, ids, from, to));
+    ranged('security-ledger', (req, ids, from, to) => securityLedger(req.db, ids, securityFilter(req), from, to));
     ranged('capital-register', (req, ids, from, to) => capitalRegister(req.db, ids, from, to));
-    ranged('realized-gains', (req, ids, from, to) => realizedGains(req.db, ids, from, to));
+    ranged('realized-gains', (req, ids, from, to) => realizedGains(req.db, ids, from, to, { securityId: securityFilter(req) }));
     ranged('profit-loss', (req, ids, from, to) => profitLoss(req.db, ids, from, to));
     ranged('income', (req, ids, from, to) => {
       const kind = req.query.kind || null;
@@ -58,7 +61,7 @@ export default {
     });
     ranged('expenses', (req, ids, from, to) => expenses(req.db, ids, from, to));
 
-    dated('open-lots', (req, ids, asOf) => openLots(req.db, ids, asOf));
+    dated('open-lots', (req, ids, asOf) => openLots(req.db, ids, asOf, { securityId: securityFilter(req) }));
     dated('trial-balance', (req, ids, asOf) => trialBalance(req.db, ids, asOf));
     dated('balance-sheet', (req, ids, asOf) => balanceSheet(req.db, ids, asOf));
   },

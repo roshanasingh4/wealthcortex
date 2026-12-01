@@ -142,8 +142,8 @@ nextRunDate(plan, after, holidays = new Set())   // engine.js, pure
 | `POST /` one order, or `{ orders: [...], as_of? }` | fund_manager, dealer, operations, relationship_manager | 201: the order, or `{ orders, batch_id }`. Source is always `manual` |
 | `POST /check` (same body) | any | The checks without saving |
 | `GET /:id`, `PUT /:id` | any / order roles | The order |
-| `POST /verify` `{ ids }` | fund_manager, operations, checker | `{ verified, failed }` |
-| `POST /recheck` `{ ids }`, `POST /cancel` `{ ids, reason }` | order roles | `{ orders }` |
+| `POST /verify` `{ ids, as_of? }` | fund_manager, operations, checker | `{ verified, failed }` |
+| `POST /recheck` `{ ids, as_of? }`, `POST /cancel` `{ ids, reason }` | order roles | `{ orders }` |
 | `POST /:id/override` `{ reason }` | compliance | The order |
 | `GET /reasons` | any | `[{ id, code, name }]` |
 | `POST /blocks` `{ order_ids, broker_id?, exchange_id? }` | dealer, operations | 201 `{ blocks }` |
@@ -156,6 +156,10 @@ nextRunDate(plan, after, holidays = new Set())   // engine.js, pure
 | `GET /deals/:id/ticket.pdf` | any | Deal ticket (pdfkit) |
 | `GET /plans` + coverage, `status`, `kind` | any | Plans with account and fund names |
 | `POST /plans/run-due` `{ date? }` | operations, fund_manager | `generatePlanOrders` summary |
+
+`as_of` (on create, check, verify, recheck and `PUT /:id`) is the date the pre-trade checks use for prices and
+holdings. When it is left out the routes use today, except that the firm's processing date is used when it is later
+than today or when none of the securities concerned has a price on or before today (`checkDate` in `index.js`).
 
 Admin passes every role check. Writes on accounts outside the user's coverage return 403.
 

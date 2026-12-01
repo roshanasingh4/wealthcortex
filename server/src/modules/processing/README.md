@@ -63,13 +63,24 @@ approved, active accounts whose inception date is on or before the business date
 | `accrue_income` | start of day | `accrueInterest` and `accrueDividends` from `periodStart(date)` (the day after the previous business day) to the date, so a Monday run covers the weekend | |
 | `debt_maturities` | start of day | For each debt, deposit or discounted security held whose `maturity_date` ≤ date: creates a `redemption` corporate action (approved, `system_generated`, `include_accrued`, dated the maturity date) and applies it. An action left over from a failed run is reused. A security still held after its redemption was applied is listed under `warnings` | any redemption could not be posted |
 | `expire_derivatives` | start of day | Futures and options held past `expiry_date` are closed (`SELL_CLOSE` / `BUY_CLOSE`, `source: 'system'`, `source_ref: 'expiry:<security id>'`) at the security's `settle` (else `close`) price on the expiry date, or for an option without one at its intrinsic value from the underlying's close that day. With neither, the position is listed under `warnings` and left open | a close-out could not be posted |
+| `generate_plan_orders` * | start of day | The orders module's `generatePlanOrders(tx, date, user)`: draft orders for systematic plans (SIP, SWP, STP) that are due. A plan that could not be ordered is listed under `warnings` | the function throws |
 | `verify_prices` | end of day | `findStalePrices` for securities held (deposits excluded: they are carried at cost). The list is in `summary.warnings` | only when `block_on_missing_prices` is true |
+| `accrue_fees` * | end of day | The fees module's `accrueFees(tx, accountIds, periodStart(date), date, user)` for the processing accounts. It runs before the valuation so that the day's values carry the accrued fee under payables | the function throws |
 | `value_portfolios` | end of day | `rebuildDaily` from `periodStart(date)` to the date, so the daily tables have a row for every calendar day | |
-| `compute_performance` | end of day | Calls the performance module's `runPerformanceBatch(db, { from: date, to: date, user })`, found with a guarded dynamic `import()` of `../performance/index.js`, then `service.js`. `skipped` with a note when the module is absent, fails to load, or is left out by `WC_ONLY_MODULES` | the batch reports failed accounts |
+| `compute_performance` * | end of day | The performance module's `runPerformanceBatch(db, { from: date, to: date, user })` | the batch reports failed accounts |
+| `review_constraints` * | end of day | The constraints module's `reviewAll(tx, date, user)` on the day's holdings: opens, refreshes and resolves breaches | the function throws |
+| `evaluate_alerts` * | end of day | The alerts module's `evaluateAlerts(db, date, user)`: the rules due that day. Rules that could not be evaluated are listed under `warnings` | the function throws |
 | `advance_processing_date` | end of day | Sets `firm.processing_date` to the date; never moves it backwards | there is no firm row |
 
+\* A step that belongs to another module (`optional: true` in `STEPS`). Its function is found with a guarded dynamic
+`import()` of that module's files (`OPTIONAL` in `service.js`). When the module's folder is absent, it fails to load,
+or it is left out by `WC_ONLY_MODULES`, the step is recorded as `skipped` with a note ("The fees module is not
+installed, so no fees were accrued") and the day carries on. Pass `{ accrueFees: fn | null, reviewAll, evaluateAlerts,
+generatePlanOrders, performanceBatch }` as the last argument of `runStep` / `runDay` / `runRange` to supply the
+function or to simulate the module being absent (`null`); tests do both.
+
 ```js
-runDay(db, date, user, { steps? } = {})
+runDay(db, date, user, { steps?, ...overrides } = {})
 // -> { date, status: 'done' | 'failed', failed_step, error, job_run_id, steps: [{ step, status, summary, error }] }
 // Runs the steps in the standard order (a `steps` subset keeps that order) and stops at the first failure;
 // the steps after it are not touched. Every step is idempotent, so running a finished day again changes
@@ -90,7 +101,7 @@ STEPS, STEP_NAMES
 ```
 
 Day status in the checklist and calendar: `not_run`, `running`, `failed` (a step failed), `partial`
-(some steps finished), `done` (all eight finished or skipped).
+(some steps finished), `done` (every step finished or skipped).
 
 ## Routes
 
@@ -120,6 +131,5 @@ WC_TEST_DB=wealthcortex_test_ca WC_ONLY_MODULES=org,admin,clients,securities,tra
 - A partial sale does not settle a share of the accruals: they stay open until the next coupon or
   until the holding goes to zero.
 - Runs are synchronous HTTP requests. A long range holds the request open for its whole length.
-- Saleable holdings, expense accruals, constraint review and NAV publication from spec 3.16 are not
-  steps here.
+- Saleable holdings and NAV publication from spec 3.16 are not steps here.
 - An expired future with no price on its expiry date is flagged, not closed.

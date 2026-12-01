@@ -13,6 +13,6 @@ registerAccountTab({
 });
 
 export default {
-  nav: [{ group: 'Overview', label: 'Tasks', path: '/tasks' }],
+  nav: [{ group: 'Overview', label: 'Tasks', path: '/tasks', order: 4 }],
   routes: [{ path: '/tasks', element: <Tasks /> }],
 };

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useFirmContext } from '../lib/firm.jsx';
-import { useNav } from './nav.js';
+import { activePath, useNav } from './nav.js';
 
 const COLLAPSED_KEY = 'wc_rail_collapsed';
 
@@ -21,6 +21,9 @@ function readCollapsed() {
 export function Rail({ open, onNavigate }) {
   const { groups, isLoading, error } = useNav();
   const firm = useFirmContext();
+  const { pathname } = useLocation();
+  // Only the best match is highlighted: the longest link path that is this page or a parent of it.
+  const current = useMemo(() => activePath(groups, pathname), [groups, pathname]);
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const filterRef = useRef(null);
@@ -109,9 +112,9 @@ export function Rail({ open, onNavigate }) {
               <ul id={listId} hidden={isCollapsed}>
                 {links.map((link) => (
                   <li key={link.path}>
-                    <NavLink to={link.path} end={link.path === '/'} className="wc-rail__link" onClick={onNavigate}>
+                    <Link to={link.path} className={link.path === current ? 'wc-rail__link active' : 'wc-rail__link'} aria-current={link.path === current ? 'page' : undefined} onClick={onNavigate}>
                       {link.label}
-                    </NavLink>
+                    </Link>
                   </li>
                 ))}
               </ul>

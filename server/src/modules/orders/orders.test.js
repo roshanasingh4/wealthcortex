@@ -43,7 +43,7 @@ describe('pre-trade checks: cash', () => {
     // 100 more needs 10,000 + 25; the first order has committed 80,200 of the 90,000
     const [second] = await make([{ account_id: a.id, security_id: alpha.id, side: 'buy', quantity: 100 }]);
     expect(second.check_result.errors).toMatchObject([{ code: 'insufficient_cash' }]);
-    expect(errorsOf(second)).toEqual(['This buy needs 10,025 including estimated charges; 9,800 is available after other open buy orders']);
+    expect(errorsOf(second)).toEqual(['This buy needs 10,025.00 including estimated charges; 9,800.00 is available after other open buy orders']);
     expect(second.check_result.errors[0].overridable).toBeUndefined();
     expect((await tx((t) => verifyOrders(t, [second.id], null))).failed).toMatchObject([{ id: second.id }]);
 
@@ -58,10 +58,10 @@ describe('pre-trade checks: cash', () => {
     expect(batch[1].batch_id).toBe(batch[0].batch_id);
     expect(errorsOf(batch[0])).toEqual([]);
     expect(batch[0].check_result.warnings).toMatchObject([{ code: 'cash_depends_on_sells' }]);
-    expect(warningsOf(batch[0])).toEqual(['Cash covers this buy only once open sell orders are executed: 80,200 is needed and 79,975 is available now']);
+    expect(warningsOf(batch[0])).toEqual(['Cash covers this buy only once open sell orders are executed: 80,200.00 is needed and 79,975.00 is available now']);
     // even with the sale, another 100 does not fit: 90,000 - 10,025 - 80,200 = -225, plus 4,987.50 expected = 4,762.50 < 10,025
     const [third] = await make([{ account_id: a.id, security_id: alpha.id, side: 'buy', quantity: 100 }]);
-    expect(errorsOf(third)).toEqual(['This buy needs 10,025 including estimated charges; -225 is available after other open buy orders, and 4,987.5 more is expected from open sell orders']);
+    expect(errorsOf(third)).toEqual(['This buy needs 10,025.00 including estimated charges; -225.00 is available after other open buy orders, and 4,987.50 more is expected from open sell orders']);
   });
 
   it('cannot value an order without a price unless it carries a limit price', async () => {
@@ -418,12 +418,52 @@ describe('systematic plans', () => {
     await admin.post(`/api/orders/blocks/${b.id}/send`);
     const over = await admin.post(`/api/orders/blocks/${b.id}/deals`, { trade_date: '2025-02-06', quantity: 300, price: 20 });
     expect(over.status).toBe(422);
-    expect(over.body.error.message).toBe('The deal is worth 6,000 but only 5,000 of the block is open');
+    expect(over.body.error.message).toBe('The deal is worth 6,000.00 but only 5,000.00 of the block is open');
     const deal = (await admin.post(`/api/orders/blocks/${b.id}/deals`, { trade_date: '2025-02-06', quantity: '249.9875', price: '20.0010' })).body; // 4,999.9999...
     const posted = await admin.post(`/api/orders/deals/${deal.id}/post`);
     expect(posted.body.allocations).toMatchObject([{ quantity: '249.987500', account_code: p.code }]);
     expect(posted.body.block).toMatchObject({ status: 'filled', filled_quantity: '249.987500', filled_amount: '5000.0000' });
     expect(posted.body.block.orders[0]).toMatchObject({ status: 'filled', filled_quantity: '249.987500', avg_price: '20.001000' });
     expect(await quantities([p], fund)).toEqual(['249.987500']);
+  });
+});
+
+describe('the date orders are checked as of', () => {
+  it('verify, recheck and edit take as_of, and default to the processing date when the books run ahead of the calendar', async () => {
+    // A security whose only price is dated in the future, as in a database kept ahead of today.
+    const future = await makeSecurity({ name: 'Horizon Metals' });
+    await query("insert into price (security_id, date, close, source) values ($1, '2099-01-05', 50, 'manual')", [future.id]);
+    const a = await fundedAccount(100000);
+    const firmDate = (await query('select processing_date from firm order by id limit 1')).rows[0].processing_date;
+
+    const created = await manager.post('/api/orders', { account_id: a.id, security_id: future.id, side: 'buy', quantity: 100, as_of: '2099-01-06' });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ status: 'draft', has_errors: false, est_price: '50.000000' });
+    expect(created.body.check_result.as_of).toBe('2099-01-06');
+
+    // An explicit as_of is passed through to the checks.
+    const early = await manager.post('/api/orders/recheck', { ids: [created.body.id], as_of: '2098-12-31' });
+    expect(early.body.orders[0].check_result).toMatchObject({ as_of: '2098-12-31', errors: [expect.objectContaining({ code: 'no_price' })] });
+    expect((await manager.post('/api/orders/verify', { ids: [created.body.id], as_of: '2098-12-31' })).body).toMatchObject({ verified: [], failed: [expect.objectContaining({ id: created.body.id })] });
+    expect((await manager.post('/api/orders/verify', { ids: [created.body.id], as_of: 'soon' })).status).toBe(400);
+
+    // Without as_of: today has no price for this security, so the firm's processing date is used; it is still too early here.
+    const byDefault = await manager.post('/api/orders/recheck', { ids: [created.body.id] });
+    expect(byDefault.body.orders[0].check_result.as_of).toBe(firmDate);
+    try {
+      // With the processing date ahead of today, that is the date used, and the order verifies.
+      await query("update firm set processing_date = '2099-01-07'");
+      const ahead = await manager.post('/api/orders/recheck', { ids: [created.body.id] });
+      expect(ahead.body.orders[0].check_result).toMatchObject({ as_of: '2099-01-07', errors: [] });
+      const edited = await manager.put(`/api/orders/${created.body.id}`, { quantity: 120 });
+      expect(edited.body.check_result.as_of).toBe('2099-01-07');
+      const verified = await manager.post('/api/orders/verify', { ids: [created.body.id] });
+      expect(verified.body.verified.map((o) => [o.id, o.status, o.check_result.as_of])).toEqual([[created.body.id, 'verified', '2099-01-07']]);
+    } finally {
+      await query('update firm set processing_date = $1', [firmDate]);
+    }
+    // A security priced before today keeps today as the default, as before.
+    const usual = await manager.post('/api/orders', { account_id: a.id, security_id: alpha.id, side: 'buy', quantity: 1 });
+    expect(usual.body.check_result.as_of).toBe(new Date().toISOString().slice(0, 10));
   });
 });

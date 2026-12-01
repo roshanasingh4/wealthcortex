@@ -40,6 +40,7 @@ function ParameterRow({ parameter, canEdit }) {
     },
     onError: (err) => {
       sent.current = stored;
+      // The server checks the value against the parameter's type; its message says what is wrong ("Must be a whole number").
       setError(errorMessage(err));
     },
   });

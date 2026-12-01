@@ -2,6 +2,6 @@
 import { Home } from './Home.jsx';
 
 export default {
-  nav: [{ group: 'Overview', label: 'Home', path: '/' }],
+  nav: [{ group: 'Overview', label: 'Home', path: '/', order: 1 }],
   routes: [{ path: '/', element: <Home /> }],
 };

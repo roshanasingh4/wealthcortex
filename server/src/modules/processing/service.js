@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { many, one, withTx } from '../../db.js';
 import { badRequest, conflict, rule } from '../../http.js';
 import { addDays, eachDay, isDate, isWeekend } from '../../lib/dates.js';
-import { D, ZERO } from '../../lib/money.js';
+import { D, ZERO, formatInr } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
 import { applyCorporateAction, dueCorporateActions } from '../corporate-actions/service.js';
 import { findStalePrices } from '../securities/prices.js';
@@ -20,9 +20,13 @@ export const STEPS = [
   { step: 'accrue_income', label: 'Accrue income', phase: 'start_of_day' },
   { step: 'debt_maturities', label: 'Redeem matured debt and deposits', phase: 'start_of_day' },
   { step: 'expire_derivatives', label: 'Close out expired derivatives', phase: 'start_of_day' },
+  { step: 'generate_plan_orders', label: 'Create orders for systematic plans', phase: 'start_of_day', optional: true },
   { step: 'verify_prices', label: 'Verify prices', phase: 'end_of_day' },
+  { step: 'accrue_fees', label: 'Accrue management fees', phase: 'end_of_day', optional: true },
   { step: 'value_portfolios', label: 'Value portfolios', phase: 'end_of_day' },
-  { step: 'compute_performance', label: 'Compute performance', phase: 'end_of_day' },
+  { step: 'compute_performance', label: 'Compute performance', phase: 'end_of_day', optional: true },
+  { step: 'review_constraints', label: 'Review investment constraints', phase: 'end_of_day', optional: true },
+  { step: 'evaluate_alerts', label: 'Evaluate alert rules', phase: 'end_of_day', optional: true },
   { step: 'advance_processing_date', label: 'Advance the processing date', phase: 'end_of_day' },
 ];
 export const STEP_NAMES = STEPS.map((s) => s.step);
@@ -227,18 +231,33 @@ async function stepValuePortfolios(db, date) {
 
 const modulesDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-/** The performance module's batch function, or null when the module is absent, switched off or does not load. */
-async function performanceBatch() {
-  const only = process.env.WC_ONLY_MODULES?.split(',').map((s) => s.trim());
-  if (only && !only.includes('performance')) return null;
-  for (const file of ['index.js', 'service.js']) {
-    const full = path.join(modulesDir, 'performance', file);
+// Steps that belong to other modules. Each names the module folder, the files to look in and the exported function.
+const OPTIONAL = {
+  performanceBatch: { module: 'performance', files: ['index.js', 'service.js'], fn: 'runPerformanceBatch' },
+  accrueFees: { module: 'fees', files: ['service.js', 'index.js'], fn: 'accrueFees' },
+  reviewAll: { module: 'constraints', files: ['service.js', 'index.js'], fn: 'reviewAll' },
+  evaluateAlerts: { module: 'alerts', files: ['evaluate.js', 'index.js'], fn: 'evaluateAlerts' },
+  generatePlanOrders: { module: 'orders', files: ['plans.js', 'index.js'], fn: 'generatePlanOrders' },
+};
+
+/**
+ * Another module's function for a step, found with a guarded dynamic import, or null when that module is absent,
+ * left out by WC_ONLY_MODULES, or does not load. `ctx[key]` overrides the lookup: a function to use instead, or
+ * null to behave as if the module were not installed (tests use both).
+ */
+async function optionalFunction(key, ctx = {}) {
+  if (ctx[key] !== undefined) return ctx[key];
+  const spec = OPTIONAL[key];
+  const only = process.env.WC_ONLY_MODULES?.split(',').map((x) => x.trim());
+  if (only && !only.includes(spec.module)) return null;
+  for (const file of spec.files) {
+    const full = path.join(modulesDir, spec.module, file);
     if (!fs.existsSync(full)) continue;
     try {
       const mod = await import(pathToFileURL(full).href);
-      if (typeof mod.runPerformanceBatch === 'function') return mod.runPerformanceBatch;
+      if (typeof mod[spec.fn] === 'function') return mod[spec.fn];
     } catch (err) {
-      console.error(`performance module could not be loaded: ${err.message}`);
+      console.error(`${spec.module} module could not be loaded: ${err.message}`);
       return null;
     }
   }
@@ -246,7 +265,7 @@ async function performanceBatch() {
 }
 
 async function stepComputePerformance(db, date, user, ctx) {
-  const run = ctx.performanceBatch !== undefined ? ctx.performanceBatch : await performanceBatch();
+  const run = await optionalFunction('performanceBatch', ctx);
   if (!run) return skipped('The performance module is not installed, so no returns were computed');
   const res = await run(db, { from: date, to: date, user });
   const failures = res?.failed?.length ?? 0;
@@ -254,6 +273,65 @@ async function stepComputePerformance(db, date, user, ctx) {
     text: `Returns computed${res?.accounts !== undefined ? ` for ${plural(res.accounts, 'account')}` : ''}${failures ? `, ${failures} failed` : ''}` };
   if (failures) throw new StepFailure(`Performance could not be computed for ${plural(failures, 'account')}`, summary);
   return summary;
+}
+
+/** Orders for systematic plans (SIP, SWP, STP) that fall due. A plan that cannot be ordered is a warning, not a failure. */
+async function stepGeneratePlanOrders(db, date, user, ctx) {
+  const run = await optionalFunction('generatePlanOrders', ctx);
+  if (!run) return skipped('The orders module is not installed, so no plan orders were created');
+  const res = await withTx((tx) => run(tx, date, user));
+  const failed = res?.failed ?? [];
+  return {
+    plans: res?.plans ?? 0, orders: res?.orders ?? 0, completed: res?.completed ?? 0, order_ids: res?.order_ids ?? [], job_run_id: res?.job_run_id ?? null,
+    warnings: failed.map((f) => ({ plan_id: f.plan_id, reason: f.message })),
+    text: res?.plans || failed.length
+      ? `${plural(res?.orders ?? 0, 'draft order')} created for ${plural(res?.plans ?? 0, 'plan')}${failed.length ? `, ${plural(failed.length, 'plan')} could not be ordered` : ''}`
+      : 'No systematic plans due',
+  };
+}
+
+/**
+ * Management-fee accruals for the days this business date answers for. Runs before the valuation step so that the
+ * day's values carry the accrued fee under payables (the fee basis is the value before payables, so the order
+ * does not change the fee).
+ */
+async function stepAccrueFees(db, date, user, ctx) {
+  const run = await optionalFunction('accrueFees', ctx);
+  if (!run) return skipped('The fees module is not installed, so no fees were accrued');
+  const accountIds = await processingAccounts(db, date);
+  if (!accountIds.length) return { accounts: 0, rows: 0, total: '0.0000', text: 'No active accounts' };
+  const from = await periodStart(db, date);
+  const res = await withTx((tx) => run(tx, accountIds, from, date, user));
+  return {
+    from, to: date, accounts: res?.accounts ?? 0, rows: res?.rows ?? 0, total: res?.total ?? '0.0000',
+    text: res?.rows ? `${formatInr(res.total)} accrued for ${plural(res.accounts, 'account')}` : 'No accounts with a fee template billed in arrears',
+  };
+}
+
+/** Post-trade constraint review on the day's holdings: opens, refreshes and resolves breaches. */
+async function stepReviewConstraints(db, date, user, ctx) {
+  const run = await optionalFunction('reviewAll', ctx);
+  if (!run) return skipped('The constraints module is not installed, so no constraints were reviewed');
+  const res = await withTx((tx) => run(tx, date, user));
+  return {
+    accounts: res?.accounts ?? 0, rules: res?.rules ?? 0, violations: res?.violations ?? 0, opened: res?.opened ?? 0, updated: res?.updated ?? 0,
+    resolved: res?.resolved ?? 0, job_run_id: res?.job_run_id ?? null,
+    text: `${plural(res?.accounts ?? 0, 'account')} reviewed: ${plural(res?.opened ?? 0, 'breach', 'breaches')} opened, ${res?.updated ?? 0} continuing, ${res?.resolved ?? 0} resolved`,
+  };
+}
+
+/** Alert rules due on the date. A rule that cannot be evaluated is a warning, not a failure. */
+async function stepEvaluateAlerts(db, date, user, ctx) {
+  const run = await optionalFunction('evaluateAlerts', ctx);
+  if (!run) return skipped('The alerts module is not installed, so no alert rules were evaluated');
+  const res = await run(db, date, user);
+  const broken = (res?.rules ?? []).filter((r) => r.error);
+  return {
+    rules_evaluated: res?.rules_evaluated ?? 0, rules_skipped: res?.rules_skipped ?? 0, rules_failed: res?.rules_failed ?? 0,
+    events_created: res?.events_created ?? 0, events_existing: res?.events_existing ?? 0, job_run_id: res?.job_run_id ?? null,
+    warnings: broken.map((r) => ({ rule_id: r.id, rule_name: r.name, reason: r.error })),
+    text: `${plural(res?.rules_evaluated ?? 0, 'rule')} evaluated, ${plural(res?.events_created ?? 0, 'new alert')}${res?.rules_failed ? `, ${plural(res.rules_failed, 'rule')} could not be evaluated` : ''}`,
+  };
 }
 
 async function stepAdvanceDate(db, date, user) {
@@ -271,9 +349,13 @@ const RUNNERS = {
   accrue_income: stepAccrueIncome,
   debt_maturities: stepDebtMaturities,
   expire_derivatives: stepExpireDerivatives,
+  generate_plan_orders: stepGeneratePlanOrders,
   verify_prices: stepVerifyPrices,
+  accrue_fees: stepAccrueFees,
   value_portfolios: stepValuePortfolios,
   compute_performance: stepComputePerformance,
+  review_constraints: stepReviewConstraints,
+  evaluate_alerts: stepEvaluateAlerts,
   advance_processing_date: stepAdvanceDate,
 };
 

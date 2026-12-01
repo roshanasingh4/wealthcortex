@@ -4,9 +4,9 @@ import { insert, many, one, update } from '../../db.js';
 import { badRequest, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate, today } from '../../lib/dates.js';
-import { D, ZERO } from '../../lib/money.js';
+import { formatInr, D, ZERO } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
-import { evaluate, frozenQuantity, grouped, plain, simulate } from '../constraints/evaluator.js';
+import { evaluate, frozenQuantity, plain, simulate } from '../constraints/evaluator.js';
 import { accountContexts, recordPreTradeException, securityMeta } from '../constraints/service.js';
 import { getPrices } from '../securities/prices.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
@@ -111,10 +111,10 @@ async function makeChecker(db, asOf) {
       const available = cash.minus(committed);
       if (need.gt(available.plus(incoming))) {
         const afterBuys = committed.gt(0) ? ' after other open buy orders' : '';
-        const withSells = incoming.gt(0) ? `, and ${grouped(incoming)} more is expected from open sell orders` : '';
-        errors.push({ code: 'insufficient_cash', message: `This buy needs ${grouped(need)} including estimated charges; ${grouped(available)} is available${afterBuys}${withSells}` });
+        const withSells = incoming.gt(0) ? `, and ${formatInr(incoming)} more is expected from open sell orders` : '';
+        errors.push({ code: 'insufficient_cash', message: `This buy needs ${formatInr(need)} including estimated charges; ${formatInr(available)} is available${afterBuys}${withSells}` });
       } else if (need.gt(available)) {
-        warnings.push({ code: 'cash_depends_on_sells', message: `Cash covers this buy only once open sell orders are executed: ${grouped(need)} is needed and ${grouped(available)} is available now` });
+        warnings.push({ code: 'cash_depends_on_sells', message: `Cash covers this buy only once open sell orders are executed: ${formatInr(need)} is needed and ${formatInr(available)} is available now` });
       }
     }
 
@@ -606,7 +606,7 @@ export async function enterDeal(db, blockId, deal, user) {
   } else {
     const open = D(block.total_amount).minus(D(block.filled_amount));
     const gross = D(clean.quantity).times(D(clean.price));
-    if (gross.gt(open.plus('0.01'))) throw rule(`The deal is worth ${grouped(gross)} but only ${grouped(open)} of the block is open`, [{ path: 'quantity', message: `At most ${grouped(open)} in value` }]);
+    if (gross.gt(open.plus('0.01'))) throw rule(`The deal is worth ${formatInr(gross)} but only ${formatInr(open)} of the block is open`, [{ path: 'quantity', message: `At most ${formatInr(open)} in value` }]);
   }
   const row = await insert(db, 'deal', { ...clean, created_by: user?.id ?? null, updated_by: user?.id ?? null });
   await audit(db, user, 'deal', row.id, 'create', null, row);

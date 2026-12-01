@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
+import { useFirmContext } from '../lib/firm.jsx';
 import { formatDateTime } from '../lib/format.js';
 import {
   Button,
@@ -148,6 +149,7 @@ export function ResourceForm() {
   const isNew = id === undefined;
   const { resource, isLoading: metaLoading, error: metaError, refetch: refetchMeta } = useResourceMeta(name);
   const { user } = useAuth();
+  const firm = useFirmContext();
   const toast = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -280,7 +282,8 @@ export function ResourceForm() {
   const status = resource.approval && row ? row.approval_status : null;
   const makerId = row ? row.updated_by ?? row.created_by : null;
   const isChecker = hasRole(user, 'checker', 'admin');
-  const isMaker = user && makerId !== null && makerId !== undefined && String(makerId) === String(user.id);
+  // ...unless the firm's allow_self_approval parameter is on (the server applies the same rule).
+  const isMaker = !firm.allow_self_approval && user && makerId !== null && makerId !== undefined && String(makerId) === String(user.id);
   const canDecide = status === 'pending' && isChecker && !isMaker;
 
   const submit = (e) => {

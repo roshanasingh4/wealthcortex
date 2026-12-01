@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { api, errorMessage } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
+import { useFirmContext } from '../lib/firm.jsx';
 import { Button, ConfirmDialog, Field, StatusBadge, Textarea, useToast } from '../ui';
 import './crud.css';
 
 /**
  * Maker-checker pieces for a purpose-built page about one row of an approval resource.
- * The same rules as the generic form: checkers and admins decide, never on their own change.
+ * The same rules as the generic form: checkers and admins decide, never on their own change
+ * (unless the firm's `allow_self_approval` parameter is on).
  *
  *   const approval = useApproval({ resource: 'securities', row, label: 'Security', onDone: refetch });
  *   <PageHeader status={approval.badge} actions={<>{approval.actions}{mine}</>} />
@@ -17,6 +19,7 @@ import './crud.css';
  */
 export function useApproval({ resource, row, label, onDone }) {
   const { user } = useAuth();
+  const firm = useFirmContext();
   const toast = useToast();
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState('');
@@ -41,7 +44,8 @@ export function useApproval({ resource, row, label, onDone }) {
   const status = row ? row.approval_status : null;
   const makerId = row ? row.updated_by ?? row.created_by : null;
   const isChecker = hasRole(user, 'checker', 'admin');
-  const isMaker = Boolean(user) && makerId !== null && makerId !== undefined && String(makerId) === String(user.id);
+  // The maker cannot decide on their own change, unless the firm's allow_self_approval parameter is on.
+  const isMaker = !firm.allow_self_approval && Boolean(user) && makerId !== null && makerId !== undefined && String(makerId) === String(user.id);
   const canDecide = status === 'pending' && isChecker && !isMaker;
 
   const badge = status ? <StatusBadge status={status} label={status === 'pending' ? 'Pending approval' : undefined} /> : null;

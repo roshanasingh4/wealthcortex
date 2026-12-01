@@ -8,7 +8,7 @@ import { LedgerTable } from '../transactions/LedgerTable.jsx';
 import { saveCsv, toCsv } from '../transactions/lib/csv.js';
 import { AllocationBar } from './AllocationBar.jsx';
 import { PositionDialog } from './PositionDialog.jsx';
-import { holdingsSummary, holdingsTotals, priceFlag, withGainPct } from './holdingsMath.js';
+import { holdingsSummary, holdingsTotals, priceFlag } from './holdingsMath.js';
 import './portfolio.css';
 
 const GROUPINGS = [
@@ -35,7 +35,7 @@ const CSV_COLUMNS = [
   { key: 'account_code', label: 'Account' }, { key: 'security_code', label: 'Code' }, { key: 'security_name', label: 'Security' }, { key: 'isin', label: 'ISIN' },
   { key: 'asset_class', label: 'Asset class' }, { key: 'security_type', label: 'Type' }, { key: 'sector', label: 'Sector' }, { key: 'quantity', label: 'Quantity' },
   { key: 'avg_cost', label: 'Average cost' }, { key: 'cost', label: 'Cost' }, { key: 'price', label: 'Price' }, { key: 'price_date', label: 'Price date' },
-  { key: 'market_value', label: 'Market value' }, { key: 'unrealized_gain', label: 'Unrealized gain' }, { key: 'gain_pct', label: 'Gain %' }, { key: 'weight_pct', label: 'Weight %' },
+  { key: 'market_value', label: 'Market value' }, { key: 'unrealized_gain', label: 'Unrealized gain' }, { key: 'gain_pct', label: 'Gain %' }, { key: 'weight_pct', label: 'Weight %' }, { key: 'weight_of_total_pct', label: 'Weight of total %' },
 ];
 
 /**
@@ -65,18 +65,23 @@ export function HoldingsView({ scope, showAllocation = true }) {
   if (holdings.isPending) return <Spinner label="Loading holdings" />;
   if (holdings.error) return <ErrorState error={holdings.error} onRetry={holdings.refetch} title="Holdings could not be loaded" />;
 
-  const data = withGainPct(holdings.data);
+  const data = holdings.data; // rows and groups arrive with gain_pct and both weights
   const asOf = data.as_of;
   const figures = holdingsSummary(data);
   const totals = holdingsTotals(data);
-  const table = groupBy === 'none' ? { ...data, groups: undefined } : data;
   const perAccountWeights = !combine && figures.accounts > 1;
+  // A subtotal's weight is of the whole coverage, so with both weight columns it belongs under "Weight of total".
+  const groups = perAccountWeights ? (data.groups || []).map((g) => ({ ...g, weight_of_total_pct: g.weight_pct, weight_pct: null })) : data.groups;
+  const table = groupBy === 'none' ? { ...data, groups: undefined } : { ...data, groups };
   const oneAccount = where.scope_kind === 'account';
 
   const showAccount = !oneAccount && groupBy !== 'account';
 
   const options = {
-    columns: COLUMNS,
+    // With several accounts listed separately, show the weight in the whole coverage beside the weight in the account.
+    columns: perAccountWeights
+      ? [...COLUMNS.slice(0, -1), { key: 'weight_pct', label: 'Weight in account %', type: 'percent' }, { key: 'weight_of_total_pct', label: 'Weight of total %', type: 'percent' }]
+      : COLUMNS,
     signed: ['unrealized_gain', 'gain_pct'],
     format: {
       security_name: (name, row) =>
@@ -147,7 +152,7 @@ export function HoldingsView({ scope, showAllocation = true }) {
           empty={{ title: 'No holdings on this date', description: 'Pick a later as-of date in the bar at the top, or enter the first transaction.' }}
         />
         {perAccountWeights ? (
-          <p className="muted portfolio-note">Each line's weight is of its own account's net value; subtotals are of the whole coverage. Combine the same security across accounts to see every weight against the whole.</p>
+          <p className="muted portfolio-note">Weight in account is of that account's net value; weight of total and the subtotals are of the whole coverage.</p>
         ) : null}
       </div>
 

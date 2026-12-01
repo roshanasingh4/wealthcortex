@@ -17,31 +17,22 @@ export function priceFlag(row, asOf) {
 }
 
 /**
- * Summary strip figures from a GET /api/valuation/holdings response. The response's
- * own `totals.cost` includes cash lines, so invested cost is summed from the
- * security rows here.
+ * Summary strip figures from a GET /api/valuation/holdings response. The server's
+ * `totals.cost`, `unrealized_gain` and `gain_pct` are of the holdings only (cash is
+ * never in cost), so they are shown as sent.
  */
 export function holdingsSummary(data) {
   const rows = data?.rows || [];
   const securities = rows.filter((row) => !row.synthetic);
-  const invested = sum(securities, 'cost');
-  const gain = data?.totals?.unrealized_gain ?? sum(securities, 'unrealized_gain');
   return {
     net_value: data?.totals?.net_value ?? null,
-    invested_cost: invested,
-    unrealized_gain: gain,
-    unrealized_gain_pct: gainPct(gain, invested),
+    invested_cost: data?.totals?.cost ?? null,
+    unrealized_gain: data?.totals?.unrealized_gain ?? null,
+    unrealized_gain_pct: data?.totals?.gain_pct ?? null,
     cash: data?.totals?.cash ?? null,
     holdings: securities.length,
     accounts: new Set(rows.map((row) => row.account_id).filter((id) => id !== null && id !== undefined)).size,
   };
-}
-
-/** Rows and groups with gain_pct added, ready for the table. */
-export function withGainPct(data) {
-  if (!data) return data;
-  const decorate = (item) => ({ ...item, gain_pct: gainPct(item.unrealized_gain, item.cost) });
-  return { ...data, rows: (data.rows || []).map(decorate), groups: (data.groups || []).map(decorate) };
 }
 
 /** What the totals line shows: every line's cost and value (cash included), so it ties to net value. */

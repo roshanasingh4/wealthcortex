@@ -59,7 +59,7 @@ describe('templates and assignments', () => {
   it('rejects overlapping slabs with the field at fault', async () => {
     const res = await admin.post('/api/fees/templates', { name: 'Bad', slabs: [{ component: 'management', from_value: 0, to_value: 100, rate_pct: 1 }, { component: 'management', from_value: 50, to_value: null, rate_pct: 2 }] });
     expect(res.status).toBe(400);
-    expect(res.body.error.details).toEqual([{ path: 'slabs.1.from_value', message: 'Overlaps the slab that ends at 100' }]);
+    expect(res.body.error.details).toEqual([{ path: 'slabs.1.from_value', message: 'Overlaps the slab that ends at 100.00' }]);
   });
 
   it('an unapproved template bills nothing; the maker cannot approve it', async () => {
@@ -296,7 +296,7 @@ describe('insufficient cash, fees due, distributor shares, reports', () => {
     expect(run.warnings.map((w) => w.kind)).toEqual(['insufficient_cash']);
     const posted = await admin.post(`/api/fees/runs/${run.id}/post`);
     expect(posted.status).toBe(200);
-    expect(posted.body.warnings).toEqual([expect.objectContaining({ kind: 'insufficient_cash', account_id: c.id, message: 'Cash 1000.00 on 2024-06-30 is less than the invoice total 3135.70' })]);
+    expect(posted.body.warnings).toEqual([expect.objectContaining({ kind: 'insufficient_cash', account_id: c.id, message: 'Cash 1,000.00 on 2024-06-30 is less than the invoice total 3,135.70' })]);
     expect(await cashOf(c, '2024-06-30')).toBe('-2135.7000');
   });
 
@@ -361,5 +361,58 @@ describe('worked example for the template editor', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ subtotal: '124657.53', tax: '22438.36', total: '147095.89' });
     expect((await admin.post('/api/fees/example', { basis: 'x', days: 0 })).status).toBe(400);
+  });
+});
+
+describe('a performance fee charged once a year', () => {
+  // Account D (from 1 Apr 2024): deposit 10,00,000, buy 5,000 Beta at 100 (cash 5,00,000). Beta is 100 until it goes
+  // to 130 on 1 Feb 2025, so on 31 Mar 2025 the account is worth 11,50,000: unit value 100 -> 115 on 10,000 units.
+  // Template "Annual": 20% of the gain above a fixed hurdle of 10% a year, charged at the financial year end.
+  let d;
+  beforeAll(async () => {
+    d = await makeAccount({ name: 'Account D', strategy_id: (await makeStrategy({ name: 'Annual strategy' })).id });
+    const beta = await makeSecurity({ name: 'Beta Textiles' });
+    await makePrice(beta.id, '2024-04-01', '100');
+    await makePrice(beta.id, '2025-02-01', '130');
+    await postTxn({ account_id: d.id, type: 'DEPOSIT', trade_date: '2024-04-01', gross_amount: '1000000' });
+    await postTxn({ account_id: d.id, type: 'BUY', trade_date: '2024-04-01', security_id: beta.id, quantity: '5000', price: '100' });
+    const annual = (await admin.post('/api/fees/templates', {
+      name: 'Annual', frequency: 'quarterly',
+      slabs: [{ component: 'management', from_value: '0', to_value: null, rate_pct: '1' }, { component: 'performance', from_value: '0', to_value: null, rate_pct: '20' }],
+      performance_terms: { hurdle_type: 'fixed', hurdle_rate_pct: '10', high_water_mark: false, charge_frequency: 'annual' },
+    })).body;
+    await checker.post(`/api/fees/templates/${annual.id}/approve`);
+    await admin.post('/api/fees/assignments', { account_ids: [d.id], fee_template_id: annual.id, valid_from: '2024-04-01' });
+  });
+
+  it('is not measured over the last quarter when a quarterly run ends on the year end', async () => {
+    // Over January to March alone the hurdle would be 10% x 90 / 365 = 2.47% against a rise of 15%: a fee of about
+    // 25,000 that nobody agreed to. The quarterly run bills the management fee and says why there is no performance fee.
+    const calc = await calculateFees(db, { accountIds: [d.id], from: '2025-01-01', to: '2025-03-31' });
+    const [account] = calc.accounts;
+    expect(account.lines.map((l) => l.component)).toEqual(['management']);
+    expect(account.notes).toEqual(['No performance fee: it is charged once for the whole financial year (2024-04-01 to 2025-03-31), and this run starts on 2025-01-01. Bill it in a run of its own for that period']);
+    expect(account.hwm ?? null).toBeNull();
+    // Quarters that do not end on the year end keep their own note.
+    const q3 = await calculateFees(db, { accountIds: [d.id], from: '2024-10-01', to: '2024-12-31' });
+    expect(q3.accounts[0].notes.join(' ')).toMatch(/charged at the financial year end, and this period does not end on such a date/);
+  });
+
+  it('is measured over the whole year in a run of its own', async () => {
+    const calc = await calculateFees(db, { accountIds: [d.id], from: '2024-04-01', to: '2025-03-31', components: ['performance'] });
+    const [account] = calc.accounts;
+    // Hurdle 10% for 365 days: 110 a unit, 11,00,000 on 10,000 units. Gain above it 50,000 x 20% = 10,000.
+    expect(account.lines.map((l) => [l.component, l.amount])).toEqual([['performance', '10000.00']]);
+    expect(account.notes.join(' ')).not.toMatch(/No performance fee/);
+  });
+
+  it('is measured from inception for an account that started during the year', async () => {
+    const late = await makeAccount({ name: 'Account E', inception_date: '2025-01-15', strategy_id: d.strategy_id });
+    await postTxn({ account_id: late.id, type: 'DEPOSIT', trade_date: '2025-01-15', gross_amount: '100000' });
+    const annual = (await query("select id from fee_template where name = 'Annual'")).rows[0];
+    await admin.post('/api/fees/assignments', { account_ids: [late.id], fee_template_id: annual.id, valid_from: '2025-01-15' });
+    // The quarterly run starts before the account did, so it covers the account's whole performance period.
+    const calc = await calculateFees(db, { accountIds: [late.id], from: '2025-01-01', to: '2025-03-31', components: ['performance'] });
+    expect(calc.accounts[0].notes.join(' ')).not.toMatch(/whole financial year/);
   });
 });

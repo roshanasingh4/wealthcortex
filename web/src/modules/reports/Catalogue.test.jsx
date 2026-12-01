@@ -62,7 +62,7 @@ describe('Catalogue', () => {
 describe('reports module', () => {
   it('registers its screens under the Reports group', () => {
     expect(reportsModule.nav.map((n) => [n.group, n.label, n.path])).toEqual([
-      ['Reports', 'Report catalogue', '/reports'], ['Reports', 'Report library', '/reports/library'],
+      ['Reports', 'Report catalogue', '/reports'], ['Reports', 'Generated reports', '/reports/library'],
       ['Reports', 'Report packs', '/reports/packs'], ['Reports', 'Report schedules', '/reports/schedules'],
     ]);
     expect(reportsModule.routes.map((r) => r.path)).toContain('/reports/:code');

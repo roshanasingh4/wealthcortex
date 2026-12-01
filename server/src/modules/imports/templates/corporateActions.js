@@ -8,10 +8,17 @@ import { col, registerTemplate, req } from './registry.js';
 // The kinds the corporate-actions module accepts (its migration 010).
 const KINDS = ['dividend', 'bonus', 'split', 'merger', 'demerger', 'rights', 'name_change', 'fund_dividend', 'capital_reduction', 'cost_reduction', 'redemption', 'coupon'];
 
-async function tableExists(db) {
-  const r = await one(db, "select to_regclass('public.corporate_action') as t");
-  return !!r?.t;
-}
+/**
+ * Is the corporate-actions module's table in this database? Kept on an exported object so that a test can
+ * simulate "module not installed" (`vi.spyOn(corporateActionsProbe, 'tableExists')`) whatever the database holds.
+ */
+export const corporateActionsProbe = {
+  async tableExists(db) {
+    const r = await one(db, "select to_regclass('public.corporate_action') as t");
+    return !!r?.t;
+  },
+};
+const tableExists = (db) => corporateActionsProbe.tableExists(db);
 
 // That module owns the table and may rename columns: each of our values is written to the first
 // of these names that the table actually has.
@@ -78,6 +85,8 @@ registerTemplate({
       if (target && p[key] !== null && p[key] !== undefined) data[target] = p[key];
     }
     if (has.has('status')) data.status = 'draft';
+    // A draft waits for a checker like one entered on the screen (the column's own default is 'approved').
+    if (has.has('approval_status')) data.approval_status = 'pending';
     if (has.has('source')) data.source = 'import';
     if (has.has('batch_id')) data.batch_id = ctx.batch.id;
     if (has.has('created_by')) data.created_by = ctx.user?.id ?? null;

@@ -10,9 +10,9 @@ import { DrawdownPage, Drawdowns } from './Drawdowns.jsx';
 
 export default {
   nav: [
-    { group: 'Clients', label: 'Client directory', path: '/clients' },
-    { group: 'Clients', label: 'Client lists', path: '/clients/lists' },
-    { group: 'Clients', label: 'Drawdowns', path: '/clients/drawdowns' },
+    { group: 'Clients', label: 'Client directory', path: '/clients', order: 1 },
+    { group: 'Clients', label: 'Client lists', path: '/clients/lists', order: 2 },
+    { group: 'Clients', label: 'Drawdowns', path: '/clients/drawdowns', order: 3 },
   ],
   routes: [
     { path: '/clients', element: <ClientDirectory /> },

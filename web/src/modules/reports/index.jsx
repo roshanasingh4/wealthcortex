@@ -6,10 +6,10 @@ import { Schedules } from './Schedules.jsx';
 
 export default {
   nav: [
-    { group: 'Reports', label: 'Report catalogue', path: '/reports' },
-    { group: 'Reports', label: 'Report library', path: '/reports/library' },
-    { group: 'Reports', label: 'Report packs', path: '/reports/packs' },
-    { group: 'Reports', label: 'Report schedules', path: '/reports/schedules' },
+    { group: 'Reports', label: 'Report catalogue', path: '/reports', order: 1 },
+    { group: 'Reports', label: 'Generated reports', path: '/reports/library', order: 2 },
+    { group: 'Reports', label: 'Report packs', path: '/reports/packs', order: 3 },
+    { group: 'Reports', label: 'Report schedules', path: '/reports/schedules', order: 4 },
   ],
   routes: [
     { path: '/reports', element: <Catalogue /> },

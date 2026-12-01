@@ -4,6 +4,7 @@ import { insert, many, one, update } from '../../db.js';
 import { badRequest, conflict, forbidden, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate } from '../../lib/dates.js';
+import { mayDecideOn } from '../../lib/params.js';
 import { D } from '../../lib/money.js';
 import { validateLines } from './engine.js';
 
@@ -159,7 +160,7 @@ export async function decideModel(db, id, decision, reason, user) {
   const existing = await one(db, 'select * from model where id = $1 for update', [id]);
   if (!existing) throw notFound('Model');
   if (existing.approval_status !== 'pending') throw rule('This model is not waiting for approval');
-  if (existing.updated_by === user.id) throw forbidden('You cannot approve or reject your own change');
+  if (!(await mayDecideOn(db, user, existing.updated_by))) throw forbidden('You cannot approve or reject your own change');
   const row = await one(db, 'update model set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1 returning *',
     [id, decision, user.id, decision === 'rejected' ? reason : null]);
   await audit(db, user, 'model', id, decision === 'approved' ? 'approve' : 'reject', existing, row);

@@ -34,15 +34,19 @@ const PG_ERRORS = {
   22003: [400, 'validation', 'A number is out of range'],
 };
 
+/** The HttpError a PostgreSQL constraint or format error maps to, or null for any other error. */
+export function fromPgError(err) {
+  const mapped = err && PG_ERRORS[err.code];
+  if (!mapped) return null;
+  const [status, code, message] = mapped;
+  return new HttpError(status, code, message, err.detail ? [{ path: err.column || err.constraint || '', message: err.detail }] : undefined);
+}
+
 // eslint-disable-next-line no-unused-vars
 export function errorMiddleware(err, req, res, next) {
-  if (err instanceof HttpError) {
-    return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
-  }
-  const mapped = err && PG_ERRORS[err.code];
-  if (mapped) {
-    const [status, code, message] = mapped;
-    return res.status(status).json({ error: { code, message, details: err.detail ? [{ path: err.column || err.constraint || '', message: err.detail }] : undefined } });
+  const known = err instanceof HttpError ? err : fromPgError(err);
+  if (known) {
+    return res.status(known.status).json({ error: { code: known.code, message: known.message, details: known.details } });
   }
   if (err && err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: { code: 'validation', message: 'Request body is not valid JSON' } });

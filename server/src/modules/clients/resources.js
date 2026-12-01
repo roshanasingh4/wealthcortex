@@ -65,7 +65,8 @@ export const resources = [
     ],
   },
   {
-    name: 'accounts', table: 'account', label: 'Account', group: 'Clients', searchFields: ['code', 'name'], approval: true,
+    // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    name: 'accounts', table: 'account', label: 'Account', group: 'Clients', hidden: true, searchFields: ['code', 'name'], approval: true,
     labelSql: "t.code || ' - ' || t.name", defaultSort: 'code',
     async beforeSave(db, data, { existing }) {
       if (!existing) data.status = 'pending';
@@ -93,7 +94,8 @@ export const resources = [
         { default: 'fifo', list: false }),
       select('default_capital_treatment', 'Default treatment of inflows', [['cash', 'Cash'], ['capital', 'Capital']], { default: 'cash', list: false }),
       ref('distributor_id', 'Distributor', 'distributors', { list: false }), dec('distributor_share_pct', 'Distributor share of fees (%)', { list: false }),
-      { name: 'fee_template_id', label: 'Fee template', type: 'integer', list: false },
+      // A ref so that generic screens show the template's name. The fees module keeps it in step with fee assignments.
+      { name: 'fee_template_id', label: 'Fee template', type: 'ref', resource: 'fee-templates', list: false, help: 'Kept in step with the assignments under Fees: assign fee templates' },
       select('risk_profile', 'Risk profile', [['conservative', 'Conservative'], ['moderate', 'Moderate'], ['balanced', 'Balanced'], ['growth', 'Growth'], ['aggressive', 'Aggressive']], { list: false }),
       text('investor_class', 'Investor classification', { list: false }), text('occupation', 'Occupation', { list: false }),
       dec('annual_income', 'Annual income', { list: false }), dec('net_worth', 'Net worth', { list: false }),
@@ -155,7 +157,8 @@ export const resources = [
     ],
   },
   {
-    name: 'client-lists', table: 'client_list', label: 'Client list', group: 'Clients', searchFields: ['name', 'description'],
+    // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    name: 'client-lists', table: 'client_list', label: 'Client list', group: 'Clients', hidden: true, searchFields: ['name', 'description'],
     writeRoles: ['admin', 'operations', 'relationship_manager', 'fund_manager'],
     async beforeSave(db, data, { user, existing }) {
       if (!existing) data.owner_user_id = user.id;
@@ -180,7 +183,13 @@ export const resources = [
     fields: [accountRef, dec('amount', 'Committed amount', { required: true }), date('date', 'Date', { required: true }), { name: 'notes', label: 'Notes', type: 'textarea', list: false }],
   },
   {
-    name: 'drawdowns', table: 'drawdown', label: 'Drawdown', group: 'Clients', labelField: 'date', defaultSort: 'date',
+    // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    name: 'drawdowns', table: 'drawdown', label: 'Drawdown', group: 'Clients', hidden: true, labelField: 'date', defaultSort: 'date',
+    // What the drawdown covers, in words: the strategy's name or the account's code and name.
+    computed: {
+      scope_label: `case when t.scope_kind = 'strategy' then (select s.name from strategy s where s.id = t.scope_id)
+                         else (select a.code || ' - ' || a.name from account a where a.id = t.scope_id) end`,
+    },
     async beforeSave(db, data, { existing }) {
       const row = merged(data, existing);
       if (D(row.pct).lte(0) || D(row.pct).gt(100)) throw invalid('pct', 'Must be more than 0 and at most 100');

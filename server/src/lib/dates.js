@@ -38,7 +38,8 @@ export const monthEnd = (s) => {
 export const monthStart = (s) => `${s.slice(0, 8)}01`;
 export const isWeekend = (s) => [0, 6].includes(toDate(s).getUTCDay());
 export const isLeapYear = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-export const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(toDate(s).getTime());
+/** A real calendar date as 'YYYY-MM-DD' ('2025-02-30' is not one). */
+export const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(toDate(s).getTime()) && fmt(toDate(s)) === s;
 
 /** Indian financial year start (1 April) containing the date. */
 export function fyStart(s) {

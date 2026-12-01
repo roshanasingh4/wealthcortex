@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { eachDay } from '../../lib/dates.js';
 import {
-  amountInWords, applySlabs, dayFraction, distributorShare, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate,
+  amountInWords, applySlabs, dayFraction, distributorShare, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate, performancePeriodStart,
   managementFee, numberInWords, performanceFee, taxOn, unitValueSeries, valuationBasis,
 } from './calc.js';
 
@@ -411,6 +411,12 @@ describe('charge dates, financial year and words', () => {
     expect(isChargeDate('2025-06-15', 'quarterly')).toBe(false);
     expect(isChargeDate('2026-08-14', 'on_anniversary', '2024-08-15')).toBe(true);
     expect(isChargeDate('2026-08-15', 'on_anniversary', '2024-08-15')).toBe(false);
+  });
+  it('knows where the performance period of a charge date starts', () => {
+    expect(performancePeriodStart('2025-03-31', 'annual')).toBe('2024-04-01');
+    expect(performancePeriodStart('2025-03-31', 'quarterly')).toBe('2025-01-01');
+    expect(performancePeriodStart('2024-12-31', 'quarterly')).toBe('2024-10-01');
+    expect(performancePeriodStart('2026-08-14', 'on_anniversary')).toBe('2025-08-15');
   });
   it('labels the Indian financial year', () => {
     expect(financialYear('2025-03-31')).toBe('2024-25');

@@ -14,9 +14,9 @@ registerAccountTab({
 
 export default {
   nav: [
-    { group: 'Trading', label: 'Model portfolios', path: '/models' },
-    { group: 'Trading', label: 'Rebalance', path: '/rebalance' },
-    { group: 'Trading', label: 'Rebalance tools', path: '/rebalance/tools' },
+    { group: 'Trading', label: 'Model portfolios', path: '/models', order: 1 },
+    { group: 'Trading', label: 'Rebalance', path: '/rebalance', order: 2 },
+    { group: 'Trading', label: 'Rebalance tools', path: '/rebalance/tools', order: 3 },
   ],
   routes: [
     { path: '/models', element: <Models /> },

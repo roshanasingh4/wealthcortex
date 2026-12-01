@@ -18,8 +18,8 @@ function minValue(value) {
 }
 
 registerReport({
-  code: 'top-holdings',
-  name: 'Top holdings',
+  code: 'top-holdings-with-gains',
+  name: 'Top holdings with cost and gain',
   category: 'Management',
   description: 'The largest positions across the coverage with their weight and unrealized gain',
   params: [
@@ -30,7 +30,7 @@ registerReport({
     const ctx = makeContext(db, user, accountIds, params.as_of);
     const { rows } = await topHoldings(ctx, intParam(params.limit, 25, 1, 500));
     return {
-      title: 'Top holdings',
+      title: 'Top holdings with cost and gain',
       subtitle: `As of ${params.as_of}`,
       columns: [
         { key: 'security_code', label: 'Code', type: 'text' }, { key: 'security_name', label: 'Security', type: 'text' },

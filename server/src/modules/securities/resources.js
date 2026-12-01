@@ -120,7 +120,8 @@ export const resources = [
     fields: [code, name],
   },
   {
-    name: 'securities', table: 'security', label: 'Security', labelPlural: 'Securities', group: 'Securities',
+    // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    name: 'securities', table: 'security', label: 'Security', labelPlural: 'Securities', group: 'Securities', hidden: true,
     searchFields: ['code', 'name', 'isin'], defaultSort: 'name', approval: true,
     beforeSave: validateSecurity,
     fields: [
@@ -218,7 +219,8 @@ export const resources = [
     ],
   },
   {
-    name: 'prices', table: 'price', label: 'Price', group: 'Securities', labelField: 'date', defaultSort: 'date',
+    // 'Price history' so that it is not mistaken for the Price entry screen
+    name: 'prices', table: 'price', label: 'Price', labelPlural: 'Price history', group: 'Securities', labelField: 'date', defaultSort: 'date',
     async beforeSave(db, data, ctx) {
       await positiveField('close', 'Price')(db, data, ctx);
       await positiveField('settle', 'Settlement price')(db, data, ctx);
@@ -243,7 +245,8 @@ export const resources = [
     ],
   },
   {
-    name: 'benchmarks', table: 'benchmark', label: 'Benchmark', group: 'Securities', searchFields: ['code', 'name'],
+    // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    name: 'benchmarks', table: 'benchmark', label: 'Benchmark', group: 'Securities', hidden: true, searchFields: ['code', 'name'],
     fields: [code, name, { name: 'kind', label: 'Kind', type: 'select', default: 'index', options: opts(['index', 'Index'], ['blend', 'Blend of other benchmarks']) }],
   },
   {

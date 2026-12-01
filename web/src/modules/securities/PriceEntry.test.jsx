@@ -24,7 +24,7 @@ describe('PriceEntry', () => {
   it('posts only the rows that were changed', async () => {
     const user = userEvent.setup();
     const fetchMock = mockFetch({
-      'GET /api/securities/search': securities,
+      'GET /api/securities/price-grid': { date: today(), rows: securities, total: securities.length, page: 1, pageSize: 50 },
       'GET /api/prices/missing': { date: today(), stale_after_days: 5, rows: [] },
       'POST /api/prices/bulk': { received: 2, inserted: 2, updated: 0, failed: 0, errors: [] },
     });
@@ -55,7 +55,7 @@ describe('PriceEntry', () => {
   it('marks the rows the server could not save and keeps what was typed', async () => {
     const user = userEvent.setup();
     mockFetch({
-      'GET /api/securities/search': securities,
+      'GET /api/securities/price-grid': { date: today(), rows: securities, total: securities.length, page: 1, pageSize: 50 },
       'GET /api/prices/missing': { date: today(), stale_after_days: 5, rows: [] },
       'POST /api/prices/bulk': {
         received: 2,
@@ -82,7 +82,7 @@ describe('PriceEntry', () => {
 
   it('lists missing prices on their own tab', async () => {
     mockFetch({
-      'GET /api/securities/search': securities,
+      'GET /api/securities/price-grid': { date: today(), rows: securities, total: securities.length, page: 1, pageSize: 50 },
       'GET /api/prices/missing': {
         date: today(),
         stale_after_days: 5,

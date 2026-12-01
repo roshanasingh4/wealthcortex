@@ -2,7 +2,7 @@
 import { insert, many, one } from '../../db.js';
 import { badRequest, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { D, money, sum } from '../../lib/money.js';
+import { D, formatInr, money, sum } from '../../lib/money.js';
 
 export const AGEING_BUCKETS = ['0-30', '31-60', '61-90', '90+'];
 
@@ -58,7 +58,7 @@ export async function receiveDrawdownPayment(db, paymentId, { amount, paid_date 
   if (!D(amount).gt(0)) throw badRequest('The amount must be greater than zero', [{ path: 'amount', message: 'Must be greater than zero' }]);
   const paid = D(payment.amount_paid).plus(amount);
   if (paid.gt(payment.amount_due)) {
-    throw rule(`Only ${money(D(payment.amount_due).minus(payment.amount_paid))} is still due on this drawdown`);
+    throw rule(`Only ${formatInr(D(payment.amount_due).minus(payment.amount_paid))} is still due on this drawdown`);
   }
   const updated = await one(
     db,

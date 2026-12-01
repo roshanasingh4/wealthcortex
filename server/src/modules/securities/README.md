@@ -46,7 +46,8 @@ and against the stored row on update):
 
 | Route | Roles | Description |
 |---|---|---|
-| `GET /api/securities/search?q=&family=&all=1` | any | Matches code, name or ISIN. Returns up to 25 of `{ id, code, name, isin, family, price, price_date }` (latest price of any date). Active securities only unless `all=1`. Exact code first, then codes starting with `q`, then by name. |
+| `GET /api/securities/search?q=&family=&all=1&limit=&as_of=` | any | Matches code, name or ISIN. Returns up to `limit` (1 to 200, default 25; 400 outside that) of `{ id, code, name, isin, family, price, price_date }`. The price is the latest of any date, or the latest on or before `as_of` when given. `family` is one family or a comma-separated list (`debt,deposit`). Active securities only unless `all=1`. Exact code first, then codes starting with `q`, then by name. |
+| `GET /api/securities/price-grid?date=&family=&q=&page=&pageSize=&all=1` | any | For the price-entry screen: `{ date, rows, total, page, pageSize }`, the same matching and order as the search but paged over every match (`pageSize` up to 200, default 50). Each row is `{ id, code, name, isin, family, price, price_date, price_source }` with the last price on or before `date` (default today), so `price_date === date` means the day is already priced. |
 | `GET /api/securities/:id/full?as_of=` | any | The security row plus `security_type_code/name`, `family`, `security_subtype_code/name`, `equity_oriented`, `asset_class_id/code/name`, `issuer_name`, `registrar_name`, `exchange_name`, `underlying_code/name`, `dimensions` (value in force per dimension), `ratings` (latest per agency), `latest_rating`, `latest_price` (`{ date, close, settle, source }` or null) and `debt_schedule`. `as_of` defaults to today. |
 | `POST /api/prices/bulk` | admin, operations | Body: an array (or `{ rows: [...] }`) of `{ security_id \| security_code \| isin, date, close, source?, settle? }`, at most 10,000. Upserts on (security, date, source). Always 200 with `{ received, inserted, updated, failed, errors: [{ index, message, details? }] }`; bad rows are skipped, good rows are saved. |
 | `GET /api/prices/missing?date=` | any | `{ date, stale_after_days: 5, rows }` from `findStalePrices`. `date` defaults to today. |
@@ -98,7 +99,8 @@ From `modules/securities/index.js`:
 ```js
 bulkSetPrices(db, rows, user)    // the logic behind POST /prices/bulk; run it inside withTx (uses savepoints)
 getSecurityFull(db, id, asOf?)   // the object behind GET /securities/:id/full; throws 404
-searchSecurities(db, q, { all = false, family = null, limit = 25 })
+searchSecurities(db, q, { all = false, family = null, limit = 25, asOf = null })   // family: one, a comma list or an array
+priceGrid(db, date, { q, family, all, page, pageSize })   // the object behind GET /securities/price-grid
 ```
 
 From `modules/securities/resources.js`: `validateSecurity(db, data, { existing })` applies the

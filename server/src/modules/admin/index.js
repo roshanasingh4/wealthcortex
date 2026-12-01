@@ -5,6 +5,8 @@ import { asyncHandler, badRequest, notFound, rule, validate } from '../../http.j
 import { audit } from '../../lib/audit.js';
 import { allResources, labelExpr } from '../../lib/crud.js';
 import { SCOPE_KINDS } from '../../lib/coverage.js';
+import { isDate } from '../../lib/dates.js';
+import { getParam } from '../../lib/params.js';
 
 const adminOnly = requireRole('admin');
 const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_logins, locked_until, last_login_at, created_at';
@@ -20,6 +22,39 @@ const createSchema = z.object({
 });
 const updateSchema = createSchema.omit({ password: true, login: true }).partial().extend({ active: z.boolean().optional() });
 
+/**
+ * Check a parameter value against the parameter's data_type and return it in its stored form (always text).
+ * integer: whole number; decimal: plain number; boolean: 'true' | 'false'; date: YYYY-MM-DD; select: one of the
+ * parameter's options. An empty value is allowed (getParam then returns the caller's fallback).
+ * @throws 400 with a field error on `value`
+ */
+export function checkParameterValue(parameter, value) {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const text = String(value).trim();
+  const fail = (message) => { throw badRequest(`${parameter.key}: ${message}`, [{ path: 'value', message }]); };
+  switch (parameter.data_type) {
+    case 'integer':
+      if (!/^-?\d+$/.test(text)) fail('Must be a whole number');
+      return text;
+    case 'decimal':
+      if (!/^-?\d+(\.\d+)?$/.test(text)) fail('Must be a number');
+      return text;
+    case 'boolean':
+      if (!['true', 'false'].includes(text.toLowerCase())) fail('Must be true or false');
+      return text.toLowerCase();
+    case 'date':
+      if (!isDate(text)) fail('Must be a date (YYYY-MM-DD)');
+      return text;
+    case 'select': {
+      const options = (Array.isArray(parameter.options) ? parameter.options : []).map((o) => String(o?.value ?? o));
+      if (options.length && !options.includes(text)) fail(`Must be one of: ${options.join(', ')}`);
+      return text;
+    }
+    default:
+      return text;
+  }
+}
+
 const resources = [
   {
     name: 'parameters', table: 'parameter', label: 'Parameter', group: 'Administration', labelField: 'key', searchFields: ['key', 'category', 'description'],
@@ -32,6 +67,11 @@ const resources = [
       { name: 'data_type', label: 'Type', type: 'text', readOnly: true, list: false },
       { name: 'options', label: 'Choices', type: 'json', readOnly: true, list: false },
     ],
+    // Only `value` can be written; it must suit the parameter's type.
+    async beforeSave(db, data, { existing }) {
+      if (!existing) throw rule('Parameters are created by the system and cannot be added here');
+      if (Object.prototype.hasOwnProperty.call(data, 'value')) data.value = checkParameterValue(existing, data.value);
+    },
   },
   {
     name: 'user-scopes', table: 'user_scope', label: 'User access rule', group: 'Administration', labelField: 'scope_kind', hidden: true, writeRoles: ['admin'],
@@ -50,6 +90,16 @@ function register(router) {
     const q = req.query.q ? `%${req.query.q}%` : null;
     const rows = await many(req.db, `select ${USER_COLS} from app_user where ($1::text is null or login ilike $1 or name ilike $1) order by login`, [q]);
     res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
+  }));
+
+  // Names for pickers and filters (the audit log's "who"). Compliance can read it; it carries no access details.
+  router.get('/admin/users/lookup', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+    const q = req.query.q ? `%${req.query.q}%` : null;
+    const id = req.query.id ? Number(req.query.id) || 0 : null;
+    const rows = await many(req.db, `
+      select id, name || ' (' || login || ')' as label, login, name, active from app_user
+      where ($1::text is null or login ilike $1 or name ilike $1) and ($2::bigint is null or id = $2) order by name, login limit 50`, [q, id]);
+    res.json(rows);
   }));
 
   router.get('/admin/users/:id', adminOnly, asyncHandler(async (req, res) => {
@@ -82,8 +132,10 @@ function register(router) {
         throw rule('You cannot deactivate yourself or remove your own administrator role');
       }
       if (body.email === '') body.email = null;
-      await update(tx, 'app_user', id, { ...body, updated_by: req.user.id });
-      await audit(tx, req.user, 'app_user', id, 'update', { roles: existing.roles, active: existing.active }, body);
+      const updated = await update(tx, 'app_user', id, { ...body, updated_by: req.user.id });
+      // Before and after carry the same fields, so the audit log can show what changed.
+      const shown = ({ login, name, email, roles, staff_id, active }) => ({ login, name, email, roles, staff_id, active });
+      await audit(tx, req.user, 'app_user', id, 'update', shown(existing), shown(updated));
     });
     res.json(await one(req.db, `select ${USER_COLS} from app_user where id = $1`, [id]));
   }));
@@ -115,10 +167,12 @@ function register(router) {
     }), req.body);
     for (const s of body.scopes) if (s.scope_kind !== 'firm' && !s.scope_id) throw badRequest('Choose which one for every access rule');
     await withTx(async (tx) => {
-      if (!(await one(tx, 'select id from app_user where id = $1', [id]))) throw notFound('User');
+      if (!(await one(tx, 'select id from app_user where id = $1 for update', [id]))) throw notFound('User');
+      const before = await many(tx, 'select scope_kind, scope_id from user_scope where user_id = $1 order by id', [id]);
       await tx.query('delete from user_scope where user_id = $1', [id]);
       for (const s of body.scopes) await insert(tx, 'user_scope', { user_id: id, scope_kind: s.scope_kind, scope_id: s.scope_id ?? null, created_by: req.user.id });
-      await audit(tx, req.user, 'app_user', id, 'set_scopes', null, body);
+      const after = body.scopes.map((s) => ({ scope_kind: s.scope_kind, scope_id: s.scope_id ?? null }));
+      await audit(tx, req.user, 'app_user', id, 'set_scopes', { scopes: before }, { scopes: after });
     });
     res.json(await many(req.db, 'select id, scope_kind, scope_id from user_scope where user_id = $1 order by id', [id]));
   }));
@@ -147,6 +201,11 @@ function register(router) {
     res.json((await many(req.db, 'select distinct entity from audit_log order by 1')).map((r) => r.entity));
   }));
 
+  router.get('/admin/audit-log/actions', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+    const entity = req.query.entity || null;
+    res.json((await many(req.db, 'select distinct action from audit_log where ($1::text is null or entity = $1) order by 1', [entity])).map((r) => r.action));
+  }));
+
   router.get('/admin/jobs', asyncHandler(async (req, res) => {
     const rows = await many(req.db,
       `select j.*, u.name as started_by from job_run j left join app_user u on u.id = j.created_by
@@ -157,12 +216,13 @@ function register(router) {
   // Everything waiting for a checker, across all maker-checker resources.
   router.get('/approvals/pending', asyncHandler(async (req, res) => {
     const out = [];
+    const selfApproval = (await getParam(req.db, 'allow_self_approval', false)) === true;
     for (const def of allResources().filter((d) => d.approval)) {
       const rows = await many(req.db,
         `select t.id, ${labelExpr(def)} as label, t.updated_at, t.updated_by, u.name as changed_by
          from ${def.table} t left join app_user u on u.id = t.updated_by
          where t.approval_status = 'pending' order by t.updated_at limit 200`);
-      for (const r of rows) out.push({ resource: def.name, resource_label: def.label, resource_label_plural: def.labelPlural || `${def.label}s`, ...r, can_decide: r.updated_by !== req.user.id });
+      for (const r of rows) out.push({ resource: def.name, resource_label: def.label, resource_label_plural: def.labelPlural || `${def.label}s`, ...r, can_decide: selfApproval || r.updated_by !== req.user.id });
     }
     out.sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at));
     res.json({ rows: out, total: out.length });

@@ -119,7 +119,8 @@ export function LedgerEntries({ entries }) {
  *   missing    labels of fields still needed before a preview can run
  *   loading    a preview request is in flight
  *   error      the server's refusal (business rule or validation)
- *   result     { txn, lots, closures, ledger } from POST /api/transactions/preview
+ *   result     { txn, lots, closures, ledger } from POST /api/transactions/preview (sent with
+ *              amends_txn_id in amend mode, so it is already worked out without the original)
  *   cash       the account's cash balance before this entry (decimal string) or null
  *   cashBase   in amend mode, the original's net amount, taken out before adding the new one
  */
@@ -128,15 +129,6 @@ export function PreviewPanel({ missing = [], loading, error, result, cash, cashB
   let content;
   if (missing.length) {
     content = <p className="muted">Fill in {missing.join(', ').toLowerCase()} to see what this entry will do.</p>;
-  } else if (problem && amending) {
-    // The preview route only knows how to add an entry, so it judges an amendment as if the original still stood.
-    content = (
-      <>
-        <p>No preview for this amendment. The check treats it as an extra entry beside the original and says:</p>
-        <p className="muted">{[problem.title, ...problem.lines].join('. ')}</p>
-        <p>Saving checks holdings on the final state, with the original taken out, and tells you if it cannot be done.</p>
-      </>
-    );
   } else if (problem) {
     content = (
       <div className="transactions-preview__error" role="alert">
@@ -191,7 +183,7 @@ export function PreviewPanel({ missing = [], loading, error, result, cash, cashB
             <LedgerEntries entries={ledger} />
           </section>
         ) : null}
-        {amending ? <p className="muted">Worked out as a new entry beside the original. Holdings are checked on the final state when you save.</p> : null}
+        {amending ? <p className="muted">Worked out with the original taken out, exactly as saving the amendment will do.</p> : null}
       </>
     );
   }

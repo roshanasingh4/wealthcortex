@@ -33,6 +33,9 @@ const registry = new Map();
 
 export function registerReport(def) {
   if (!def?.code || !def.name || typeof def.run !== 'function') throw new Error('A report needs code, name and run()');
+  // Two modules using one code would silently replace each other's report; registering the same definition again is fine.
+  const existing = registry.get(def.code);
+  if (existing && existing.run !== def.run) throw new Error(`Duplicate report code "${def.code}" ("${existing.name}" and "${def.name}")`);
   registry.set(def.code, { coverage: true, params: [], category: 'Operations', ...def });
 }
 

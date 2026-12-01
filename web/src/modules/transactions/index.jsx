@@ -26,9 +26,9 @@ registerAccountTab({
 
 export default {
   nav: [
-    { group: 'Transactions', label: 'Transactions', path: '/transactions' },
-    { group: 'Transactions', label: 'New transaction', path: '/transactions/new' },
-    { group: 'Transactions', label: 'Quick batch entry', path: '/transactions/batch' },
+    { group: 'Transactions', label: 'Transactions', path: '/transactions', order: 2 },
+    { group: 'Transactions', label: 'New transaction', path: '/transactions/new', order: 1 },
+    { group: 'Transactions', label: 'Quick batch entry', path: '/transactions/batch', order: 3 },
   ],
   routes: [
     { path: '/transactions', element: <TransactionList /> },

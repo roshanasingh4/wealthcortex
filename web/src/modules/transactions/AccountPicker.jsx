@@ -1,14 +1,15 @@
 import { api } from '../../lib/api.js';
+import { humanize } from '../../lib/format.js';
 import { SearchPicker } from './SearchPicker.jsx';
 
 const searchAccounts = async (q, options) => {
   const rows = await api.get('/clients/search', { q }, options);
-  return (Array.isArray(rows) ? rows : []).filter((row) => row.kind === 'account').map(({ id, code, name }) => ({ id, code, name }));
+  return (Array.isArray(rows) ? rows : []).filter((row) => row.kind === 'account').map(({ id, code, name, status }) => ({ id, code, name, status }));
 };
 
 const resolveAccount = async (id) => {
   const row = await api.get(`/accounts/${id}`);
-  return row ? { id: row.id, code: row.code, name: row.name } : null;
+  return row ? { id: row.id, code: row.code, name: row.name, status: row.status } : null;
 };
 
 /** 'AC001 - Sample account' */
@@ -20,7 +21,7 @@ export const accountLabel = (account) => [account.code, account.name].filter(Boo
  * <AccountPicker value={accountId} onChange={(id, account) => setAccountId(id)} />
  *
  * value     account id or null
- * onChange  (id | null, { id, code, name } | null)
+ * onChange  (id | null, { id, code, name, status } | null); accounts that are not active say so in the list
  * selected  optional { id, code, name } if you already have it (saves a request)
  */
 export function AccountPicker({ value, onChange, selected, placeholder = 'Account code or name', ...rest }) {
@@ -35,6 +36,7 @@ export function AccountPicker({ value, onChange, selected, placeholder = 'Accoun
       renderOption={(a) => (
         <>
           <span className="transactions-picker__code">{a.code}</span> {a.name}
+          {a.status && a.status !== 'active' ? <span className="muted"> · {humanize(a.status)}</span> : null}
         </>
       )}
       placeholder={placeholder}

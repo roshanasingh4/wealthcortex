@@ -547,15 +547,26 @@ export async function deleteBatch(db, id, user) {
     const ordered = handler.undoOrder ? handler.undoOrder([...rows]) : rows;
     const ctx = await makeCtx(db, handler, batch, user);
     const failures = [];
-    for (const row of ordered) {
+    if (handler.undoBatch) {
+      // The handler undoes every row in one go (transactions: one bulk reversal, lots rebuilt once per account and
+      // security). It returns the rows it could not undo; anything it did is then rolled back.
       await db.query('savepoint imp_undo');
-      try {
-        if (handler.undoRow) await handler.undoRow(ctx, row);
-        await db.query('release savepoint imp_undo');
-        undone++;
-      } catch (err) {
-        await db.query('rollback to savepoint imp_undo');
-        failures.push({ path: `row ${row.row_no}`, message: describeError(err).map((e) => e.message).join('; '), row_no: row.row_no });
+      const failed = (await handler.undoBatch(ctx, ordered)) || [];
+      if (failed.length) await db.query('rollback to savepoint imp_undo');
+      else await db.query('release savepoint imp_undo');
+      for (const f of failed) failures.push({ path: `row ${f.row_no}`, message: f.message, row_no: f.row_no });
+      undone = failed.length ? 0 : ordered.length;
+    } else {
+      for (const row of ordered) {
+        await db.query('savepoint imp_undo');
+        try {
+          if (handler.undoRow) await handler.undoRow(ctx, row);
+          await db.query('release savepoint imp_undo');
+          undone++;
+        } catch (err) {
+          await db.query('rollback to savepoint imp_undo');
+          failures.push({ path: `row ${row.row_no}`, message: describeError(err).map((e) => e.message).join('; '), row_no: row.row_no });
+        }
       }
     }
     if (failures.length) {

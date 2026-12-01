@@ -2,7 +2,7 @@
 // See README.md in this folder for the contract other modules rely on.
 
 import { many, one, pool } from '../../db.js';
-import { conflict, HttpError, notFound, rule } from '../../http.js';
+import { conflict, fromPgError, HttpError, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
@@ -333,7 +333,16 @@ export async function rebuildLots(db, accountId, securityId, user = null) {
     where t.account_id = $1 and t.security_id = $2 and t.status = 'posted' and ${REPLAYED_SQL}
     order by t.trade_date, t.id`, [accountId, securityId]);
   const state = newState();
-  const steps = txns.map((txn) => ({ txn, ...applyTxn(state, txn, ctx) }));
+  const steps = [];
+  for (const txn of txns) {
+    try {
+      steps.push({ txn, ...applyTxn(state, txn, ctx) });
+    } catch (err) {
+      // Say which transaction the replay stopped at, so that batch callers can name the row or the pair.
+      if (err instanceof HttpError) Object.assign(err, { txn_id: txn.id, account_id: accountId, security_id: securityId });
+      throw err;
+    }
+  }
 
   await db.query('delete from lot_closure where account_id = $1 and security_id = $2', [accountId, securityId]);
   const existing = new Map((await many(db, 'select id, open_txn_id from tax_lot where account_id = $1 and security_id = $2', [accountId, securityId])).map((r) => [r.open_txn_id, r.id]));
@@ -441,37 +450,64 @@ export async function postTransaction(db, input, user = null) {
  */
 export async function postTransactions(db, inputs, user = null) {
   if (!Array.isArray(inputs)) throw invalid([{ path: '', message: 'Expected a list of transactions' }]);
+  // Every failure names its row: validation and business rules, database constraint errors (an unknown broker id,
+  // a number out of range) and problems that only show when the lots are worked out.
+  const rowError = (err, row) => {
+    const known = err instanceof HttpError ? err : fromPgError(err);
+    if (!known) return err;
+    const details = known.details?.length ? known.details : [{ path: '', message: known.message }];
+    return new HttpError(known.status, known.code, `Row ${row}: ${known.message}`, details.map((d) => ({ ...d, row })));
+  };
   return atomic(db, async () => {
     const txns = [];
     const pairs = new Map();
     const rowOf = new Map();
     for (let i = 0; i < inputs.length; i++) {
+      const name = `wc_row_${++savepointSeq}`;
+      await db.query(`savepoint ${name}`);
       try {
         const txn = await insertTxn(db, await prepare(db, inputs[i], user));
         txns.push(txn);
         rowOf.set(txn.id, i + 1);
         if (isReplayed(txn)) pairs.set(pairKey(txn), txn);
         else await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
+        await db.query(`release savepoint ${name}`);
       } catch (err) {
-        if (err instanceof HttpError) throw new HttpError(err.status, err.code, `Row ${i + 1}: ${err.message}`, (err.details || []).map((d) => ({ ...d, row: i + 1 })));
-        throw err;
+        // A database error aborts the transaction until the savepoint is rolled back; do that before reporting.
+        await db.query(`rollback to savepoint ${name}`).catch(() => {});
+        throw rowError(err, i + 1);
       }
     }
-    for (const t of pairs.values()) await rebuildLots(db, t.account_id, t.security_id, user);
+    for (const t of pairs.values()) {
+      try {
+        await rebuildLots(db, t.account_id, t.security_id, user);
+      } catch (err) {
+        // The row the replay stopped at when it is one of this batch. When it stopped at a transaction that was
+        // already there (a back-dated row left a later sale short), the batch's row that reduces the holding in
+        // that account and security, else its first row there.
+        const mine = txns.filter((x) => isReplayed(x) && pairKey(x) === pairKey(t));
+        const row = rowOf.get(err.txn_id) ?? rowOf.get((mine.find((x) => ['close', 'close_short'].includes(x.lot_action)) ?? mine[0]).id);
+        throw rowError(err, row);
+      }
+    }
     return postingResults(db, txns.map((t) => t.id));
   });
 }
 
 /**
  * Work out what postTransaction would do (amounts, lots that would close, ledger entries) without keeping anything.
+ * With `amends_txn_id` the preview is of an amendment: the result is computed as if that transaction had been
+ * reversed first, exactly as amendTransaction would (so editing a sale is not refused for selling what the
+ * original sale already sold). The result then also carries `replaced` and `reversal`.
  * @returns { txn, lots, closures, ledger, preview: true }; ids in it are not real
  */
-export async function previewTransaction(db, input, user = null) {
+export async function previewTransaction(db, input, user = null, { amends_txn_id: amendsTxnId = null } = {}) {
   assertTxClient(db);
   const name = `wc_preview_${++savepointSeq}`;
   await db.query(`savepoint ${name}`);
   try {
-    return { ...(await postTransaction(db, input, user)), preview: true };
+    const result = amendsTxnId ? await amendTransaction(db, amendsTxnId, input, user, 'Preview') : await postTransaction(db, input, user);
+    return { ...result, preview: true, ...(amendsTxnId ? { amends_txn_id: Number(amendsTxnId) } : {}) };
   } finally {
     await db.query(`rollback to savepoint ${name}`).catch(() => {});
     await db.query(`release savepoint ${name}`).catch(() => {});
@@ -532,6 +568,94 @@ export async function reverseTransaction(db, txnId, user = null, reason = '') {
 }
 
 /**
+ * Reverse many posted transactions as one unit (all or nothing). The mirrors, ledger entries and capital flows are
+ * written set-wise, and the lots of each affected account + security are rebuilt once, however many of its
+ * transactions are reversed; reverseTransaction rebuilds once per transaction. Use this to undo an import batch.
+ * Each transaction ends up exactly as reverseTransaction would leave it, with its own audit_log row.
+ *
+ * @param txnIds ids of posted transactions (duplicates are ignored)
+ * @returns { reversed: [{ txn_id, reversal_id }], pairs } - pairs = how many account + security lot sets were rebuilt
+ * @throws 400 empty reason or a bad id; 404 an unknown id; 422 naming the transaction when one is already reversed or
+ *   is itself a reversal entry; 422 when a later transaction depends on one of them, with one detail per account +
+ *   security that could not be rebuilt: { path: 'txn_ids', message, account_id, security_id, txn_ids }
+ */
+export async function reverseTransactions(db, txnIds, user = null, reason = '') {
+  if (!Array.isArray(txnIds)) throw invalid([{ path: 'txn_ids', message: 'Expected a list of transaction ids' }]);
+  if (typeof reason !== 'string' || !reason.trim()) throw invalid([{ path: 'reason', message: 'Give a reason for the reversal' }]);
+  const ids = [...new Set(txnIds.map(Number))];
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) throw invalid([{ path: 'txn_ids', message: 'Must be transaction ids' }]);
+  if (!ids.length) return { reversed: [], pairs: 0 };
+  const why = reason.trim();
+  const userId = user?.id ?? null;
+  return atomic(db, async () => {
+    const accountIds = (await many(db, 'select distinct account_id from txn where id = any($1)', [ids])).map((r) => r.account_id);
+    await db.query('select id from account where id = any($1) order by id for update', [accountIds]);
+    const originals = await many(db, `${TXN_SELECT} where t.id = any($1) order by t.id`, [ids]);
+    const found = new Set(originals.map((o) => o.id));
+    const missing = ids.find((id) => !found.has(id));
+    if (missing) throw notFound(`Transaction ${missing}`);
+    for (const o of originals) {
+      if (o.reverses_txn_id) throw rule(`Transaction ${o.id} is a reversal entry and cannot itself be reversed`, [{ path: 'txn_ids', message: 'A reversal entry', txn_ids: [o.id] }]);
+      if (o.status !== 'posted') throw rule(`Transaction ${o.id} is ${o.status === 'reversed' ? 'already reversed' : o.status}`, [{ path: 'txn_ids', message: 'Not posted', txn_ids: [o.id] }]);
+    }
+
+    const narration = (id) => `Reversal of transaction ${id}: ${why}`;
+    const mirrorRows = originals.map((o) => ({
+      ...Object.fromEntries(COPY_COLS.map((c) => [c, o[c]])),
+      net_amount: fix(D(o.net_amount).neg(), 4), narration: narration(o.id), reverses_txn_id: o.id, status: 'reversed', created_by: userId, updated_by: userId,
+    }));
+    const inserted = await insertMany(db, 'txn', Object.keys(mirrorRows[0]), mirrorRows, 'id, reverses_txn_id');
+    const mirrorOf = new Map(inserted.map((r) => [r.reverses_txn_id, r.id]));
+    const origIds = originals.map((o) => o.id);
+    const mirrorIds = origIds.map((id) => mirrorOf.get(id));
+    await db.query(`
+      insert into ledger_entry (txn_id, account_id, ledger_account_id, date, debit, credit, security_id, narration, created_by, updated_by)
+      select m.mirror, le.account_id, le.ledger_account_id, le.date, le.credit, le.debit, le.security_id, m.narration, $4, $4
+      from ledger_entry le join unnest($1::bigint[], $2::bigint[], $3::text[]) as m(orig, mirror, narration) on m.orig = le.txn_id
+      order by le.id`, [origIds, mirrorIds, origIds.map(narration), userId]);
+    await db.query(`
+      insert into capital_flow (account_id, date, amount, txn_id, created_by, updated_by)
+      select cf.account_id, cf.date, -cf.amount, m.mirror, $3, $3
+      from capital_flow cf join unnest($1::bigint[], $2::bigint[]) as m(orig, mirror) on m.orig = cf.txn_id`, [origIds, mirrorIds, userId]);
+    await db.query(`
+      update txn t set status = 'reversed', reversed_by_txn_id = m.mirror, updated_at = now(), updated_by = $3
+      from unnest($1::bigint[], $2::bigint[]) as m(orig, mirror) where t.id = m.orig`, [origIds, mirrorIds, userId]);
+
+    // One rebuild per account + security, whatever the number of its transactions reversed.
+    const pairs = new Map();
+    for (const o of originals) {
+      if (!isReplayed(o)) continue;
+      if (!pairs.has(pairKey(o))) pairs.set(pairKey(o), { account_id: o.account_id, security_id: o.security_id, txn_ids: [] });
+      pairs.get(pairKey(o)).txn_ids.push(o.id);
+    }
+    const failures = [];
+    for (const pair of pairs.values()) {
+      const name = `wc_rebuild_${++savepointSeq}`;
+      await db.query(`savepoint ${name}`);
+      try {
+        await rebuildLots(db, pair.account_id, pair.security_id, user);
+        await db.query(`release savepoint ${name}`);
+      } catch (err) {
+        await db.query(`rollback to savepoint ${name}`).catch(() => {});
+        if (!(err instanceof HttpError)) throw err;
+        failures.push({ path: 'txn_ids', message: err.message, ...pair });
+      }
+    }
+    if (failures.length) {
+      const n = failures.reduce((sum, f) => sum + f.txn_ids.length, 0);
+      throw rule(`${n === 1 ? `Transaction ${failures[0].txn_ids[0]} cannot be reversed` : `${n} transactions cannot be reversed`}: a later transaction depends on ${n === 1 ? 'it' : 'them'}. ${failures[0].message}`, failures);
+    }
+
+    await db.query(`
+      insert into audit_log (entity, entity_id, action, before, after, user_id)
+      select 'txn', m.orig, 'reverse', '{"status":"posted"}'::jsonb,
+             jsonb_build_object('status', 'reversed', 'reversed_by_txn_id', m.mirror, 'reason', $3::text), $4
+      from unnest($1::bigint[], $2::bigint[]) as m(orig, mirror)`, [origIds, mirrorIds, why, userId]);
+    return { reversed: origIds.map((id) => ({ txn_id: id, reversal_id: mirrorOf.get(id) })), pairs: pairs.size };
+  });
+}
+
+/**
  * Amend a transaction: reverse it and post a replacement in one step. `input` is a complete postTransaction input;
  * account_id, type, source, source_ref and batch_id default to the original's. Holdings are checked only on the
  * final state, so an amendment that keeps later sales covered is accepted.
@@ -557,11 +681,28 @@ export async function amendTransaction(db, txnId, input, user = null, reason = '
   });
 }
 
-/** One transaction with its ledger entries, the lots it opened and the closures it made. Null when not found. */
+/**
+ * One transaction with its ledger entries, the lots it opened and the closures it made. Null when not found.
+ * Also who entered and last changed it (`created_by_name`, `updated_by_name`) and, for a reversed transaction or
+ * its mirror, `reversal_reason`, `reversed_at` and `reversed_by_name`, so that nobody needs the audit log for them.
+ */
 export async function getTransaction(db, id) {
   const [result] = await postingResults(db, [Number(id)]);
   if (!result?.txn) return null;
-  return { ...result.txn, ledger_entries: result.ledger, lots: result.lots, closures: result.closures };
+  const txn = result.txn;
+  const names = await one(db, `
+    select (select name from app_user where id = $1) as created_by_name, (select name from app_user where id = $2) as updated_by_name`,
+  [txn.created_by, txn.updated_by]);
+  // The reversal (or amendment) is recorded against the original transaction.
+  const originalId = txn.reverses_txn_id ?? (txn.status === 'reversed' ? txn.id : null);
+  const reversal = originalId ? await one(db, `
+    select l.after ->> 'reason' as reason, l.at, u.name as user_name from audit_log l left join app_user u on u.id = l.user_id
+    where l.entity = 'txn' and l.entity_id = $1 and l.action in ('reverse', 'amend') order by l.id desc limit 1`, [originalId]) : null;
+  return {
+    ...txn, ...names,
+    reversal_reason: reversal?.reason ?? null, reversed_at: reversal?.at ?? null, reversed_by_name: reversal?.user_name ?? null,
+    ledger_entries: result.ledger, lots: result.lots, closures: result.closures,
+  };
 }
 
 const SORTS = { trade_date: 't.trade_date', id: 't.id', net_amount: 't.net_amount', quantity: 't.quantity', created_at: 't.created_at', settle_date: 't.settle_date' };
@@ -569,7 +710,8 @@ const SORTS = { trade_date: 't.trade_date', id: 't.id', net_amount: 't.net_amoun
 /**
  * Search transactions within a set of accounts.
  * @param filters { account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize, sort, dir }
- * @returns { rows, total, page, pageSize }
+ * @returns { rows, total, page, pageSize, totals: { cash_in, cash_out, net } } - totals are over every row the filters
+ *   match (not only the page) that still stands: reversed transactions and their mirrors cancel and are left out
  */
 export async function listTransactions(db, accountIds, filters = {}) {
   const where = ['t.account_id = any($1)'];
@@ -593,9 +735,12 @@ export async function listTransactions(db, accountIds, filters = {}) {
   const dir = String(filters.dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
   const sort = SORTS[filters.sort] || 't.trade_date';
   const from = `from txn t join txn_type tt on tt.id = t.txn_type_id where ${where.join(' and ')}`;
-  const { total } = await one(db, `select count(*)::int as total ${from}`, params);
+  const { total, cash_in: cashIn, cash_out: cashOut } = await one(db, `
+    select count(*)::int as total,
+      coalesce(sum(t.net_amount) filter (where t.status = 'posted' and t.net_amount > 0), 0) as cash_in,
+      coalesce(sum(t.net_amount) filter (where t.status = 'posted' and t.net_amount < 0), 0) as cash_out ${from}`, params);
   const rows = await many(db, `${TXN_SELECT} where ${where.join(' and ')} order by ${sort} ${dir}, t.id ${dir} limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
-  return { rows, total, page, pageSize };
+  return { rows, total, page, pageSize, totals: { cash_in: fix(cashIn, 4), cash_out: fix(cashOut, 4), net: fix(D(cashIn).plus(D(cashOut)), 4) } };
 }
 
 /** Every transaction type with its flags, in entry-screen order. */

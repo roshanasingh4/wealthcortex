@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, errorMessage, fieldErrors, lookup } from '../../lib/api.js';
+import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatMoney, formatPct, humanize, today } from '../../lib/format.js';
@@ -41,16 +41,11 @@ const PURPOSES = [
 ];
 const BUCKETS = ['0-30', '31-60', '61-90', '90+'];
 
-/** Names for the account or strategy a drawdown covers; the rows only carry ids. */
-function useScopeLabels() {
-  const accounts = useQuery({ queryKey: ['resource', 'accounts', 'lookup-all'], queryFn: () => lookup('accounts', '', { pageSize: 500 }), staleTime: 5 * 60 * 1000 });
-  const strategies = useQuery({ queryKey: ['resource', 'strategies', 'lookup-all'], queryFn: () => lookup('strategies', '', { pageSize: 500 }), staleTime: 5 * 60 * 1000 });
-  const find = (list, id) => (list || []).find((option) => String(option.id) === String(id))?.label;
-  return (row) => {
-    if (!row) return '';
-    if (row.scope_kind === 'strategy') return `Strategy: ${find(strategies.data, row.scope_id) || `#${row.scope_id}`}`;
-    return find(accounts.data, row.scope_id) || `Account #${row.scope_id}`;
-  };
+/** What a drawdown covers, in words. The server sends `scope_label` (the strategy's name, or the account's code and name). */
+function scopeLabel(row) {
+  if (!row) return '';
+  if (row.scope_kind === 'strategy') return `Strategy: ${row.scope_label || `#${row.scope_id}`}`;
+  return row.scope_label || `Account #${row.scope_id}`;
 }
 
 function NewDrawdownDialog({ open, onClose, onSaved }) {
@@ -136,7 +131,6 @@ function NewDrawdownDialog({ open, onClose, onSaved }) {
 
 function DrawdownList({ canWrite }) {
   const navigate = useNavigate();
-  const scopeLabel = useScopeLabels();
   const drawdowns = useQuery({ queryKey: ['resource', 'drawdowns', 'all'], queryFn: () => api.get('/drawdowns', { pageSize: 500, sort: 'date', dir: 'desc' }) });
   return (
     <DataTable
@@ -247,7 +241,6 @@ export function DrawdownPage() {
   const toast = useToast();
   const { user } = useAuth();
   const canWrite = hasRole(user, WRITE_ROLES);
-  const scopeLabel = useScopeLabels();
   const [receiving, setReceiving] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [generated, setGenerated] = useState(null);

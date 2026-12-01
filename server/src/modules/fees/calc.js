@@ -2,7 +2,7 @@
 // All amounts are Decimal inside and decimal strings in the results. Fee amounts are rounded to
 // 2 decimals (paise), half up, line by line; tax is rounded once on the invoice subtotal.
 
-import { addDays, addMonths, daysBetween, isLeapYear, monthEnd } from '../../lib/dates.js';
+import { addDays, addMonths, daysBetween, fyStart, isLeapYear, monthEnd } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 
 export const COMPONENTS = ['management', 'performance', 'entry_load', 'exit_load'];
@@ -252,6 +252,18 @@ export function unitValueSeries(rows, { beforeExpenses = false, base = UNIT_BASE
     previous = value;
     return { date: row.date, value, flow, daily_return: ret, unit_value: unit };
   });
+}
+
+/**
+ * First day of the performance period that ends on the charge date `to`: 1 April of that financial year for
+ * `annual`, the first day of the quarter for `quarterly`, the anniversary a year earlier for `on_anniversary`.
+ * A performance fee measures the return and the hurdle over this whole period, so a run that starts later than
+ * this (for an account that already existed) must not charge it.
+ */
+export function performancePeriodStart(to, chargeFrequency) {
+  if (chargeFrequency === 'annual') return fyStart(to);
+  if (chargeFrequency === 'quarterly') return `${addMonths(to, -2).slice(0, 8)}01`;
+  return addMonths(addDays(to, 1), -12);
 }
 
 /** Whether `date` is a date on which a performance fee may be charged for an account. */

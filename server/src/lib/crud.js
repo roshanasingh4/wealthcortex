@@ -3,6 +3,7 @@ import { insert, one, update, withTx } from '../db.js';
 import { asyncHandler, badRequest, forbidden, notFound, rule } from '../http.js';
 import { audit } from './audit.js';
 import { isDate } from './dates.js';
+import { mayDecideOn } from './params.js';
 
 const registry = new Map();
 
@@ -109,6 +110,8 @@ export function labelExpr(def, alias = 't') {
  * Register CRUD routes for a resource definition (see docs/architecture.md).
  * Hooks (all optional, all async): beforeSave(db, data, { user, existing }),
  * afterSave(db, row, { user, existing }), beforeDelete(db, row, { user }).
+ * Other optional keys: hidden (no navigation link; the routes and the generic screens still work),
+ * computed ({ column: sql } read-only columns added to reads), baseWhere, defaultSort, labelSql, noDelete.
  */
 export function registerResource(router, def) {
   if (registry.has(def.name)) throw new Error(`Duplicate resource "${def.name}"`);
@@ -128,6 +131,9 @@ export function registerResource(router, def) {
       cols.push(`${labelExpr(target, `r${i}`)} as "${f.name}__label"`);
       joins.push(`left join ${target.table} r${i} on r${i}.id = t."${f.name}"`);
     });
+    // `computed: { name: 'sql using t.' }` adds read-only columns to list and single reads (e.g. a label for a
+    // reference that is not a plain `ref`, such as a scope that may point at different tables).
+    for (const [name, sql] of Object.entries(def.computed || {})) cols.push(`(${sql}) as "${name}"`);
     return { cols: cols.join(', '), joins: joins.join(' ') };
   };
 
@@ -218,7 +224,7 @@ export function registerResource(router, def) {
         const existing = await one(tx, `select * from ${def.table} where id = $1 for update`, [id]);
         if (!existing) throw notFound(def.label);
         if (existing.approval_status !== 'pending') throw rule(`This ${def.label.toLowerCase()} is not waiting for approval`);
-        if (existing.updated_by === req.user.id) throw forbidden('You cannot approve or reject your own change');
+        if (!(await mayDecideOn(tx, req.user, existing.updated_by))) throw forbidden('You cannot approve or reject your own change');
         const updated = await one(
           tx,
           `update ${def.table} set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1 returning *`,

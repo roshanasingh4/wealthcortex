@@ -42,8 +42,15 @@ export default {
     }));
 
     router.post('/transactions/preview', requireRole(...WRITE_ROLES), asyncHandler(async (req, res) => {
-      await assertAccountInScope(req.db, req.user, req.body?.account_id);
-      res.json(await withTx((tx) => previewTransaction(tx, req.body, req.user)));
+      // { ...input, amends_txn_id } previews an amendment: computed as if that transaction were reversed first.
+      const { amends_txn_id: amendsTxnId, reason, ...input } = req.body || {};
+      if (amendsTxnId !== undefined && amendsTxnId !== null && amendsTxnId !== '') {
+        const original = await loadInScope(req.db, req.user, amendsTxnId);
+        if (input.account_id) await assertAccountInScope(req.db, req.user, input.account_id);
+        return res.json(await withTx((tx) => previewTransaction(tx, input, req.user, { amends_txn_id: original.id })));
+      }
+      await assertAccountInScope(req.db, req.user, input.account_id);
+      res.json(await withTx((tx) => previewTransaction(tx, input, req.user)));
     }));
 
     router.post('/transactions/batch', requireRole(...WRITE_ROLES), asyncHandler(async (req, res) => {

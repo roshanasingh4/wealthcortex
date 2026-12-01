@@ -20,9 +20,8 @@ export function PositionDialog({ row, scope, asOf, onClose }) {
 
   const lots = useQuery({
     queryKey: ['accounting', 'open-lots', narrowed, asOf, row?.security_id],
-    queryFn: () => api.get('/accounting/open-lots', { ...narrowed, as_of: asOf }),
+    queryFn: () => api.get('/accounting/open-lots', { ...narrowed, as_of: asOf, security_id: row.security_id }),
     enabled: open,
-    select: (data) => ({ ...data, rows: data.rows.filter((lot) => lot.security_id === row.security_id) }),
   });
   const txns = useQuery({
     queryKey: ['transactions', narrowed, { security_id: row?.security_id }, 'recent'],

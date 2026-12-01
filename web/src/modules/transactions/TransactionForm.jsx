@@ -178,8 +178,9 @@ export function TransactionForm() {
   const payloadKey = JSON.stringify(payload);
   const settledKey = useDebounced(payloadKey, 300);
   const preview = useQuery({
-    queryKey: ['transaction-preview', settledKey],
-    queryFn: ({ signal }) => api.post('/transactions/preview', JSON.parse(settledKey), { signal }),
+    queryKey: ['transaction-preview', settledKey, amendId || null],
+    // An amendment is previewed as it will be saved: with the original taken out first.
+    queryFn: ({ signal }) => api.post('/transactions/preview', amending ? { ...JSON.parse(settledKey), amends_txn_id: Number(amendId) } : JSON.parse(settledKey), { signal }),
     enabled: !missing.length && settledKey !== 'null',
     retry: false,
     gcTime: 0,

@@ -41,7 +41,9 @@ export function detailLines(summary) {
   if (!summary) return [];
   const lines = [];
   for (const w of summary.warnings || []) {
-    const name = [w.security_code, w.security_name].filter(Boolean).join(' ');
+    // Warnings name a security, or (from the orders and alerts steps) a systematic plan or an alert rule.
+    const name = [w.security_code, w.security_name].filter(Boolean).join(' ')
+      || (w.rule_name ? `Alert rule ${w.rule_name}` : w.rule_id ? `Alert rule ${w.rule_id}` : w.plan_id ? `Systematic plan ${w.plan_id}` : 'Item');
     if (w.reason) lines.push(`${name}: ${w.reason}`);
     else lines.push(`${name}: ${w.last_price_date ? `last price ${formatDate(w.last_price_date)}` : 'no price at all'}`);
   }

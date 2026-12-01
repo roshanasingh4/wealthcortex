@@ -6,8 +6,8 @@ import { ImportHistory } from './ImportHistory.jsx';
 
 export default {
   nav: [
-    { group: 'Operations', label: 'Import data', path: '/imports' },
-    { group: 'Operations', label: 'Import history', path: '/imports/batches' },
+    { group: 'Operations', label: 'Import data', path: '/imports', order: 3 },
+    { group: 'Operations', label: 'Import history', path: '/imports/batches', order: 4 },
   ],
   routes: [
     { path: '/imports', element: <ImportData /> },

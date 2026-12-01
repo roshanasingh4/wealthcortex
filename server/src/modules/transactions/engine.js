@@ -3,7 +3,7 @@
 
 import { badRequest, rule } from '../../http.js';
 import { daysBetween } from '../../lib/dates.js';
-import { D, Decimal, ZERO } from '../../lib/money.js';
+import { formatInr, D, Decimal, ZERO } from '../../lib/money.js';
 
 const r4 = (v) => D(v).toDecimalPlaces(4);
 const r6 = (v) => D(v).toDecimalPlaces(6);
@@ -108,8 +108,8 @@ export function computeAmounts(type, input, security = null) {
   if (type.cash_effect > 0 && consideration.lt(0)) throw rule('Charges are larger than the amount received');
 
   if (netGiven !== null && consideration.abs().minus(netGiven).abs().gt('0.01')) {
-    throw rule(`Net amount ${netGiven.toFixed(2)} does not match the computed ${consideration.abs().toFixed(2)} (gross, charges and accrued interest)`,
-      [{ path: 'net_amount', message: `Expected ${consideration.abs().toFixed(2)}` }]);
+    throw rule(`Net amount ${formatInr(netGiven)} does not match the computed ${formatInr(consideration.abs())} (gross, charges and accrued interest)`,
+      [{ path: 'net_amount', message: `Expected ${formatInr(consideration.abs())}` }]);
   }
   if (given('cost_override')) {
     if (!COST_OVERRIDE_TYPES.includes(type.code)) throw rule(`A cost override is not allowed for ${type.name}`, [{ path: 'cost_override', message: 'Not allowed for this type' }]);

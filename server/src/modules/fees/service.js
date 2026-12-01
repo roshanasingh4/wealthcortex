@@ -5,14 +5,14 @@ import { insert, many, one, withTx } from '../../db.js';
 import { badRequest, forbidden, HttpError, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate, isLeapYear, today } from '../../lib/dates.js';
-import { D, Decimal, ZERO } from '../../lib/money.js';
+import { formatInr, D, Decimal, ZERO } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
 import { ageingBucket } from '../clients/drawdowns.js';
 import { benchmarkReturn } from '../securities/prices.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { cashBalance, rebuildDaily } from '../valuation/service.js';
 import {
-  applySlabs, COMPONENTS, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate, managementFee, performanceFee, taxOn, UNIT_BASE, unitValueSeries,
+  applySlabs, COMPONENTS, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate, managementFee, performanceFee, performancePeriodStart, taxOn, UNIT_BASE, unitValueSeries,
 } from './calc.js';
 import { loadTemplates, templatesInEffect } from './templates.js';
 
@@ -189,6 +189,11 @@ export async function calculateFees(db, { accountIds, from, to, components }) {
         if (account.closed_date && account.closed_date < to) result.notes.push('No performance fee: the account closed before the period end');
         else if (!isChargeDate(to, terms.charge_frequency, account.inception_date)) {
           result.notes.push(`No performance fee: it is charged ${{ annual: 'at the financial year end', quarterly: 'at quarter ends', on_anniversary: 'on the anniversary of the account' }[terms.charge_frequency]}, and this period does not end on such a date`);
+        } else if (from > performancePeriodStart(to, terms.charge_frequency) && account.inception_date < from) {
+          // The run covers only the tail of the performance period (say the last quarter of a fee charged once a
+          // year). Measuring the return and the hurdle over that tail would give a wrong fee, so none is charged here.
+          const whole = performancePeriodStart(to, terms.charge_frequency);
+          result.notes.push(`No performance fee: it is charged ${{ annual: 'once for the whole financial year', quarterly: 'for the whole quarter', on_anniversary: 'for the whole year to the anniversary' }[terms.charge_frequency]} (${whole} to ${to}), and this run starts on ${from}. Bill it in a run of its own for that period`);
         } else {
           const units = unitValueSeries(series.filter((r) => r.date >= account.inception_date), { beforeExpenses: terms.before_expenses });
           const at = (date) => units.find((u) => u.date === date);
@@ -230,7 +235,7 @@ export async function calculateFees(db, { accountIds, from, to, components }) {
       ...results.filter((r) => r.skipped).map((r) => ({ kind: 'skipped', account_id: r.account_id, account_code: r.account_code, account_name: r.account_name, message: r.skipped })),
       ...results.filter((r) => r.insufficient_cash).map((r) => ({
         kind: 'insufficient_cash', account_id: r.account_id, account_code: r.account_code, account_name: r.account_name,
-        message: `Cash ${s2(r.cash)} is less than the invoice total ${r.total}`,
+        message: `Cash ${formatInr(r.cash)} is less than the invoice total ${formatInr(r.total)}`,
       })),
     ];
     return {
@@ -400,7 +405,7 @@ export async function postFeeRun(db, id, user) {
       const [{ balance }] = await cashBalance(tx, [inv.account_id], inv.invoice_date);
       if (D(balance).lt(D(inv.total))) {
         short.push({ kind: 'insufficient_cash', account_id: inv.account_id, account_code: inv.account_code, account_name: inv.account_name, invoice_number: inv.number,
-          message: `Cash ${s2(balance)} on ${inv.invoice_date} is less than the invoice total ${s2(inv.total)}` });
+          message: `Cash ${formatInr(balance)} on ${inv.invoice_date} is less than the invoice total ${formatInr(inv.total)}` });
       }
     }
     if (short.length && await getParam(tx, 'fees_block_on_insufficient_cash', false)) {
@@ -540,7 +545,7 @@ export async function issueCreditNote(db, invoiceId, { amount, reason, date } = 
     if (invoice.status !== 'posted') throw rule('Only a posted invoice can be credited');
     const credit = D(amount).toDecimalPlaces(2);
     const open = D(invoice.subtotal).minus(D(invoice.credited));
-    if (credit.gt(open)) throw rule(`The credit of ${s2(credit)} is more than the ${s2(open)} of fees still uncredited on this invoice`, [{ path: 'amount', message: `At most ${s2(open)}` }]);
+    if (credit.gt(open)) throw rule(`The credit of ${formatInr(credit)} is more than the ${formatInr(open)} of fees still uncredited on this invoice`, [{ path: 'amount', message: `At most ${formatInr(open)}` }]);
     const tax = taxOn(credit, invoice.tax_rate_pct);
     const firm = await one(tx, 'select processing_date from firm where processing_date is not null order by id limit 1');
     let on = date || firm?.processing_date || today();

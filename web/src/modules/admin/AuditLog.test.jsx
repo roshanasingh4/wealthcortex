@@ -86,7 +86,8 @@ describe('AuditChange', () => {
 describe('AuditLog', () => {
   const routes = {
     'GET /api/admin/audit-log/entities': ['app_user', 'broker'],
-    'GET /api/admin/users': { rows: [{ id: 7, login: 'ops', name: 'Test operator' }], total: 1 },
+    'GET /api/admin/users/lookup': [{ id: 7, label: 'Test operator (ops)', login: 'ops', name: 'Test operator', active: true }],
+    'GET /api/admin/audit-log/actions': ['create', 'delete', 'set_scopes', 'update'],
     'GET /api/admin/audit-log': { rows: [updateRow, createRow, deleteRow], total: 3, page: 1, pageSize: 50 },
   };
   const show = (user = admin) =>
@@ -129,12 +130,19 @@ describe('AuditLog', () => {
     expect(screen.getByRole('combobox', { name: 'Filter by record type' })).toHaveValue('');
   });
 
-  it('hides the user filter from compliance, who cannot list users', async () => {
+  it('lets compliance filter by user and offers the actions the server has recorded', async () => {
     const fetchMock = mockFetch(routes);
     show({ id: 5, login: 'comp', name: 'Test compliance', roles: ['compliance'] });
     await screen.findByRole('cell', { name: 'Update' });
-    expect(screen.queryByRole('combobox', { name: 'Filter by user' })).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/users'))).toBe(false);
+    expect(await screen.findByRole('option', { name: 'Test operator (ops)' })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'Set scopes' })).toBeInTheDocument();
+    // The names come from the lookup; the administrators' user list is never asked for.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).split('?')[0] === '/api/admin/users')).toBe(false);
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by user' }), 'Test operator (ops)');
+    await waitFor(() => expect(asked(fetchMock, 'user_id=7')).toBe(true));
+    // Choosing a record type asks for that type's actions.
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by record type' }), 'Broker');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/audit-log/actions?entity=broker'))).toBe(true));
   });
 
   it('does not ask for the log when the role cannot read it', () => {

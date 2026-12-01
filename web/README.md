@@ -37,7 +37,7 @@ import { FeeTemplates } from './FeeTemplates.jsx';
 import { FeeTemplate } from './FeeTemplate.jsx';
 
 export default {
-  nav: [{ group: 'Operations', label: 'Fee templates', path: '/fees/templates' }],
+  nav: [{ group: 'Operations', label: 'Fee templates', path: '/fees/templates', order: 6 }],
   routes: [
     { path: '/fees/templates', element: <FeeTemplates /> },
     { path: '/fees/templates/:id', element: <FeeTemplate /> },
@@ -50,6 +50,23 @@ Operations, Reports, Compliance, Reference, Administration. Routes render inside
 shell, so a page only returns its own content, starting with a `PageHeader`.
 
 Do not use paths under `/r/`; those belong to the generic CRUD screens.
+
+### Navigation
+
+- `order` (optional) is the link's position within its group, lower first. Links without one
+  keep the order they were declared in and come after the ordered ones; generated links for
+  CRUD resources come last, alphabetically. Give the pages people open every day a low number
+  (Home is 1 in Overview; Transactions runs New transaction, Transactions, Quick batch entry).
+- Labels are sentence case, name the thing ("Fee invoices", not "Invoices") and are unique
+  across the whole rail. `shell/nav.test.js` checks the groups, the case and the uniqueness of
+  every module's links.
+- The rail highlights one link only: the longest link path that is the current page or a
+  parent of it (`activePath` in `shell/nav.js`), so `/transactions/new` lights "New
+  transaction" and `/transactions/41` lights "Transactions".
+- When a module has a purpose-built screen for a CRUD resource, the server marks the resource
+  `hidden: true` so that the generic `/r/<resource>` link does not appear beside it. Hidden
+  resources keep their generic list and form, reachable by URL; screens link to them for
+  creating and editing (`/r/accounts/new?owner_id=4&return_to=/clients`).
 
 A typical page:
 
@@ -96,6 +113,52 @@ maker-checker approval. Link to them (`<Link to="/r/brokers">`); only write a cu
 screen when the generic one cannot do the job. `useResourceMeta('brokers')` from
 `crud/useResourceMeta.js` gives you a resource definition if you need its fields.
 
+**Prefilling and returning.** A new row can be prefilled from the query string, and
+`return_to` sends the user back to your page after saving, cancelling or deleting instead of
+to the resource's list:
+
+```jsx
+<LinkButton to={`/r/owners/new?family_group_id=${group.id}&return_to=/clients`}>Add an owner</LinkButton>
+<Link to={`/r/accounts/${account.id}?return_to=${encodeURIComponent(`/clients/accounts/${account.id}`)}`}>Edit</Link>
+```
+
+Only writable fields of the resource are read from the query string (`ref` fields take an id,
+booleans `true` or `1`); anything else is ignored. `return_to` must be a path inside the app.
+
+**ChildTable** (`crud/ChildTable.jsx`) shows the rows of a child resource on its parent's
+page, with add, edit and delete in a dialog. Fields, labels and options come from the
+resource definition, and the write buttons follow the resource's `writeRoles`.
+
+```jsx
+<ChildTable
+  resource="account-holders"
+  parent={{ account_id: account.id }}       // fixed on every row; hidden from the table and the form
+  rows={account.holders}                    // optional: omit to load them with the parent filter
+  onChanged={() => refetchAccount()}        // after any write
+  title="Joint holders" itemLabel="joint holder"
+  fields={['seq', 'name', 'tax_id']}        // optional: which fields, in which order
+  rowActions={(row) => <Button size="sm">Make default</Button>}
+  empty={{ title: 'No joint holders', description: 'Add the second holder before activating a joint account.' }}
+  readOnly={account.status === 'closed'}    // optional
+/>
+```
+
+**useApproval** (`crud/useApproval.jsx`) gives a purpose-built page about one row of a
+maker-checker resource the same badge, Approve and Reject buttons, notices and reject dialog
+as the generic form:
+
+```jsx
+const approval = useApproval({ resource: 'securities', row: security, label: 'Security', onDone: refetch });
+<PageHeader title={security.name} status={approval.badge} actions={<>{approval.actions}{editButton}</>} />
+{approval.notices}
+...
+{approval.dialog}
+```
+
+Checkers and administrators decide, and never on their own change unless the firm's
+`allow_self_approval` parameter is on (`useFirmContext().allow_self_approval`; the server
+applies the same rule).
+
 ## Talking to the server: `lib/api.js`
 
 All calls go through here. Paths are relative to `/api`.
@@ -111,6 +174,15 @@ await lookup('brokers', 'north');                    // [{ id, label }]
 await download('/reports/holdings/export', { format: 'xlsx', ...coverage.params });
 ```
 
+- `api.upload(path, formData)` posts `multipart/form-data` (the browser sets the boundary;
+  do not set a content type). Errors and the 401 handling are the same as for `api.post`:
+
+  ```js
+  const form = new FormData();
+  form.append('file', file);            // a File from <input type="file">
+  form.append('kind', 'kyc');           // any other fields
+  await api.upload(`/accounts/${id}/documents`, form);
+  ```
 - Blank query values (`undefined`, `null`, `''`) are left out; arrays repeat the key.
 - Failures throw `ApiError` with `status`, `code`, `message`, `details`. A network
   failure has `status` 0 and `code` `'network'`.
@@ -156,6 +228,24 @@ Rules:
 - Add your own parameters next to it: `{ ...coverage.params, consolidate_by: 'owner' }`.
 - A page about one specific record (an account's detail page) uses its route id, not
   the coverage.
+
+## The firm: `lib/firm.jsx`
+
+```js
+const firm = useFirmContext();
+firm.name                  // 'Example Wealth Advisors Private Limited', or null
+firm.short_name            // 'Example Wealth', or null
+firm.display_name          // short name, else name, else null (the rail shows it)
+firm.base_currency         // 'INR'
+firm.processing_date       // 'YYYY-MM-DD': the date the books are processed up to, or null
+firm.allow_self_approval   // true when a checker may approve their own change (default false)
+firm.isLoading
+```
+
+It reads `GET /api/meta/context` once after sign-in and shares the answer between callers.
+Use `processing_date` as "today" for default periods (`coverage.as_of || firm.processing_date`)
+rather than the calendar date. After something moves the processing date, invalidate
+`['meta', 'context']`.
 
 ## Formatting: `lib/format.js`
 
@@ -435,6 +525,58 @@ is grey unless you pass `tone` (`'pending' | 'good' | 'bad' | 'neutral'`).
 <Num value={row.quantity} />                       // quantity
 <Num value={row.return_pct} format="pct" signed />
 ```
+
+## Pieces shared by modules
+
+### Account page tabs: `modules/clients/accountTabs.js`
+
+The account page (`/clients/accounts/:id`) is extended without editing the clients module.
+Call `registerAccountTab` at import time from your module's `index.jsx`:
+
+```jsx
+import { registerAccountTab } from '../clients/accountTabs.js';
+
+registerAccountTab({
+  key: 'fees',                               // unique; also the ?tab= value in the URL
+  label: 'Fees',
+  order: 300,                                // optional; built-in tabs use 10 to 70, default 100
+  count: (account) => undefined,             // optional badge beside the label
+  render: ({ account, refetch }) => <AccountFees accountId={account.id} />,
+});
+```
+
+`account` is the object from `GET /api/accounts/:id/full`; `refetch()` reloads it. Link
+straight to a tab with `/clients/accounts/12?tab=fees`.
+
+### Pickers, date ranges and book tables: `modules/transactions/index.jsx`
+
+The transactions module exports the pieces other modules reuse (the portfolio, accounting,
+orders and fees screens do). Import them from `../transactions/index.jsx`.
+
+```jsx
+import { AccountPicker, DateRange, LedgerTable, SecurityPicker, ledgerCsv, saveCsv } from '../transactions/index.jsx';
+
+<AccountPicker value={accountId} onChange={(id, account) => setAccountId(id)} />
+<SecurityPicker value={securityId} onChange={(id, security) => setSecurityId(id)} families={['debt', 'deposit']} />
+<DateRange label="Trade date" value={range} onChange={setRange} today={coverage.as_of || firm.processing_date} allowAll />
+<LedgerTable caption="Bank book" data={book.data} loading={book.isFetching} options={{ signed: ['gain'], group: { by: 'account_id' } }} />
+<Button onClick={() => saveCsv('bank-book.csv', ledgerCsv(book.data))}>Export CSV</Button>
+```
+
+| Export | What it is |
+|---|---|
+| `AccountPicker` | Search-as-you-type account picker over `GET /api/clients/search`; only accounts the user may see. `onChange(id, { id, code, name, status })`; accounts that are not active say so in the list. `selected` saves the label lookup |
+| `SecurityPicker` | Security picker over `GET /api/securities/search`; each match shows ISIN and latest price. `onChange(id, { id, code, name, isin, family, price, price_date })`. `families` limits the matches |
+| `SearchPicker` | The combobox both are built on: pass `search(text, { signal })`, `resolve(id)`, `labelOf(option)`, `renderOption(option)` |
+| `DateRange` | Preset, from and to in one control. `value` / `onChange` are `{ from, to }`. Presets: this month, last month, this quarter, financial year to date, last financial year, custom; `allowAll` adds "All dates"; `today` sets the date the presets are worked out from |
+| `LedgerTable` | Renders the shape every book and valuation route returns, `{ columns: [{ key, label, type? }], rows, totals, groups? }`, with group headings, opening and subtotal lines and totals, formatting each column by its `type`. `options`: `columns`, `hide`, `signed`, `format`, `group`, `totals` (see the comment above the component) |
+| `ledgerCsv(data, options)`, `toCsv(columns, rows)`, `saveCsv(filename, text)` | The same book, or any rows, as a CSV download |
+| `formatByType(value, type)` | Formats by the server's column type (`money`, `quantity`, `price`, `date`, `integer`, `percent`) |
+| `ReverseDialog`, `TransactionList` | The reversal dialog and the transaction search table (`accountId` fixes it to one account) |
+| `presetRange`, `financialYear`, `fyLabel`, `addDays`, `addMonths`, `daysBetween` | Date helpers on `'YYYY-MM-DD'` strings; the financial year runs 1 April to 31 March |
+
+Pickers and `DateRange` work inside a `Field` and in a `Toolbar`; give them an `aria-label`
+when there is no `Field` label. `modules/transactions/README.md` has the full list.
 
 ## Tests
 

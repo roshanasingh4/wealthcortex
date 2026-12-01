@@ -145,7 +145,7 @@ describe('Home', () => {
     const links = within(section).getAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
       ['Add firm details', '/r/firms'], ['Add a client', '/clients'], ['Add a security', '/securities/new'],
-      ['Enter a transaction', '/transactions'], ['Run daily processing', '/processing'],
+      ['Enter a transaction', '/transactions/new'], ['Run daily processing', '/processing'],
     ]);
     expect(within(section).getAllByRole('listitem')[0]).toHaveTextContent('Done');
     expect(screen.getByTestId('net-value')).toHaveTextContent('0.00');

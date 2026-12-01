@@ -6,7 +6,7 @@ import {
 import { computeAmounts, selectLots } from './engine.js';
 import { D } from '../../lib/money.js';
 import {
-  amendTransaction, postTransaction, postTransactions, previewTransaction, rebuildLots, reverseTransaction,
+  amendTransaction, getTransaction, listTransactions, postTransaction, postTransactions, previewTransaction, rebuildLots, reverseTransaction, reverseTransactions,
 } from './service.js';
 
 let base;
@@ -613,6 +613,247 @@ describe('routes', () => {
     expect((await ops.post('/api/transactions', { account_id: theirs.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' })).status).toBe(403);
     expect((await ops.get(`/api/transactions/${t.txn.id}`)).status).toBe(404);
     expect((await ops.post('/api/transactions', { account_id: mine.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' })).status).toBe(201);
+  });
+});
+
+describe('batch posting names the failing row', () => {
+  const input = (b, type, trade_date, quantity, price, o = {}) => ({ account_id: b.account.id, type, security_id: equity.id, trade_date, quantity, price, ...o });
+  const failure = (promise) => promise.then(() => { throw new Error('Expected the batch to be refused'); }, (err) => err);
+
+  it('for a sale that only fails when the lots are worked out', async () => {
+    const b = await book();
+    const err = await failure(withTx((tx) => postTransactions(tx, [input(b, 'BUY', '2024-07-01', '5', '10'), input(b, 'SELL', '2024-07-02', '500', '10')])));
+    expect(err).toMatchObject({ status: 422, code: 'business_rule' });
+    expect(err.message).toMatch(/^Row 2: SELL of 500 on 2024-07-02 .*exceeds the quantity held on that date \(5\)$/);
+    expect(err.details).toEqual([{ path: 'quantity', message: 'Only 5 held on 2024-07-02', row: 2 }]);
+    expect(await lotsOf(b.account.id, equity.id)).toEqual([]);
+  });
+
+  it('for a back-dated row that leaves a sale already in the books short', async () => {
+    const b = await book();
+    await b.post('BUY', '2024-05-01', { quantity: '100', price: '10' });
+    await b.post('SELL', '2024-06-01', { quantity: '100', price: '12' });
+    const err = await failure(withTx((tx) => postTransactions(tx, [
+      { account_id: b.account.id, type: 'DEPOSIT', trade_date: '2024-05-10', gross_amount: '500' }, input(b, 'BUY', '2024-05-12', '5', '10'), input(b, 'SELL', '2024-05-15', '10', '11'),
+    ])));
+    // The replay stops at the old sale of 1 June; the row that took the shares away is row 3.
+    expect(err.status).toBe(422);
+    expect(err.message).toMatch(/^Row 3: SELL of 100 on 2024-06-01 .*exceeds the quantity held on that date \(95\)$/);
+    expect(err.details.every((d) => d.row === 3)).toBe(true);
+    expect((await rows("select count(*)::int as n from txn where account_id = $1 and status = 'posted'", [b.account.id]))[0].n).toBe(2);
+  });
+
+  it('for a database constraint error, a duplicate reference inside the batch and a rule without field details', async () => {
+    const b = await book();
+    const unknownBroker = await failure(withTx((tx) => postTransactions(tx, [input(b, 'BUY', '2024-07-01', '5', '10'), input(b, 'BUY', '2024-07-02', '5', '10', { broker_id: 99999999 })])));
+    expect(unknownBroker).toMatchObject({ status: 409, code: 'conflict' });
+    expect(unknownBroker.message).toBe('Row 2: This record is referenced by, or refers to, another record');
+    expect(unknownBroker.details).toHaveLength(1);
+    expect(unknownBroker.details[0].row).toBe(2);
+
+    const duplicate = await failure(withTx((tx) => postTransactions(tx, [
+      input(b, 'BUY', '2024-07-01', '5', '10', { external_ref: 'DUP-1' }), input(b, 'BUY', '2024-07-02', '5', '10'), input(b, 'BUY', '2024-07-03', '5', '10', { external_ref: 'DUP-1' }),
+    ])));
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.message).toMatch(/^Row 3: A transaction with reference "DUP-1" already exists/);
+    expect(duplicate.details).toEqual([{ path: '', message: expect.stringMatching(/^A transaction with reference/), row: 3 }]);
+
+    // SEC_IN moves no cash, so it cannot carry brokerage: a rule that names no field still names the row.
+    const charges = await failure(withTx((tx) => postTransactions(tx, [input(b, 'SEC_IN', '2024-07-01', '5', '10', { brokerage: '3' })])));
+    expect(charges.status).toBe(422);
+    expect(charges.message).toMatch(/^Row 1: .*does not move cash/);
+    expect(charges.details).toEqual([{ path: '', message: expect.stringMatching(/does not move cash/), row: 1 }]);
+    expect((await rows('select count(*)::int as n from txn where account_id = $1', [b.account.id]))[0].n).toBe(0);
+  });
+
+  it('over HTTP the row is in the message and in every detail', async () => {
+    const admin = await api();
+    const b = await book();
+    const res = await admin.post('/api/transactions/batch', { transactions: [input(b, 'BUY', '2024-07-01', '5', '10'), input(b, 'SELL', '2024-07-02', '6', '10')] });
+    expect(res.status).toBe(422);
+    expect(res.body.error.message).toMatch(/^Row 2: /);
+    expect(res.body.error.details).toEqual([{ path: 'quantity', message: 'Only 5 held on 2024-07-02', row: 2 }]);
+    const malformed = await admin.post('/api/transactions/batch', { transactions: [input(b, 'BUY', '2024-07-01', '5', '10'), input(b, 'BUY', 'yesterday', 'five', '10')] });
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error.message).toMatch(/^Row 2: /);
+    expect(malformed.body.error.details.map((d) => [d.path, d.row]).sort()).toEqual([['quantity', 2], ['trade_date', 2]]);
+  });
+});
+
+describe('reversing many transactions at once', () => {
+  it('leaves every transaction as reverseTransaction would, and rebuilds the lots once per account and security', async () => {
+    const b = await book();
+    const other = await makeSecurity({ name: 'Beta Textiles' });
+    const dep = await postTxn({ account_id: b.account.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10000' });
+    const buy1 = await b.post('BUY', '2024-05-02', { quantity: '100', price: '10' });
+    const buy2 = await b.post('BUY', '2024-05-03', { quantity: '50', price: '12' });
+    const kept = await b.post('BUY', '2024-05-04', { quantity: '20', price: '11' });
+    const sell = await b.post('SELL', '2024-05-10', { quantity: '120', price: '15' });
+    const elsewhere = await postTxn({ account_id: b.account.id, type: 'BUY', security_id: other.id, trade_date: '2024-05-05', quantity: '10', price: '20' });
+    const user = (await api()).user;
+
+    const out = await withTx((tx) => reverseTransactions(tx, [buy1.txn.id, buy2.txn.id, sell.txn.id, dep.txn.id, elsewhere.txn.id, buy1.txn.id], user, ' Loaded twice '));
+    expect(out.pairs).toBe(2); // equity and the other security, however many of their transactions were reversed
+    expect(out.reversed.map((r) => r.txn_id)).toEqual([dep.txn.id, buy1.txn.id, buy2.txn.id, sell.txn.id, elsewhere.txn.id].sort((x, y) => x - y));
+
+    // Only the purchase that was kept is left: one lot of 20 at 11, cash -220.
+    expect(pick(await lotsOf(b.account.id, equity.id), 'open_txn_id', 'quantity_remaining', 'cost_remaining')).toEqual([{ open_txn_id: kept.txn.id, quantity_remaining: '20.000000', cost_remaining: '220.0000' }]);
+    expect(await lotsOf(b.account.id, other.id)).toEqual([]);
+    expect(await cashOf(b.account.id)).toBe('-220.0000');
+    expect(await flowsOf(b.account.id)).toEqual(['10000.0000', '-10000.0000']);
+    expect(await closuresOf(sell.txn.id)).toEqual([]);
+    const ledger = await rows(`
+      select la.code, sum(le.debit - le.credit) as net from ledger_entry le join ledger_account la on la.id = le.ledger_account_id
+      where le.account_id = $1 group by la.code having sum(le.debit - le.credit) <> 0 order by la.code`, [b.account.id]);
+    expect(ledger).toEqual([{ code: 'BANK', net: '-220.0000' }, { code: 'INVESTMENTS', net: '220.0000' }]);
+
+    // Each original points at its mirror and the mirror back; the mirror negates the cash; the reason is kept.
+    for (const { txn_id: id, reversal_id: mirrorId } of out.reversed) {
+      const [original] = await rows('select status, reversed_by_txn_id, net_amount, updated_by from txn where id = $1', [id]);
+      const [mirror] = await rows('select status, reverses_txn_id, net_amount, narration, trade_date, created_by from txn where id = $1', [mirrorId]);
+      expect(original).toMatchObject({ status: 'reversed', reversed_by_txn_id: mirrorId, updated_by: user.id });
+      expect(mirror).toMatchObject({ status: 'reversed', reverses_txn_id: id, narration: `Reversal of transaction ${id}: Loaded twice`, created_by: user.id });
+      expect(D(mirror.net_amount).plus(original.net_amount).isZero()).toBe(true);
+      expect((await rows('select coalesce(sum(debit - credit), 0) as net, count(*)::int as n from ledger_entry where txn_id = any($1)', [[id, mirrorId]]))[0].net).toBe('0.0000');
+      const [log] = await rows("select action, after, user_id from audit_log where entity = 'txn' and entity_id = $1", [id]);
+      expect(log).toEqual({ action: 'reverse', after: { status: 'reversed', reversed_by_txn_id: mirrorId, reason: 'Loaded twice' }, user_id: user.id });
+      expect(await getTransaction({ query }, id)).toMatchObject({ reversal_reason: 'Loaded twice', reversed_by_name: user.name });
+    }
+  });
+
+  it('is all or nothing, and says which transactions stand in the way', async () => {
+    const b = await book();
+    const other = await book();
+    const buy = await b.post('BUY', '2024-05-02', { quantity: '100', price: '10' });
+    const sell = await b.post('SELL', '2024-05-10', { quantity: '60', price: '15' });
+    const free = await other.post('BUY', '2024-05-02', { quantity: '5', price: '10' });
+    const before = await lotsOf(b.account.id, equity.id);
+
+    // Reversing the purchase alone would leave the sale short.
+    const err = await withTx((tx) => reverseTransactions(tx, [free.txn.id, buy.txn.id], null, 'Wrong file')).catch((e) => e);
+    expect(err).toMatchObject({ status: 422, code: 'business_rule' });
+    expect(err.message).toMatch(new RegExp(`^Transaction ${buy.txn.id} cannot be reversed: a later transaction depends on it\\. SELL of 60 on 2024-05-10`));
+    expect(err.details).toEqual([{ path: 'txn_ids', message: expect.stringMatching(/exceeds the quantity held/), account_id: b.account.id, security_id: equity.id, txn_ids: [buy.txn.id] }]);
+    expect(await lotsOf(b.account.id, equity.id)).toEqual(before);
+    expect((await rows('select status from txn where id = any($1)', [[free.txn.id, buy.txn.id]])).map((r) => r.status)).toEqual(['posted', 'posted']);
+
+    await expect(withTx((tx) => reverseTransactions(tx, [buy.txn.id], null, ''))).rejects.toMatchObject({ status: 400 });
+    await expect(withTx((tx) => reverseTransactions(tx, [buy.txn.id, 'x'], null, 'r'))).rejects.toMatchObject({ status: 400 });
+    await expect(withTx((tx) => reverseTransactions(tx, [buy.txn.id, 99999999], null, 'r'))).rejects.toMatchObject({ status: 404, message: 'Transaction 99999999 not found' });
+    expect(await withTx((tx) => reverseTransactions(tx, [], null, 'r'))).toEqual({ reversed: [], pairs: 0 });
+    // With the sale in the same call the holding is checked on the final state only.
+    const both = await withTx((tx) => reverseTransactions(tx, [buy.txn.id, sell.txn.id], null, 'Wrong file'));
+    expect(both).toMatchObject({ pairs: 1 });
+    await expect(withTx((tx) => reverseTransactions(tx, [buy.txn.id], null, 'again'))).rejects.toMatchObject({ status: 422, message: `Transaction ${buy.txn.id} is already reversed` });
+    await expect(withTx((tx) => reverseTransactions(tx, [both.reversed[0].reversal_id], null, 'again'))).rejects.toMatchObject({ status: 422, message: expect.stringMatching(/is a reversal entry/) });
+  });
+
+  // The shape that was reported slow: an import of purchases, 100 per account in one security. Row by row, every
+  // reversal replays the account's 100 transactions in that security. Measured on the development machine with
+  // these 1,000 rows: reverseTransaction in a loop 5.4 s, reverseTransactions 0.08 s (5,000 rows over 50 accounts:
+  // 28 s against 0.4 s). The bound of 2 s is well under half of the row-by-row time, so the test fails if the
+  // per-row rebuild comes back, and about 25 times the bulk time, so a slow or busy machine does not trip it.
+  it('reverses 1,000 transactions across 10 accounts well inside the time the row-by-row way needs', async () => {
+    const accounts = [];
+    for (let i = 0; i < 10; i += 1) accounts.push(await makeAccount({ name: `Bulk account ${i + 1}` }));
+    const inputs = [];
+    for (const account of accounts) {
+      for (let n = 0; n < 100; n += 1) {
+        inputs.push({ account_id: account.id, type: 'BUY', security_id: equity.id, trade_date: `2024-08-${String((n % 28) + 1).padStart(2, '0')}`, quantity: '10', price: '100', source: 'import' });
+      }
+    }
+    const posted = await withTx((tx) => postTransactions(tx, inputs));
+    const ids = posted.map((r) => r.txn.id);
+    expect(ids).toHaveLength(1000);
+    expect((await rows('select count(*)::int as n from tax_lot where account_id = any($1)', [accounts.map((a) => a.id)]))[0].n).toBe(1000);
+
+    const started = performance.now();
+    const out = await withTx((tx) => reverseTransactions(tx, ids, null, 'Import batch deleted'));
+    const elapsed = performance.now() - started;
+    expect(out.reversed).toHaveLength(1000);
+    expect(out.pairs).toBe(10);
+    expect(elapsed).toBeLessThan(2000);
+
+    const accountIds = accounts.map((a) => a.id);
+    expect((await rows('select count(*)::int as n from tax_lot where account_id = any($1)', [accountIds]))[0].n).toBe(0);
+    expect((await rows("select count(*)::int as n from txn where account_id = any($1) and status = 'posted'", [accountIds]))[0].n).toBe(0);
+    expect((await rows('select count(*)::int as n from txn where account_id = any($1) and reverses_txn_id is not null', [accountIds]))[0].n).toBe(1000);
+    expect((await rows('select coalesce(sum(debit - credit), 0) as net from ledger_entry where account_id = any($1)', [accountIds]))[0].net).toBe('0.0000');
+    expect((await rows("select count(*)::int as n from audit_log where entity = 'txn' and action = 'reverse' and entity_id = any($1)", [ids]))[0].n).toBe(1000);
+  }, 60000);
+});
+
+describe('previewing an amendment, list totals and who entered a transaction', () => {
+  it('previews an amendment as if the original were reversed first, and keeps nothing', async () => {
+    const b = await book();
+    await b.post('BUY', '2024-05-01', { quantity: '100', price: '10' });
+    const sell = await b.post('SELL', '2024-06-01', { quantity: '100', price: '12' });
+    const change = { account_id: b.account.id, type: 'SELL', security_id: equity.id, trade_date: '2024-06-01', quantity: '80', price: '12.5' };
+    // As a new transaction it would be refused: the original sale already sold everything.
+    await expect(withTx((tx) => previewTransaction(tx, change))).rejects.toMatchObject({ status: 422 });
+    const preview = await withTx((tx) => previewTransaction(tx, change, null, { amends_txn_id: sell.txn.id }));
+    expect(preview).toMatchObject({ preview: true, amends_txn_id: sell.txn.id });
+    expect(preview.txn).toMatchObject({ quantity: '80.000000', net_amount: '1000.0000' });
+    expect(pick(preview.closures, 'quantity', 'cost', 'proceeds', 'gain')).toEqual([{ quantity: '80.000000', cost: '800.0000', proceeds: '1000.0000', gain: '200.0000' }]);
+    expect(preview.replaced).toMatchObject({ id: sell.txn.id, status: 'reversed' });
+    // Nothing was kept: the original still stands and nothing new was written.
+    expect((await rows('select id, status from txn where account_id = $1 order by id', [b.account.id])).map((r) => r.status)).toEqual(['posted', 'posted']);
+    expect(pick(await lotsOf(b.account.id, equity.id), 'quantity_remaining')).toEqual([{ quantity_remaining: '0.000000' }]);
+    expect(await rows("select 1 from audit_log where entity = 'txn' and entity_id = $1", [sell.txn.id])).toEqual([]);
+    // The amendment itself must still be valid: 120 is more than was ever held.
+    await expect(withTx((tx) => previewTransaction(tx, { ...change, quantity: '120' }, null, { amends_txn_id: sell.txn.id }))).rejects.toMatchObject({ status: 422 });
+
+    const admin = await api();
+    const http = await admin.post('/api/transactions/preview', { ...change, amends_txn_id: sell.txn.id });
+    expect(http.status).toBe(200);
+    expect(http.body).toMatchObject({ preview: true, amends_txn_id: sell.txn.id, txn: { net_amount: '1000.0000' } });
+    expect((await admin.post('/api/transactions/preview', { ...change, amends_txn_id: 99999999 })).status).toBe(404);
+    expect((await (await loginAs('viewer')).post('/api/transactions/preview', { ...change, amends_txn_id: sell.txn.id })).status).toBe(403);
+  });
+
+  it('lists cash in, cash out and net for everything the filters match, leaving out reversed pairs', async () => {
+    const b = await book();
+    await postTxn({ account_id: b.account.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '5000' });
+    await b.post('BUY', '2024-05-02', { quantity: '100', price: '10', brokerage: '5' }); // -1005
+    await b.post('SELL', '2024-05-20', { quantity: '40', price: '12' }); // +480
+    const mistake = await postTxn({ account_id: b.account.id, type: 'WITHDRAWAL', trade_date: '2024-05-21', gross_amount: '700' });
+    await withTx((tx) => reverseTransaction(tx, mistake.txn.id, null, 'Entered twice'));
+    await postTxn({ account_id: b.account.id, type: 'SEC_IN', security_id: equity.id, trade_date: '2024-05-22', quantity: '5', price: '10' }); // no cash
+
+    const all = await listTransactions({ query }, [b.account.id], { pageSize: 2 });
+    expect(all.total).toBe(6); // the reversed withdrawal and its mirror are listed
+    expect(all.rows).toHaveLength(2);
+    expect(all.totals).toEqual({ cash_in: '5480.0000', cash_out: '-1005.0000', net: '4475.0000' }); // 5000 + 480 in, 1005 out; the page size does not matter
+    expect(all.totals.net).toBe(await cashOf(b.account.id));
+    expect((await listTransactions({ query }, [b.account.id], { from: '2024-05-02', to: '2024-05-31' })).totals).toEqual({ cash_in: '480.0000', cash_out: '-1005.0000', net: '-525.0000' });
+    expect((await listTransactions({ query }, [b.account.id], { type: 'SELL' })).totals).toEqual({ cash_in: '480.0000', cash_out: '0.0000', net: '480.0000' });
+    expect((await listTransactions({ query }, [b.account.id], { status: 'reversed' })).totals).toEqual({ cash_in: '0.0000', cash_out: '0.0000', net: '0.0000' });
+    expect((await listTransactions({ query }, [], {})).totals).toEqual({ cash_in: '0.0000', cash_out: '0.0000', net: '0.0000' });
+    const admin = await api();
+    expect((await admin.get('/api/transactions', { scope_kind: 'account', scope_id: b.account.id, type: 'BUY' })).body.totals).toEqual({ cash_in: '0.0000', cash_out: '-1005.0000', net: '-1005.0000' });
+  });
+
+  it('shows who entered and changed a transaction and why it was reversed, to any reader', async () => {
+    const maker = await loginAs('operations');
+    const fixer = await loginAs('operations');
+    const viewer = await loginAs('viewer');
+    const account = await makeAccount();
+    const body = { account_id: account.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '900' };
+    const created = (await maker.post('/api/transactions', body)).body.txn;
+    const fresh = (await viewer.get(`/api/transactions/${created.id}`)).body;
+    expect(fresh).toMatchObject({ created_by_name: maker.user.name, updated_by_name: maker.user.name, reversal_reason: null, reversed_at: null, reversed_by_name: null });
+
+    const reversed = (await fixer.post(`/api/transactions/${created.id}/reverse`, { reason: 'Paid into the wrong account' })).body;
+    const original = (await viewer.get(`/api/transactions/${created.id}`)).body;
+    expect(original).toMatchObject({ status: 'reversed', created_by_name: maker.user.name, updated_by_name: fixer.user.name, reversal_reason: 'Paid into the wrong account', reversed_by_name: fixer.user.name });
+    expect(new Date(original.reversed_at).getTime()).toBeGreaterThan(0);
+    // The mirror entry carries the same reason.
+    expect((await viewer.get(`/api/transactions/${reversed.reversal.id}`)).body).toMatchObject({ reverses_txn_id: created.id, reversal_reason: 'Paid into the wrong account', created_by_name: fixer.user.name });
+
+    const second = (await maker.post('/api/transactions', body)).body.txn;
+    const amended = (await fixer.put(`/api/transactions/${second.id}`, { ...body, gross_amount: '950', reason: 'Amount misread' })).body;
+    expect((await viewer.get(`/api/transactions/${second.id}`)).body).toMatchObject({ status: 'reversed', reversal_reason: 'Amount misread' });
+    expect((await viewer.get(`/api/transactions/${amended.txn.id}`)).body).toMatchObject({ status: 'posted', reversal_reason: null, created_by_name: fixer.user.name });
   });
 });
 

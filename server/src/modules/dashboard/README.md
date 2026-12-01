@@ -52,22 +52,29 @@ In this order, each only when its count is above zero:
 
 | `kind` | What | `link` |
 |---|---|---|
-| `approval:<resource>` | Pending rows of one maker-checker resource | `/approvals` |
+| `approval:<resource>` | Pending rows of one maker-checker resource (corporate actions are listed under their own kind below) | `/approvals` |
 | `negative_cash` | Accounts with cash below zero on the date | the account, or `/clients` when several |
-| `stale_prices` | Held securities from `findStalePrices` | `/securities/prices` |
+| `stale_prices` | Held securities from `findStalePrices`, leaving out deposits (carried at cost, never priced): the same count as daily processing's `verify_prices` step | `/securities/prices` |
 | `pending_activation` | Accounts with status `pending` | the account, or `/clients` |
 | `maturing_debt` | Held debt, deposit and discounted securities maturing within 30 days | the security, or `/securities` |
 | `drawdown_overdue` | Drawdown payments not fully paid whose drawdown date is before the date | `/clients/drawdowns` |
-| `open_alerts` | Open alert events in the coverage | `/alerts` |
+| `open_alerts` | Alert events with status `open` (not yet acknowledged) in the coverage | `/alerts` |
 | `overdue_tasks` | The user's open tasks past their due date | `/tasks` |
-| `constraint_breaches` | `constraint_breach` rows with status open / active / new | `/compliance/breaches` |
-| `import_batches` | `import_batch` rows with status pending / uploaded / staged / validated / awaiting_review / review | `/imports` |
-| `corporate_actions_due` | `corporate_action` rows with status pending / announced / approved / open / draft and `ex_date` (else `effective_date`, `record_date`, `pay_date`) on or before the date | `/corporate-actions` |
+| `constraint_breaches` | `constraint_breach` rows with status `open` in the coverage | `/constraints/breaches` |
+| `import_batches` | `import_batch` rows with status `validated`, `pending_approval` or `approved` (loaded, not yet posted). Statement templates (`import_template.target = 'statement'`: custodian holdings, bank balances, custodian transactions) are left out: they are never posted | `/imports/batches` |
+| `corporate_actions_due` | `corporate_action` rows approved, not applied, whose posting date (the module's `postingDate`) is on or before the date | `/corporate-actions` |
+| `corporate_actions_draft` | `corporate_action` drafts whose `approval_status` is `pending` | `/corporate-actions` |
+| `fee_runs` | `fee_run` rows with status `draft` (calculated, waiting for a checker) | `/fees/runs` |
+| `orders_with_errors` | `trade_order` drafts whose `check_result.errors` is not empty and not overridden, in the coverage | `/orders` |
+| `orders_to_block` | `trade_order` rows `verified` and not yet in a block, in the coverage | `/orders` |
+| `recon_breaks` | `recon_break` rows with status `open` (in the coverage, or without an account) | `/reconciliation` |
+| `processing_behind` | The firm's processing date is before the last business day (count is always 1) | `/processing` |
 
-The last three belong to other modules. Each is read only after `to_regclass` finds the table and
-`information_schema` shows the columns it needs; anything missing, or any error, leaves the item
-out. **The table names, status values and links are guesses** made while those modules were being
-written: adjust `attention()` in `service.js` once they exist.
+The items from `open_alerts` down to `recon_breaks` read other modules' tables. Each is counted only
+when `to_regclass` finds its table, so the dashboard still works with a subset of modules, and a
+count that fails is logged and left out. Tests simulate a missing module by setting
+`ctx.tableExists = async () => false` on the context. The definitions are `FOREIGN_ITEMS` in
+`service.js`; every `link` is a route of the web app.
 
 ## Exported functions (`service.js`, also from `index.js`)
 
@@ -95,7 +102,8 @@ intParam(value, fallback, min, max)   // clamp an integer query parameter
 
 ## Reports (category "Management")
 
-- `top-holdings`: params `as_of`, `limit` (default 25).
+- `top-holdings-with-gains` ("Top holdings with cost and gain"; the reports module owns the code
+  `top-holdings`): params `as_of`, `limit` (default 25).
 - `capital-flows-by-month`: params `from`, `to`; the first month starts at `from`.
 
 ## Tests

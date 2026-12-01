@@ -17,12 +17,12 @@ registerAccountTab({
 
 export default {
   nav: [
-    { group: 'Operations', label: 'Fee templates', path: '/fees/templates' },
-    { group: 'Operations', label: 'Assign fee templates', path: '/fees/assignments' },
-    { group: 'Operations', label: 'Fee runs', path: '/fees/runs' },
-    { group: 'Operations', label: 'Invoices', path: '/fees/invoices' },
-    { group: 'Operations', label: 'Fees due', path: '/fees/due' },
-    { group: 'Operations', label: 'Distributor shares', path: '/fees/distributor-shares' },
+    { group: 'Operations', label: 'Fee templates', path: '/fees/templates', order: 6 },
+    { group: 'Operations', label: 'Fee template assignments', path: '/fees/assignments', order: 7 },
+    { group: 'Operations', label: 'Fee runs', path: '/fees/runs', order: 8 },
+    { group: 'Operations', label: 'Fee invoices', path: '/fees/invoices', order: 9 },
+    { group: 'Operations', label: 'Fees due', path: '/fees/due', order: 10 },
+    { group: 'Operations', label: 'Distributor shares', path: '/fees/distributor-shares', order: 11 },
   ],
   routes: [
     { path: '/fees/templates', element: <FeeTemplates /> },

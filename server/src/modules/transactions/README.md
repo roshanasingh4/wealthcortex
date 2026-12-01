@@ -95,12 +95,18 @@ security, its lots are rebuilt so the result equals posting everything in date o
 Posts a list as one unit, all or nothing. Lots are worked out once per account + security after
 all rows are in, so rows may arrive in any date order (use this for imports). A failing row
 throws the same error as `postTransaction` with the message prefixed `Row N:` and `row: N` in
-each detail.
+each detail (there is always at least one detail). This holds for every kind of failure:
+malformed input, business rules, database constraint errors (an unknown `broker_id`: 409) and
+problems that only show when the lots are worked out. When the lot replay stops at a transaction
+that was already in the books (a back-dated row left a later sale short), the row named is the
+batch's row that reduces the holding in that account + security.
 
-### `previewTransaction(db, input, user) → { txn, lots, closures, ledger, preview: true }`
+### `previewTransaction(db, input, user, { amends_txn_id }?) → { txn, lots, closures, ledger, preview: true }`
 
 Same computation and validation as `postTransaction`, then rolled back. Ids in the result are
-not real.
+not real. With `amends_txn_id` it previews an amendment: the result is what `amendTransaction`
+would return (including `replaced` and `reversal`), computed as if the original were reversed
+first, so changing a sale is not refused for selling what the original already sold.
 
 ### `reverseTransaction(db, txnId, user, reason) → { txn, reversal }`
 
@@ -110,6 +116,19 @@ opposite ledger entries and capital flow, rebuilds the lots of the account + sec
 an `audit_log` row (`entity = 'txn'`, `action = 'reverse'`). Errors: 404 unknown id; 400 empty
 reason; 422 if already reversed, if it is itself a mirror, or if a later sale would exceed the
 holding without it.
+
+### `reverseTransactions(db, txnIds, user, reason) → { reversed: [{ txn_id, reversal_id }], pairs }`
+
+Reverses many transactions as one unit, all or nothing. Each ends up exactly as
+`reverseTransaction` leaves it (mirror, opposite ledger entries and capital flow, its own
+`audit_log` row), but the mirrors are written set-wise and the lots of each affected account +
+security are rebuilt **once** (`pairs` = how many), not once per transaction: 5,000 purchases
+across 50 accounts take 0.4 s instead of 28 s. Holdings are checked on the final state only, so
+a purchase and the sale that depends on it can be reversed together. Use it to undo anything
+posted in bulk (the imports module's batch delete does). Errors: 400 empty reason or a bad id;
+404 `Transaction N not found`; 422 naming the transaction that is already reversed or is a
+mirror; 422 when a later transaction depends on some of them, with one detail per account +
+security that could not be rebuilt: `{ path: 'txn_ids', message, account_id, security_id, txn_ids }`.
 
 ### `amendTransaction(db, txnId, input, user, reason = 'Amended') → { txn, lots, closures, ledger, replaced, reversal }`
 
@@ -128,8 +147,12 @@ long-term-days parameter). Throws 422 if the replay finds a close larger than th
 
 ### Read helpers
 
-- `getTransaction(db, id) → txn + { ledger_entries, lots, closures }` or `null`.
-- `listTransactions(db, accountIds, filters) → { rows, total, page, pageSize }`; filters
+- `getTransaction(db, id) → txn + { ledger_entries, lots, closures, created_by_name,
+  updated_by_name, reversal_reason, reversed_at, reversed_by_name }` or `null`. The last three are
+  set on a reversed (or amended) transaction and on its mirror, from the `audit_log` row.
+- `listTransactions(db, accountIds, filters) → { rows, total, page, pageSize, totals }`;
+  `totals: { cash_in, cash_out, net }` sums `net_amount` over every row the filters match (not
+  only the page) that still stands (`status = 'posted'`; reversed pairs cancel). Filters
   `account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize,
   sort (trade_date|id|net_amount|quantity|created_at|settle_date), dir`.
 - `listTxnTypes(db)`: all types with flags.
@@ -250,7 +273,7 @@ paid in (+) or received (−).
 - **Imports**: `postTransactions` with `source: 'import'`, `batch_id`, and `external_ref` per
   row so a re-import is rejected with 409.
 - **Orders**: `source: 'order'`, `source_ref: <order or fill id>`.
-- To undo anything, call `reverseTransaction`. To find what you posted, query
+- To undo anything, call `reverseTransaction`; to undo many at once, `reverseTransactions`. To find what you posted, query
   `txn where source = … and source_ref = … and status = 'posted'`.
 
 ## Routes
@@ -258,10 +281,10 @@ paid in (+) or received (−).
 | Route | Roles | Result |
 |---|---|---|
 | `POST /api/transactions` | admin, operations | 201 `{ txn, lots, closures, ledger }` |
-| `POST /api/transactions/preview` | admin, operations | 200, same shape plus `preview: true`, nothing saved |
-| `POST /api/transactions/batch` `{ transactions: [...] }` | admin, operations | 201 `{ rows: [...] }` |
-| `GET /api/transactions` | any | `{ rows, total, page, pageSize }`; coverage `scope_kind`, `scope_id` plus the `listTransactions` filters |
-| `GET /api/transactions/:id` | any | the transaction with `ledger_entries`, `lots`, `closures` |
+| `POST /api/transactions/preview` | admin, operations | 200, same shape plus `preview: true`, nothing saved. Add `amends_txn_id` to the body to preview an amendment of that transaction |
+| `POST /api/transactions/batch` `{ transactions: [...] }` | admin, operations | 201 `{ rows: [...] }`; any failure is `Row N: ...` with `row` in every detail |
+| `GET /api/transactions` | any | `{ rows, total, page, pageSize, totals: { cash_in, cash_out, net } }`; coverage `scope_kind`, `scope_id` plus the `listTransactions` filters |
+| `GET /api/transactions/:id` | any | the transaction with `ledger_entries`, `lots`, `closures`, `created_by_name`, `updated_by_name` and, when reversed, `reversal_reason`, `reversed_at`, `reversed_by_name` |
 | `POST /api/transactions/:id/reverse` `{ reason }` | admin, operations | `{ txn, reversal }` |
 | `PUT /api/transactions/:id` (full input, optional `reason`) | admin, operations | amend result |
 | `GET /api/txn-types` | any | list of types with flags |

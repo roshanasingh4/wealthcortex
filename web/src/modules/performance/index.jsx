@@ -17,8 +17,8 @@ registerAccountTab({
 
 export default {
   nav: [
-    { group: 'Portfolio', label: 'Performance', path: '/performance' },
-    { group: 'Portfolio', label: 'Composites', path: '/performance/composites' },
+    { group: 'Portfolio', label: 'Performance', path: '/performance', order: 4 },
+    { group: 'Portfolio', label: 'Composites', path: '/performance/composites', order: 5 },
   ],
   routes: [
     { path: '/performance', element: <Performance /> },

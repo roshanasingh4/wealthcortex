@@ -7,11 +7,11 @@ import { Users } from './Users.jsx';
 
 export default {
   nav: [
-    { group: 'Overview', label: 'Approvals', path: '/approvals' },
-    { group: 'Administration', label: 'Users', path: '/admin/users' },
-    { group: 'Administration', label: 'Audit log', path: '/admin/audit-log' },
-    { group: 'Administration', label: 'Jobs', path: '/admin/jobs' },
-    { group: 'Administration', label: 'Parameters', path: '/admin/parameters' },
+    { group: 'Overview', label: 'Approvals', path: '/approvals', order: 2 },
+    { group: 'Administration', label: 'Users', path: '/admin/users', order: 1 },
+    { group: 'Administration', label: 'Audit log', path: '/admin/audit-log', order: 3 },
+    { group: 'Administration', label: 'Jobs', path: '/admin/jobs', order: 4 },
+    { group: 'Administration', label: 'Parameters', path: '/admin/parameters', order: 2 },
   ],
   routes: [
     { path: '/approvals', element: <Approvals /> },

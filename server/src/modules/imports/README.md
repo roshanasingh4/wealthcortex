@@ -119,7 +119,9 @@ Behaviour worth knowing:
   stays `pending`. A joint account with no holders fails at posting with that rule's message.
 - In `securities`, the security type may be left blank when the detailed type is given.
 - `corporate_actions` reports "not available" (422 on upload, `available: false` in the
-  template list) while `to_regclass('public.corporate_action')` is null. When the table exists
+  template list) while `to_regclass('public.corporate_action')` is null (the check is
+  `corporateActionsProbe.tableExists` in `templates/corporateActions.js`, which tests stub to
+  simulate a system without that module). Drafts are created with `approval_status = 'pending'`. When the table exists
   it writes each value to the first matching column the table has (`kind` / `action_type` /
   `type`, `pay_date` / `payment_date` / `effective_date`, `amount` / `amount_per_unit` /
   `rate`, ...) and sets `status = 'draft'`, `source = 'import'`, `batch_id` where present.
@@ -238,9 +240,10 @@ account's lots for the security.
 
 - Posting and deleting run inside the HTTP request, with no progress report and no background
   job. Prices and masters are fast; transactions cost what `postTransaction` costs per row
-  (see Volume). Deleting a posted transaction batch of many thousand rows can outlast a proxy
-  or browser timeout, because `reverseTransaction` is called once per row and there is no bulk
-  reversal in the transactions module.
+  (see Volume). Deleting a posted transaction batch is one bulk reversal
+  (`reverseTransactions` through the handler's `undoBatch` hook): the lots of each account and
+  security are rebuilt once, so a batch of 5,000 rows is reversed in under a second (the
+  "delete" column of the Volume table was measured before this, row by row).
 - `validateSecurity` and the other `beforeSave` rules run queries per row, so master files are
   not meant for tens of thousands of rows.
 - A parent and its child cannot come in the same file (an option on a new underlying, an

@@ -14,6 +14,7 @@ const EMPTY = { name: null, short_name: null, base_currency: null, processing_da
  *   firm.display_name      short name, else name, else null
  *   firm.base_currency     'INR'
  *   firm.processing_date   'YYYY-MM-DD': what "latest processed" means today, or null
+ *   firm.allow_self_approval  true when the firm lets a checker approve their own change (parameter, default false)
  *   firm.isLoading
  */
 export function useFirmContext() {
@@ -32,6 +33,7 @@ export function useFirmContext() {
     display_name: data.short_name || data.name || null,
     base_currency: data.base_currency || null,
     processing_date: data.processing_date || null,
+    allow_self_approval: data.allow_self_approval === true,
     isLoading: query.isPending && status === 'authed',
   };
 }

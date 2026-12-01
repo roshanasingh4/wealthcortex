@@ -57,10 +57,20 @@ How values are worked out
 
 | Route | Result |
 |---|---|
-| `GET /api/valuation/holdings?scope_kind&scope_id&as_of&group_by&consolidate` | `{ as_of, columns, rows, groups, totals }`. `group_by`: `asset_class` (default), `security_type`, `sector`, `account`, `none`; each row carries its `group` key and `groups` has subtotals. Rows include a synthetic **Cash** line (`security_code: 'CASH'`, `synthetic: true`) and, when non-zero, a margin and application money line (`OTHER_ASSETS`), per account or once when consolidated. `consolidate=true` merges the same security across accounts (`accounts` = how many) and weights are of the whole coverage |
-| `GET /api/valuation/summary?scope…&as_of` | `rows`: totals by asset class including cash; `totals`: `market_value`, `cash`, `accrued`, `other_assets`, `payables`, `net_value`, `cost`, `unrealized_gain` |
+| `GET /api/valuation/holdings?scope_kind&scope_id&as_of&group_by&consolidate` | `{ as_of, columns, rows, groups, totals }`. `group_by`: `asset_class` (default), `security_type`, `sector`, `account`, `none`; each row carries its `group` key and `groups` has subtotals. Rows include a synthetic **Cash** line (`security_code: 'CASH'`, `synthetic: true`) and, when non-zero, a margin and application money line (`OTHER_ASSETS`), per account or once when consolidated. `consolidate=true` merges the same security across accounts (`accounts` = how many) and weights are of the whole coverage. Every row has `gain_pct` (unrealized gain ÷ cost; null for cash lines, unpriced holdings and a cost that is not positive), `weight_pct` (of its own account unless consolidated) and `weight_of_total_pct` (always of the whole coverage). Groups carry `gain_pct` over their holdings. In `totals`, `cost`, `unrealized_gain` and `gain_pct` are of the holdings only, like `market_value`: cash is in `cash` and `net_value`, never in `cost` |
+| `GET /api/valuation/summary?scope…&as_of` | `rows`: totals by asset class including cash; `totals`: `market_value`, `cash`, `accrued`, `other_assets`, `payables`, `net_value`, `cost`, `unrealized_gain`, `gain_pct` (the last three of holdings only) |
 | `GET /api/valuation/accounts?scope…&as_of` | One row per account plus `totals` |
 | `POST /api/valuation/rebuild` `{ scope_kind, scope_id, from, to }` | admin, operations. Runs `rebuildDaily`; at most ten years per call |
 | `GET /api/valuation/series?scope…&from&to` | Daily series summed over the accounts, from `account_value_daily` |
 
 `as_of` defaults to the firm's processing date, then today.
+
+## Closing an account (`closeCheck.js`)
+
+`register()` adds `closeCheck` to the clients module's `closeChecks`. An account cannot be closed
+while it has open tax lots, a cash balance that is not zero (to 2 decimals), open orders
+(`trade_order` in draft, verified, blocked, sent or part filled) or fee invoices not yet posted
+(`invoice` in draft or approved); the last two only when those modules' tables exist. The 422
+message names what is left, for example "Account AC01 cannot be closed: it still has 1 holding
+(ALPHA) and a cash balance of 89,540.00. ...". `accountLeftovers(db, accountId)` returns the
+phrases on their own.

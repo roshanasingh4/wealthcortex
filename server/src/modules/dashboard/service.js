@@ -327,30 +327,50 @@ export async function aumSeries(ctx, months = 24) {
 const exists = async (db, table) => Boolean((await one(db, 'select to_regclass($1) as t', [`public.${table}`]))?.t);
 
 /**
- * Count rows of a table that another module may or may not have created yet. Returns null when the table,
- * or a column the count needs, is not there, or when the query fails for any reason.
- * @param spec { table, statuses: [...], dateColumns?: [...] (first one that exists must be <= asOf), accountColumn? }
+ * Items that read another module's table. Each is counted only when its table is there (the dashboard also runs
+ * without those modules), and a failing count leaves the item out instead of breaking the home page.
+ * `link` is a route of the web app; `accountColumn` limits the count to the coverage (rows without an account count too).
  */
-async function countForeign(ctx, spec) {
+const FOREIGN_ITEMS = [
+  { kind: 'constraint_breaches', table: 'constraint_breach', where: "t.status = 'open'", accountColumn: 'account_id',
+    labels: ['Open constraint breach', 'Open constraint breaches'], link: '/constraints/breaches' },
+  // Statement batches (custodian holdings, bank balances, custodian transactions) are for reconciliation and are
+  // never posted, so they are not waiting for anything.
+  { kind: 'import_batches', table: 'import_batch',
+    where: `t.status in ('validated', 'pending_approval', 'approved')
+      and not exists (select 1 from import_template it where it.code = t.template_code and it.target = 'statement')`,
+    labels: ['Import batch waiting to be approved or posted', 'Import batches waiting to be approved or posted'], link: '/imports/batches' },
+  // Approved, not applied yet, and due. The date is the corporate-actions module's postingDate(): cash kinds fall due
+  // on the payment date, the others on the effective date, each falling back to the ex, record and payment dates.
+  { kind: 'corporate_actions_due', table: 'corporate_action',
+    where: `t.status = 'approved' and t.approval_status = 'approved' and coalesce(
+      case when t.kind in ('dividend', 'fund_dividend', 'coupon', 'redemption') then t.payment_date end,
+      t.effective_date, t.ex_date, t.record_date, t.payment_date) <= $asOf`,
+    labels: ['Corporate action due and not applied', 'Corporate actions due and not applied'], link: '/corporate-actions' },
+  { kind: 'corporate_actions_draft', table: 'corporate_action', where: "t.status = 'draft' and t.approval_status = 'pending'",
+    labels: ['Corporate action awaiting approval', 'Corporate actions awaiting approval'], link: '/corporate-actions' },
+  { kind: 'fee_runs', table: 'fee_run', where: "t.status = 'draft'",
+    labels: ['Fee run awaiting approval', 'Fee runs awaiting approval'], link: '/fees/runs' },
+  { kind: 'orders_with_errors', table: 'trade_order', accountColumn: 'account_id',
+    where: "t.status = 'draft' and jsonb_array_length(coalesce(t.check_result -> 'errors', '[]'::jsonb)) > 0 and not (t.check_result ? 'overridden')",
+    labels: ['Draft order with errors', 'Draft orders with errors'], link: '/orders' },
+  { kind: 'orders_to_block', table: 'trade_order', where: "t.status = 'verified' and t.block_id is null", accountColumn: 'account_id',
+    labels: ['Verified order not yet in a block', 'Verified orders not yet in a block'], link: '/orders' },
+  { kind: 'recon_breaks', table: 'recon_break', where: "t.status = 'open'", accountColumn: 'account_id',
+    labels: ['Open reconciliation break', 'Open reconciliation breaks'], link: '/reconciliation' },
+];
+
+/** Count one foreign item; null when its table is absent or the count fails. */
+async function countForeign(ctx, item, hasTable) {
   try {
-    if (!(await exists(ctx.db, spec.table))) return null;
-    const cols = new Set((await many(ctx.db,
-      "select column_name from information_schema.columns where table_schema = 'public' and table_name = $1", [spec.table])).map((r) => r.column_name));
-    if (!cols.has('status')) return null;
-    const where = ['status = any($1)'];
-    const params = [spec.statuses];
-    if (spec.accountColumn && cols.has(spec.accountColumn)) {
-      params.push(ctx.accountIds);
-      where.push(`(${spec.accountColumn} is null or ${spec.accountColumn} = any($${params.length}))`);
-    }
-    const dateColumn = (spec.dateColumns || []).find((c) => cols.has(c));
-    if (spec.dateColumns && !dateColumn) return null;
-    if (dateColumn) {
-      params.push(ctx.asOf);
-      where.push(`${dateColumn} <= $${params.length}`);
-    }
-    return (await one(ctx.db, `select count(*)::int as n from ${spec.table} where ${where.join(' and ')}`, params)).n;
-  } catch {
+    if (!(await hasTable(item.table))) return null;
+    const params = [];
+    const add = (v) => { params.push(v); return `$${params.length}`; };
+    const where = [item.where.includes('$asOf') ? item.where.replace('$asOf', add(ctx.asOf)) : item.where];
+    if (item.accountColumn) where.push(`(t.${item.accountColumn} is null or t.${item.accountColumn} = any(${add(ctx.accountIds)}))`);
+    return (await one(ctx.db, `select count(*)::int as n from ${item.table} t where ${where.join(' and ')}`, params)).n;
+  } catch (err) {
+    console.error(`dashboard: could not count ${item.kind}: ${err.message}`);
     return null;
   }
 }
@@ -367,14 +387,20 @@ export async function attention(ctx) {
   const rows = [];
   const push = (kind, count, label, link) => { if (count > 0) rows.push({ kind, label, count, link }); };
 
-  for (const a of approvals) push(`approval:${a.resource}`, a.count, `${a.label} awaiting approval`, '/approvals');
+  const hasTable = ctx.tableExists ?? ((table) => exists(db, table));
+  // Corporate actions waiting for a checker are shown once, under their own kind and screen (see FOREIGN_ITEMS).
+  for (const a of approvals) {
+    if (a.resource !== 'corporate-actions') push(`approval:${a.resource}`, a.count, `${a.label} awaiting approval`, '/approvals');
+  }
 
   const negative = core.accounts.filter((a) => D(a.cash).lt(0));
   push('negative_cash', negative.length, plural(negative.length, 'Account with negative cash', 'Accounts with negative cash'),
     negative.length === 1 ? `/clients/accounts/${negative[0].account_id}` : '/clients');
 
   const held = [...new Set(core.holdings.map((h) => h.security_id))];
-  const stale = held.length ? await findStalePrices(db, asOf, held) : [];
+  // The same rule as daily processing's verify_prices step: deposits are carried at cost and never priced.
+  const priceable = [...new Set(core.holdings.filter((h) => h.security_family !== 'deposit').map((h) => h.security_id))];
+  const stale = priceable.length ? await findStalePrices(db, asOf, priceable) : [];
   push('stale_prices', stale.length, plural(stale.length, 'Held security with a missing or stale price', 'Held securities with missing or stale prices'), '/securities/prices');
 
   const pending = meta.filter((a) => a.status === 'pending');
@@ -397,26 +423,30 @@ export async function attention(ctx) {
   }
 
   // Our own alerts and tasks, read the same defensive way so the dashboard works without those modules' tables.
-  if (await exists(db, 'alert_event')) {
+  if (await hasTable('alert_event')) {
     const open = (await one(db,
       "select count(*)::int as n from alert_event where status = 'open' and (account_id is null or account_id = any($1))", [accountIds])).n;
     push('open_alerts', open, plural(open, 'Open alert', 'Open alerts'), '/alerts');
   }
-  if (ctx.user?.id && (await exists(db, 'task'))) {
+  if (ctx.user?.id && (await hasTable('task'))) {
     const late = (await one(db,
       "select count(*)::int as n from task where status = 'open' and assigned_to = $1 and due_date < $2", [ctx.user.id, today()])).n;
     push('overdue_tasks', late, plural(late, 'Task of yours past its due date', 'Tasks of yours past their due date'), '/tasks');
   }
 
-  // Other modules, when they are installed. Table and column names are checked before anything is read.
-  const breaches = await countForeign(ctx, { table: 'constraint_breach', statuses: ['open', 'active', 'new'], accountColumn: 'account_id' });
-  if (breaches) push('constraint_breaches', breaches, plural(breaches, 'Open constraint breach', 'Open constraint breaches'), '/compliance/breaches');
-  const batches = await countForeign(ctx, { table: 'import_batch', statuses: ['pending', 'uploaded', 'staged', 'validated', 'awaiting_review', 'review'] });
-  if (batches) push('import_batches', batches, plural(batches, 'Import batch waiting to be posted', 'Import batches waiting to be posted'), '/imports');
-  const actions = await countForeign(ctx, {
-    table: 'corporate_action', statuses: ['pending', 'announced', 'approved', 'open', 'draft'], dateColumns: ['ex_date', 'effective_date', 'record_date', 'pay_date'],
-  });
-  if (actions) push('corporate_actions_due', actions, plural(actions, 'Corporate action due for processing', 'Corporate actions due for processing'), '/corporate-actions');
+  // Other modules, when they are installed.
+  for (const item of FOREIGN_ITEMS) {
+    const n = await countForeign(ctx, item, hasTable);
+    if (n) push(item.kind, n, plural(n, ...item.labels), item.link);
+  }
+
+  // The daily run has fallen behind the calendar (a firm that has never been processed is a getting-started matter).
+  const firm = await one(db, 'select processing_date from firm order by id limit 1');
+  if (firm?.processing_date) {
+    const year = Number(today().slice(0, 4));
+    const lastBusinessDay = previousBusinessDay(today(), await loadHolidays(db, `${year - 1}-01-01`, `${year}-12-31`));
+    if (firm.processing_date < lastBusinessDay) push('processing_behind', 1, `Daily processing is behind: last processed ${firm.processing_date}`, '/processing');
+  }
 
   return { rows };
 }

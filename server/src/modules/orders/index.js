@@ -115,10 +115,32 @@ async function assertOrdersCovered(db, user, ids) {
   await assertCovered(db, user, rows.map((r) => r.account_id));
 }
 
-const checkDate = (value) => {
-  if (value && !isDate(value)) throw badRequest('as_of must be a date (YYYY-MM-DD)', [{ path: 'as_of', message: 'Not a date' }]);
-  return value || today();
-};
+/**
+ * The date orders are checked as of. `as_of` when the caller gives one. Otherwise today, except that the firm's
+ * processing date is used when it is later than today, or when none of the securities concerned has a price on or
+ * before today (books kept ahead of the calendar, as in a demonstration database).
+ * @param securityIds securities of the orders being checked (empty = any security)
+ */
+export async function checkDate(db, value, securityIds = []) {
+  if (value) {
+    if (!isDate(value)) throw badRequest('as_of must be a date (YYYY-MM-DD)', [{ path: 'as_of', message: 'Not a date' }]);
+    return value;
+  }
+  const now = today();
+  const firm = await one(db, 'select processing_date from firm where processing_date is not null order by id limit 1');
+  const processed = firm?.processing_date ?? null;
+  if (!processed) return now;
+  if (processed > now) return processed;
+  const ids = [...new Set(securityIds.map(Number).filter(Boolean))];
+  const priced = await one(db, 'select 1 as ok from price where date <= $1 and ($2::bigint[] is null or security_id = any($2)) limit 1', [now, ids.length ? ids : null]);
+  return priced ? now : processed;
+}
+/** checkDate for stored orders: looks up their securities. */
+async function checkDateForOrders(db, value, ids) {
+  const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Boolean);
+  const rows = value || !list.length ? [] : await many(db, 'select distinct security_id from trade_order where id = any($1)', [list]);
+  return checkDate(db, value, rows.map((r) => r.security_id));
+}
 const idOf = (req) => Number(req.params.id) || 0;
 const numeric = (req, res, next) => (/^\d+$/.test(req.params.id) ? next() : next('route'));
 
@@ -191,7 +213,8 @@ function register(router) {
     const many_ = Array.isArray(body.orders);
     const inputs = (many_ ? body.orders : [body]).map((o) => ({ ...o, source: 'manual', source_ref: null }));
     await assertCovered(req.db, req.user, inputs.map((o) => o?.account_id));
-    const rows = await withTx((tx) => createOrders(tx, inputs, req.user, { asOf: checkDate(body.as_of) }));
+    const asOf = await checkDate(req.db, body.as_of, inputs.map((o) => o?.security_id));
+    const rows = await withTx((tx) => createOrders(tx, inputs, req.user, { asOf }));
     res.status(201).json(many_ ? { orders: rows, batch_id: rows[0]?.batch_id ?? null } : rows[0]);
   }));
 
@@ -200,17 +223,19 @@ function register(router) {
     const body = req.body || {};
     const inputs = Array.isArray(body.orders) ? body.orders : [body];
     await assertCovered(req.db, req.user, inputs.map((o) => o?.account_id));
-    const out = await previewOrders(req.db, inputs, { asOf: checkDate(body.as_of) });
+    const out = await previewOrders(req.db, inputs, { asOf: await checkDate(req.db, body.as_of, inputs.map((o) => o?.security_id)) });
     res.json(Array.isArray(body.orders) ? { checks: out } : out[0]);
   }));
 
   router.post('/orders/verify', requireRole(...VERIFY_ROLES), asyncHandler(async (req, res) => {
     await assertOrdersCovered(req.db, req.user, req.body?.ids);
-    res.json(await withTx((tx) => verifyOrders(tx, req.body?.ids, req.user)));
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, req.body?.ids);
+    res.json(await withTx((tx) => verifyOrders(tx, req.body?.ids, req.user, { asOf })));
   }));
   router.post('/orders/recheck', requireRole(...ORDER_ROLES, 'checker'), asyncHandler(async (req, res) => {
     await assertOrdersCovered(req.db, req.user, req.body?.ids);
-    res.json({ orders: await withTx((tx) => recheckOrders(tx, req.body?.ids, req.user)) });
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, req.body?.ids);
+    res.json({ orders: await withTx((tx) => recheckOrders(tx, req.body?.ids, req.user, { asOf })) });
   }));
   router.post('/orders/cancel', requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
     await assertOrdersCovered(req.db, req.user, req.body?.ids);
@@ -224,7 +249,9 @@ function register(router) {
   }));
   router.put('/orders/:id', numeric, requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
     await assertOrdersCovered(req.db, req.user, [idOf(req)]);
-    res.json(await withTx((tx) => updateOrder(tx, idOf(req), req.body || {}, req.user)));
+    const { as_of: asOfGiven, ...patch } = req.body || {};
+    const asOf = await checkDateForOrders(req.db, asOfGiven, [idOf(req)]);
+    res.json(await withTx((tx) => updateOrder(tx, idOf(req), patch, req.user, { asOf })));
   }));
   router.post('/orders/:id/override', numeric, requireRole('compliance'), asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => overrideOrder(tx, idOf(req), req.body?.reason, req.user)));

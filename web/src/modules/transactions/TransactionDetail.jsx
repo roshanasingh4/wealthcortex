@@ -55,6 +55,8 @@ export function TransactionDetail() {
   const live = txn.status === 'posted' && !isMirror;
   const money = (v) => formatMoney(v);
   const optionalMoney = (label, v) => ({ label, value: money(v), hidden: isZero(v) });
+  // The server sends the names; the id is the fallback for a user that no longer exists.
+  const by = (name, userId) => (name ? ` by ${name}` : userId ? ` by user ${userId}` : '');
 
   return (
     <div className="stack-lg">
@@ -77,12 +79,15 @@ export function TransactionDetail() {
         />
         {txn.reversed_by_txn_id ? (
           <p className="transactions-detail__note">
-            Reversed by <Link to={`/transactions/${txn.reversed_by_txn_id}`}>transaction {txn.reversed_by_txn_id}</Link>. It no longer counts towards holdings, cash or the books.
+            Reversed by <Link to={`/transactions/${txn.reversed_by_txn_id}`}>transaction {txn.reversed_by_txn_id}</Link>
+            {txn.reversed_by_name ? ` (${txn.reversed_by_name}${txn.reversed_at ? `, ${formatDateTime(txn.reversed_at)}` : ''})` : ''}. It no longer counts towards holdings, cash or the books.
+            {txn.reversal_reason ? ` Reason: ${txn.reversal_reason}` : ''}
           </p>
         ) : null}
         {isMirror ? (
           <p className="transactions-detail__note">
             This is the reversing entry for <Link to={`/transactions/${txn.reverses_txn_id}`}>transaction {txn.reverses_txn_id}</Link>.
+            {txn.reversal_reason ? ` Reason: ${txn.reversal_reason}` : ''}
           </p>
         ) : null}
         <KeyValue
@@ -135,8 +140,9 @@ export function TransactionDetail() {
             { label: 'Source', value: humanize(txn.source) },
             { label: 'Source reference', value: txn.source_ref, hidden: !txn.source_ref },
             { label: 'Import batch', value: txn.batch_id, hidden: !txn.batch_id },
-            { label: 'Entered', value: `${formatDateTime(txn.created_at)}${txn.created_by ? ` by user ${txn.created_by}` : ''}` },
-            { label: 'Last changed', value: `${formatDateTime(txn.updated_at)}${txn.updated_by ? ` by user ${txn.updated_by}` : ''}`, hidden: txn.updated_at === txn.created_at },
+            { label: 'Entered', value: `${formatDateTime(txn.created_at)}${by(txn.created_by_name, txn.created_by)}` },
+            { label: 'Last changed', value: `${formatDateTime(txn.updated_at)}${by(txn.updated_by_name, txn.updated_by)}`, hidden: txn.updated_at === txn.created_at },
+            { label: 'Reason for the reversal', value: txn.reversal_reason, hidden: !txn.reversal_reason },
           ]}
         />
         {hasRole(user, 'admin', 'compliance') ? <History txnId={txn.id} /> : null}

@@ -1,8 +1,8 @@
 // Templates that post transactions: trades, opening balances, income and capital flows.
 // All of them go through postTransaction; nothing here writes txn, lots or ledger rows itself.
-import { one } from '../../../db.js';
+import { many } from '../../../db.js';
 import { D } from '../../../lib/money.js';
-import { postTransaction, reverseTransaction } from '../../transactions/service.js';
+import { postTransaction, reverseTransactions } from '../../transactions/service.js';
 import { describeError } from '../service.js';
 import { col, registerTemplate, req } from './registry.js';
 
@@ -86,12 +86,28 @@ export function transactionTemplate({ code, name, description, columns, dateKey,
 
     undoOrder: (rows) => sortRows(rows).reverse(),
 
-    async undoRow(ctx, row) {
-      const id = row.created_ref?.id;
-      if (!id) return;
-      const txn = await one(ctx.db, 'select status from txn where id = $1', [id]);
-      if (!txn || txn.status === 'reversed') return; // already reversed by hand
-      await reverseTransaction(ctx.db, id, ctx.user, `Import batch ${ctx.batch.id} deleted`);
+    // Every row of the batch is reversed in one call: the lots of an account and security are rebuilt once, not once
+    // per row (5,000 rows took over a minute row by row). Rows already reversed by hand are left as they are.
+    // Returns the rows that could not be undone: [{ row_no, message }].
+    async undoBatch(ctx, rows) {
+      const refs = rows.filter((r) => r.created_ref?.id).map((r) => ({ row_no: r.row_no, id: Number(r.created_ref.id) }));
+      if (!refs.length) return [];
+      const posted = new Set((await many(ctx.db, "select id from txn where id = any($1) and status = 'posted' and reverses_txn_id is null", [refs.map((r) => r.id)])).map((t) => t.id));
+      const open = refs.filter((r) => posted.has(r.id));
+      if (!open.length) return [];
+      try {
+        await reverseTransactions(ctx.db, open.map((r) => r.id), ctx.user, `Import batch ${ctx.batch.id} deleted`);
+        return [];
+      } catch (err) {
+        if (!err?.status) throw err;
+        // A later transaction depends on some of them: the error lists the transactions per account and security.
+        const rowOf = new Map(open.map((r) => [r.id, r.row_no]));
+        const failed = [];
+        for (const d of err.details || []) {
+          for (const id of d.txn_ids || []) if (rowOf.has(id)) failed.push({ row_no: rowOf.get(id), message: d.message });
+        }
+        return failed.length ? failed : open.map((r) => ({ row_no: r.row_no, message: err.message }));
+      }
     },
   });
 }

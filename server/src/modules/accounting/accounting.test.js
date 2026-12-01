@@ -198,5 +198,22 @@ describe('coverage by family group aggregates both accounts', () => {
     expect((await admin.get('/api/accounting/income', { ...range, kind: 'rent' })).status).toBe(400);
     expect((await admin.get('/api/accounting/trial-balance', { scope_kind: 'family_group' })).status).toBe(400);
     expect((await admin.get('/api/accounting/open-lots', { ...scope, as_of: 'yesterday' })).status).toBe(400);
+
+    // security_id limits open lots and realized gains (rows and totals) to one security.
+    const bondLots = await admin.get('/api/accounting/open-lots', { ...scope, as_of: '2024-06-30', security_id: bond.id });
+    expect(bondLots.body.rows.map((r) => [r.account_id, r.security_id, r.cost])).toEqual([[a.id, bond.id, '10000.0000']]);
+    expect(bondLots.body.totals).toMatchObject({ cost: '10000.0000', market_value: '10000.0000', unrealized_gain: '0.0000' });
+    const equityLots = await admin.get('/api/accounting/open-lots', { ...scope, as_of: '2024-06-30', security_id: equity.id });
+    expect(equityLots.body.rows.map((r) => [r.account_id, r.quantity])).toEqual([[a.id, '50.000000'], [b.id, '10.000000']]);
+    expect(equityLots.body.totals.cost).toBe('710.0000'); // 600 + 110
+    expect((await admin.get('/api/accounting/realized-gains', { ...range, security_id: equity.id })).body.totals).toMatchObject({ cost: '1610.0000', gain: '625.0000' });
+    const none = await admin.get('/api/accounting/realized-gains', { ...range, security_id: bond.id });
+    expect(none.body.rows).toEqual([]);
+    expect(none.body.totals).toMatchObject({ cost: '0.0000', proceeds: '0.0000', gain: '0.0000' });
+    for (const path of ['open-lots', 'realized-gains', 'security-ledger']) {
+      const bad = await admin.get(`/api/accounting/${path}`, { ...range, as_of: '2024-06-30', security_id: 'alpha' });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.details).toEqual([{ path: 'security_id', message: 'Must be a record id' }]);
+    }
   });
 });

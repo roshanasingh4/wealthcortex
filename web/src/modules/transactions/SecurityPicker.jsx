@@ -24,10 +24,8 @@ export const securityLabel = (security) => [security.code, security.name].filter
 export function SecurityPicker({ value, onChange, selected, families, placeholder = 'Code, name or ISIN', ...rest }) {
   const allowed = Array.isArray(families) && families.length ? families : null;
   const search = async (q, options) => {
-    // The search takes one family; for several, ask for everything and keep the ones allowed.
-    const rows = await api.get('/securities/search', { q, family: allowed && allowed.length === 1 ? allowed[0] : undefined }, options);
-    const list = Array.isArray(rows) ? rows : [];
-    return allowed ? list.filter((row) => allowed.includes(row.family)) : list;
+    const rows = await api.get('/securities/search', { q, family: allowed ? allowed.join(',') : undefined }, options);
+    return Array.isArray(rows) ? rows : [];
   };
   return (
     <SearchPicker

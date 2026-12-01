@@ -9,9 +9,9 @@ import { SecuritySearch } from './SecuritySearch.jsx';
 
 export default {
   nav: [
-    { group: 'Securities', label: 'Security search', path: '/securities' },
-    { group: 'Securities', label: 'Price entry', path: '/securities/prices' },
-    { group: 'Securities', label: 'Benchmarks', path: '/securities/benchmarks' },
+    { group: 'Securities', label: 'Securities', path: '/securities', order: 1 },
+    { group: 'Securities', label: 'Price entry', path: '/securities/prices', order: 2 },
+    { group: 'Securities', label: 'Benchmarks', path: '/securities/benchmarks', order: 3 },
   ],
   routes: [
     { path: '/securities', element: <SecuritySearch /> },

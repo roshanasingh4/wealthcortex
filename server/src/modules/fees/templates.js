@@ -5,7 +5,8 @@ import { insert, many, one, update } from '../../db.js';
 import { badRequest, forbidden, notFound, rule, validate } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate } from '../../lib/dates.js';
-import { D } from '../../lib/money.js';
+import { mayDecideOn } from '../../lib/params.js';
+import { formatInr, D } from '../../lib/money.js';
 import { COMPONENTS } from './calc.js';
 
 export const VALUATION_BASES = ['average_daily', 'period_end', 'period_start', 'average_month_end'];
@@ -78,7 +79,7 @@ export function slabProblems(slabs) {
       const prev = group[i - 1];
       if (!prev) return;
       if (prev.to_value === null) problems.push({ path: `slabs.${prev.index}.to_value`, message: 'Only the last slab can be open ended' });
-      else if (D(s.from_value).lt(D(prev.to_value))) problems.push({ path: `slabs.${s.index}.from_value`, message: `Overlaps the slab that ends at ${prev.to_value}` });
+      else if (D(s.from_value).lt(D(prev.to_value))) problems.push({ path: `slabs.${s.index}.from_value`, message: `Overlaps the slab that ends at ${formatInr(prev.to_value)}` });
     });
   }
   return problems;
@@ -195,7 +196,7 @@ export async function decideTemplate(db, id, decision, reason, user) {
   const existing = await one(db, 'select * from fee_template where id = $1 for update', [id]);
   if (!existing) throw notFound('Fee template');
   if (existing.approval_status !== 'pending') throw rule('This fee template is not waiting for approval');
-  if (existing.updated_by === user.id) throw forbidden('You cannot approve or reject your own change');
+  if (!(await mayDecideOn(db, user, existing.updated_by))) throw forbidden('You cannot approve or reject your own change');
   if (decision === 'rejected' && !reason) throw badRequest('Give a reason for rejecting', [{ path: 'reason', message: 'Required' }]);
   await db.query('update fee_template set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1',
     [id, decision, user.id, decision === 'rejected' ? reason : null]);

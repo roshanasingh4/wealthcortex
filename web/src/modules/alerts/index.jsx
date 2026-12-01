@@ -4,8 +4,8 @@ import { Alerts } from './Alerts.jsx';
 
 export default {
   nav: [
-    { group: 'Overview', label: 'Alerts', path: '/alerts' },
-    { group: 'Operations', label: 'Alert rules', path: '/alerts/rules' },
+    { group: 'Overview', label: 'Alerts', path: '/alerts', order: 3 },
+    { group: 'Operations', label: 'Alert rules', path: '/alerts/rules', order: 12 },
   ],
   routes: [
     { path: '/alerts', element: <Alerts /> },
