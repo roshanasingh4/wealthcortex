@@ -1,0 +1,180 @@
+import { z } from 'zod';
+import { ROLES, hashPassword, requireRole } from '../../auth.js';
+import { insert, many, one, update, withTx } from '../../db.js';
+import { asyncHandler, badRequest, notFound, rule, validate } from '../../http.js';
+import { audit } from '../../lib/audit.js';
+import { allResources, labelExpr } from '../../lib/crud.js';
+import { SCOPE_KINDS } from '../../lib/coverage.js';
+
+const adminOnly = requireRole('admin');
+const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_logins, locked_until, last_login_at, created_at';
+
+const rolesSchema = z.array(z.enum(ROLES)).min(1, 'Choose at least one role');
+const createSchema = z.object({
+  login: z.string().trim().min(3, 'Use at least 3 characters').regex(/^[a-z0-9._-]+$/i, 'Use letters, digits, dot, dash or underscore'),
+  name: z.string().trim().min(1, 'Required'),
+  email: z.string().email('Not a valid email').nullish().or(z.literal('')),
+  roles: rolesSchema,
+  staff_id: z.number().int().positive().nullish(),
+  password: z.string().min(8, 'Use at least 8 characters'),
+});
+const updateSchema = createSchema.omit({ password: true, login: true }).partial().extend({ active: z.boolean().optional() });
+
+const resources = [
+  {
+    name: 'parameters', table: 'parameter', label: 'Parameter', group: 'Administration', labelField: 'key', searchFields: ['key', 'category', 'description'],
+    defaultSort: 'category', noDelete: true, writeRoles: ['admin'],
+    fields: [
+      { name: 'category', label: 'Area', type: 'text', readOnly: true },
+      { name: 'key', label: 'Parameter', type: 'text', readOnly: true },
+      { name: 'value', label: 'Value', type: 'text' },
+      { name: 'description', label: 'What it controls', type: 'text', readOnly: true },
+      { name: 'data_type', label: 'Type', type: 'text', readOnly: true, list: false },
+    ],
+  },
+  {
+    name: 'user-scopes', table: 'user_scope', label: 'User access rule', group: 'Administration', labelField: 'scope_kind', hidden: true, writeRoles: ['admin'],
+    fields: [
+      { name: 'user_id', label: 'User', type: 'integer', required: true },
+      { name: 'scope_kind', label: 'Covers', type: 'select', required: true, options: SCOPE_KINDS.map((k) => ({ value: k, label: k.replaceAll('_', ' ') })) },
+      { name: 'scope_id', label: 'Which one', type: 'integer' },
+    ],
+  },
+];
+
+function register(router) {
+  router.get('/admin/roles', (req, res) => res.json(ROLES));
+
+  router.get('/admin/users', adminOnly, asyncHandler(async (req, res) => {
+    const q = req.query.q ? `%${req.query.q}%` : null;
+    const rows = await many(req.db, `select ${USER_COLS} from app_user where ($1::text is null or login ilike $1 or name ilike $1) order by login`, [q]);
+    res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
+  }));
+
+  router.get('/admin/users/:id', adminOnly, asyncHandler(async (req, res) => {
+    const user = await one(req.db, `select ${USER_COLS} from app_user where id = $1`, [Number(req.params.id) || 0]);
+    if (!user) throw notFound('User');
+    user.scopes = await many(req.db, 'select id, scope_kind, scope_id from user_scope where user_id = $1 order by id', [user.id]);
+    res.json(user);
+  }));
+
+  router.post('/admin/users', adminOnly, asyncHandler(async (req, res) => {
+    const body = validate(createSchema, req.body);
+    const user = await withTx(async (tx) => {
+      const created = await insert(tx, 'app_user', {
+        login: body.login, name: body.name, email: body.email || null, roles: body.roles, staff_id: body.staff_id ?? null,
+        password_hash: await hashPassword(body.password), created_by: req.user.id, updated_by: req.user.id,
+      });
+      await audit(tx, req.user, 'app_user', created.id, 'create', null, { login: created.login, roles: created.roles });
+      return created;
+    });
+    res.status(201).json(await one(req.db, `select ${USER_COLS} from app_user where id = $1`, [user.id]));
+  }));
+
+  router.put('/admin/users/:id', adminOnly, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    const body = validate(updateSchema, req.body);
+    await withTx(async (tx) => {
+      const existing = await one(tx, 'select * from app_user where id = $1 for update', [id]);
+      if (!existing) throw notFound('User');
+      if (id === req.user.id && (body.active === false || (body.roles && !body.roles.includes('admin')))) {
+        throw rule('You cannot deactivate yourself or remove your own administrator role');
+      }
+      if (body.email === '') body.email = null;
+      await update(tx, 'app_user', id, { ...body, updated_by: req.user.id });
+      await audit(tx, req.user, 'app_user', id, 'update', { roles: existing.roles, active: existing.active }, body);
+    });
+    res.json(await one(req.db, `select ${USER_COLS} from app_user where id = $1`, [id]));
+  }));
+
+  router.post('/admin/users/:id/reset-password', adminOnly, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    const body = validate(z.object({ password: z.string().min(8, 'Use at least 8 characters') }), req.body);
+    const { rowCount } = await req.db.query(
+      'update app_user set password_hash = $2, failed_logins = 0, locked_until = null, updated_at = now(), updated_by = $3 where id = $1',
+      [id, await hashPassword(body.password), req.user.id],
+    );
+    if (!rowCount) throw notFound('User');
+    await audit(req.db, req.user, 'app_user', id, 'reset_password');
+    res.status(204).end();
+  }));
+
+  router.post('/admin/users/:id/unlock', adminOnly, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    const { rowCount } = await req.db.query('update app_user set failed_logins = 0, locked_until = null where id = $1', [id]);
+    if (!rowCount) throw notFound('User');
+    await audit(req.db, req.user, 'app_user', id, 'unlock');
+    res.status(204).end();
+  }));
+
+  router.put('/admin/users/:id/scopes', adminOnly, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    const body = validate(z.object({
+      scopes: z.array(z.object({ scope_kind: z.enum(SCOPE_KINDS), scope_id: z.number().int().positive().nullish() })),
+    }), req.body);
+    for (const s of body.scopes) if (s.scope_kind !== 'firm' && !s.scope_id) throw badRequest('Choose which one for every access rule');
+    await withTx(async (tx) => {
+      if (!(await one(tx, 'select id from app_user where id = $1', [id]))) throw notFound('User');
+      await tx.query('delete from user_scope where user_id = $1', [id]);
+      for (const s of body.scopes) await insert(tx, 'user_scope', { user_id: id, scope_kind: s.scope_kind, scope_id: s.scope_id ?? null, created_by: req.user.id });
+      await audit(tx, req.user, 'app_user', id, 'set_scopes', null, body);
+    });
+    res.json(await many(req.db, 'select id, scope_kind, scope_id from user_scope where user_id = $1 order by id', [id]));
+  }));
+
+  router.get('/admin/audit-log', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+    const where = [];
+    const params = [];
+    const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
+    if (req.query.entity) add('l.entity = ?', req.query.entity);
+    if (req.query.entity_id) add('l.entity_id = ?', Number(req.query.entity_id));
+    if (req.query.user_id) add('l.user_id = ?', Number(req.query.user_id));
+    if (req.query.action) add('l.action = ?', req.query.action);
+    if (req.query.from) add('l.at >= ?::date', req.query.from);
+    if (req.query.to) add("l.at < (?::date + interval '1 day')", req.query.to);
+    const w = where.length ? `where ${where.join(' and ')}` : '';
+    const total = (await one(req.db, `select count(*)::int as n from audit_log l ${w}`, params)).n;
+    const rows = await many(req.db,
+      `select l.*, u.name as user_name, u.login as user_login from audit_log l left join app_user u on u.id = l.user_id ${w}
+       order by l.at desc, l.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
+    res.json({ rows, total, page, pageSize });
+  }));
+
+  router.get('/admin/audit-log/entities', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+    res.json((await many(req.db, 'select distinct entity from audit_log order by 1')).map((r) => r.entity));
+  }));
+
+  router.get('/admin/jobs', asyncHandler(async (req, res) => {
+    const rows = await many(req.db,
+      `select j.*, u.name as started_by from job_run j left join app_user u on u.id = j.created_by
+       where ($1::text is null or j.job = $1) order by j.started_at desc limit 200`, [req.query.job || null]);
+    res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
+  }));
+
+  // Everything waiting for a checker, across all maker-checker resources.
+  router.get('/approvals/pending', asyncHandler(async (req, res) => {
+    const out = [];
+    for (const def of allResources().filter((d) => d.approval)) {
+      const rows = await many(req.db,
+        `select t.id, ${labelExpr(def)} as label, t.updated_at, t.updated_by, u.name as changed_by
+         from ${def.table} t left join app_user u on u.id = t.updated_by
+         where t.approval_status = 'pending' order by t.updated_at limit 200`);
+      for (const r of rows) out.push({ resource: def.name, resource_label: def.label, ...r, can_decide: r.updated_by !== req.user.id });
+    }
+    out.sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at));
+    res.json({ rows: out, total: out.length });
+  }));
+
+  router.get('/approvals/summary', asyncHandler(async (req, res) => {
+    const out = [];
+    for (const def of allResources().filter((d) => d.approval)) {
+      const { n } = await one(req.db, `select count(*)::int as n from ${def.table} where approval_status = 'pending'`);
+      if (n) out.push({ resource: def.name, label: def.labelPlural || `${def.label}s`, pending: n });
+    }
+    res.json(out);
+  }));
+}
+
+export default { name: 'admin', resources, register };

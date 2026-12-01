@@ -1,0 +1,14 @@
+# Optional: a PostgreSQL for development if you do not have one installed locally.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: wealthcortex
+      POSTGRES_PASSWORD: wealthcortex
+      POSTGRES_DB: wealthcortex
+    ports:
+      - "5432:5432"
+    volumes:
+      - wealthcortex-db:/var/lib/postgresql/data
+volumes:
+  wealthcortex-db:
