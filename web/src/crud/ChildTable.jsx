@@ -4,7 +4,7 @@ import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { Banner, Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, useToast } from '../ui';
+import { Banner, Button, Card, CardBody, CardFooter, CardHeader, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, useToast } from '../ui';
 import { initialValues, ResourceControl, toPayload } from './ResourceForm.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
@@ -56,9 +56,11 @@ function refLabel(row, field) {
  *   rowActions={(row) => <Button size="sm">Make default</Button>}
  *   footer={<p>...</p>}
  *   empty={{ title: 'No joint holders', description: '...' }}
+ *   variant="card"                            // optional: the table inside a Card, with the title,
+ *   description="Up to three per account."    //   this one-line description and the Add button in its header
  * />
  */
-export function ChildTable({ resource: name, parent, rows: givenRows, onChanged, title, itemLabel, fields: fieldNames, rowActions, footer, empty, query: extraQuery, readOnly = false }) {
+export function ChildTable({ resource: name, parent, rows: givenRows, onChanged, title, description, itemLabel, fields: fieldNames, rowActions, footer, empty, query: extraQuery, readOnly = false, variant = 'plain' }) {
   const { resource, isLoading: metaLoading, error: metaError } = useResourceMeta(name);
   const { user } = useAuth();
   const toast = useToast();
@@ -159,28 +161,48 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
       : undefined;
 
   const formId = `wc-child-${name}`;
+  const heading = title || resource?.labelPlural || name;
+  const addButton = canWrite ? (
+    <Button size="sm" icon={Plus} onClick={() => open(null)}>
+      Add {label}
+    </Button>
+  ) : null;
+  const table = (
+    <DataTable
+      columns={columns}
+      rows={rows}
+      rowActions={actionsFor}
+      skeletonRows={3}
+      loading={metaLoading || (givenRows === undefined && own.isPending)}
+      error={metaError || own.error}
+      onRetry={own.refetch}
+      maxHeight="none"
+      frame={variant !== 'card'}
+      density={variant === 'card' ? 'compact' : 'default'}
+      empty={empty || { title: `No ${label}s yet`, description: canWrite ? `Use "Add ${label}" to record one.` : undefined }}
+    />
+  );
   return (
-    <section className="wc-crud__child" aria-label={title || resource?.labelPlural || name}>
-      <div className="wc-crud__childhead">
-        <h2>{title || resource?.labelPlural || name}</h2>
-        {canWrite ? (
-          <Button size="sm" icon={Plus} onClick={() => open(null)}>
-            Add {label}
-          </Button>
-        ) : null}
-      </div>
-      <DataTable
-        columns={columns}
-        rows={rows}
-        rowActions={actionsFor}
-        skeletonRows={3}
-        loading={metaLoading || (givenRows === undefined && own.isPending)}
-        error={metaError || own.error}
-        onRetry={own.refetch}
-        maxHeight="none"
-        empty={empty || { title: `No ${label}s yet`, description: canWrite ? `Use "Add ${label}" to record one.` : undefined }}
-      />
-      {footer}
+    <section className={variant === 'card' ? 'wc-crud__child wc-crud__child--card' : 'wc-crud__child'} aria-label={heading}>
+      {variant === 'card' ? (
+        <Card className="wc-crud__childcard">
+          <CardHeader title={heading} description={description} actions={addButton} />
+          <CardBody flush>{table}</CardBody>
+          {footer ? <CardFooter>{footer}</CardFooter> : null}
+        </Card>
+      ) : (
+        <>
+          <div className="wc-crud__childhead">
+            <div>
+              <h2>{heading}</h2>
+              {description ? <p className="wc-crud__childdesc">{description}</p> : null}
+            </div>
+            {addButton}
+          </div>
+          {table}
+          {footer}
+        </>
+      )}
 
       <Dialog
         open={Boolean(editing)}

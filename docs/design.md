@@ -52,8 +52,9 @@ Colour, light / dark
 | `--border` | #EAEAEA | #262626 | default hairline |
 | `--border-strong` | #D4D4D4 | #3A3A3A | inputs, hovered borders |
 | `--text` | #171717 | #EDEDED | primary text |
-| `--text-secondary` | #666666 | #A1A1A1 | labels, descriptions |
-| `--text-tertiary` | #8F8F8F | #7A7A7A | placeholders, meta |
+| `--table-head` | #FAFAFA | #171717 | table header, group and total rows (a step off the surface in both themes) |
+| `--text-secondary` | #5C5C5C | #A1A1A1 | labels, descriptions |
+| `--text-tertiary` | #6D6D6D | #888888 | placeholders, meta, quiet icons |
 | `--accent` | #5B5BD6 | #7C7CFF | focus ring, links, active nav, selection |
 | `--accent-subtle` | #EEEEFF | #1E1E3A | selected backgrounds |
 | `--primary` | #171717 | #EDEDED | primary button background |
@@ -62,7 +63,7 @@ Colour, light / dark
 | `--positive-subtle` | #E9F6EE | #10291D | |
 | `--negative` | #CD2B31 | #FF6369 | losses, errors, destructive |
 | `--negative-subtle` | #FDECEC | #3B1219 | |
-| `--warning` | #AD5700 | #FFB224 | pending, needs attention |
+| `--warning` | #AA5500 | #FFB224 | pending, needs attention |
 | `--warning-subtle` | #FFF4D5 | #341C00 | |
 | `--info` | #0B68CB | #52A9FF | informational |
 | `--info-subtle` | #E6F4FE | #0F2B46 | |
@@ -74,16 +75,31 @@ Supporting tokens derived from the ones above:
 | `--accent-hover` | #4A4AC4 | #9A9AFF | hovered links |
 | `--accent-ring` | accent at 20% | accent at 28% | the 3px input focus ring |
 | `--primary-hover` | #383838 | #FFFFFF | hovered primary button |
-| `--negative-solid` / `-hover` / `-text` | #CD2B31 / #B3222A / #FFFFFF | #E5484D / #F2555A / #FFFFFF | the solid destructive button in confirm dialogs |
+| `--negative-solid` / `-hover` / `-text` | #CD2B31 / #B3222A / #FFFFFF | #D6373E / #C62F37 / #FFFFFF | the solid destructive button in confirm dialogs |
 | `--negative-ring` | negative at 20% | negative at 28% | focus ring of an invalid input |
-| `--inverse`, `--inverse-text`, `--inverse-text-secondary` | #171717, #F5F5F5, #A1A1A1 | #EDEDED, #171717, #666666 | toasts and tooltips |
+| `--inverse`, `--inverse-text`, `--inverse-text-secondary` | #171717, #F5F5F5, #A1A1A1 | #EDEDED, #171717, #5C5C5C | toasts and tooltips |
 | `--inverse-positive` / `-negative` / `-info` | the dark theme's values | the light theme's values | status icons on the inverted surface |
 | `--overlay` | black at 40% | black at 60% | behind dialogs and the drawer |
 | `--float-border` | transparent | `--border-strong` | the 1px border floating surfaces get in the dark theme |
 
-`--text-tertiary` on white is 3.2:1, below WCAG AA for text. It is for placeholders,
-decorative icons, axis ticks and the like; anything a user has to read (labels, hints,
-group headings, dates) uses `--text-secondary` or `--text`.
+Contrast. Every text colour meets WCAG AA (4.5:1) on every surface it can sit on, in
+both themes. The ratios, worst surface first:
+
+| Text | Light: on `--bg` / `--bg-subtle` / `--bg-muted` / `--accent-subtle` | Dark: on `--bg` / `--surface` / `--surface-raised` / `--accent-subtle` |
+|---|---|---|
+| `--text` | 17.9 / 17.2 / 16.0 / 15.6 | 16.9 / 16.1 / 14.9 / 13.8 |
+| `--text-secondary` | 6.7 / 6.4 / 6.0 / 5.8 | 7.7 / 7.3 / 6.7 / 6.2 |
+| `--text-tertiary` | 5.2 / 5.0 / 4.6 / 4.5 | 5.6 / 5.3 / 4.9 / 4.6 |
+| `--accent` | 5.4 / 5.1 / 4.8 / 4.7 | 5.8 / 5.6 / 5.1 / 4.8 |
+| `--positive`, `--negative`, `--warning`, `--info` | 5.1 to 5.5 on `--bg`; 4.5 to 4.9 on `--bg-muted` | 6.8 to 11.0 on `--bg` |
+| badge text on its own tint (`--positive` on `--positive-subtle`, and so on) | 4.6 to 4.9 | 5.6 to 8.9 |
+| white on `--negative-solid` | 5.3 | 4.7 |
+
+`--text-tertiary` is the quietest text there is (placeholders, meta, the icons beside
+labels); it is still readable, so it may be used for short text. Three steps of grey are
+close together by necessity: carry hierarchy with weight and size before reaching for a
+lighter colour. When a token changes, run the contrast check again (the method is a
+dozen lines: relative luminance of both colours, `(L1 + 0.05) / (L2 + 0.05)`).
 
 Chart series, in order: accent, #12A594 (teal), #E5484D (red), #F5A524 (amber),
 #8E4EC6 (purple), #3E9BEC (blue), #8F8F8F (grey). Benchmarks are always the grey series,
@@ -101,14 +117,41 @@ Shape and depth
 - Shadows: `--shadow-menu` (0 4px 16px rgb(0 0 0 / .08), 0 0 0 1px rgb(0 0 0 / .06)),
   `--shadow-dialog` (0 16px 48px rgb(0 0 0 / .16)). Dark theme uses a 1px border instead
   of the ring.
-- Motion: 120ms ease-out for hover and focus, 160ms for menus and dialogs. Off under
-  `prefers-reduced-motion`.
+- Motion: 120ms ease-out for hover and focus (`--ease`), 160ms for menus and dialogs
+  (`--ease-float`); nothing else. Off under `prefers-reduced-motion`.
+- Targets: anything clickable is at least 28px to the pointer (marks drawn smaller, such
+  as a clear × or a sort arrow, carry an invisible border of target), and at least 40px on
+  touch screens, where the control and row heights grow to 40 and 44.
 - Focus: 2px ring in `--accent` with 2px offset; inputs get a 3px accent ring at 20% alpha.
 - Scrollbars are thin and take `--border-strong`; text selection is the accent at 28%.
 
 The first version's `--wc-*` token names remain as aliases at the foot of `tokens.css` so
 that module CSS not yet restyled keeps rendering in both themes. They are listed, with
 their replacements, in `web/README.md`; new code does not use them.
+
+## Layers
+
+Things that float must never be clipped or covered, and must stay usable inside a modal.
+The rule is the browser's **top layer**, not a ladder of z-indexes:
+
+- **Dialogs** and the command menu are native modal `<dialog>` elements.
+- **Menus, popovers, tooltips and picker lists** are rendered next to their trigger (so
+  they stay inside a dialog's subtree and are not made inert by it), positioned `fixed`
+  against the viewport by `useFloating`, and promoted to the top layer as manual popovers
+  (the Popover API). A scrolling table, a sticky cell, a transformed or clipped ancestor
+  cannot cut them or paint over them. They flip to the other side when they do not fit,
+  shift along the other axis to stay in the window, take a `max-height` and scroll inside
+  when there is little room, and follow scrolling, resizing and their own changes in size.
+- **Toasts** are one top-layer popover. While a modal dialog is open the toast stack is
+  rendered inside that dialog (a modal makes everything outside it inert, so a toast left
+  outside would sit under the backdrop and could not be clicked) and re-enters the top
+  layer, so it is above the dialog and its buttons work.
+- Where the Popover API is missing all of these fall back to `position: fixed` with the
+  `--z-*` tokens (`--z-popover` 50, `--z-toast` 80, `--z-tooltip` 90), which is how it
+  worked before.
+
+A custom floating thing uses `useFloating(open, anchorRef, floatRef, { side, align,
+matchWidth })` from `ui`; it does all of the above.
 
 ## Layout
 
@@ -131,16 +174,20 @@ their replacements, in `web/README.md`; new code does not use them.
   that opens the command menu; nav groups with a 16px icon per link, 28px rows, 6px
   radius; the active link has `--bg-muted` and primary text; groups collapse and remember
   it; Reference and Administration start collapsed; user row at the bottom (avatar, name,
-  role) opening a menu with Change password, Theme (System, Light, Dark), Style guide for
-  administrators, and Sign out. The header is 48px so it lines up with the top bar. Group
+  role) opening a menu with Change password, Keyboard shortcuts, Theme (System, Light,
+  Dark), Style guide for administrators, and Sign out. Approvals and Alerts carry their
+  counts as small badges. The state of the sidebar is remembered per user, and the current
+  page's link is scrolled into view on arrival. The header is 48px so it lines up with the top bar. Group
   headings are 12/500 in secondary text, sentence case. A collapsed group that holds the
   current page still shows that one link. The icon of each link is chosen by path in
   `web/src/shell/navIcons.js`, with the group's icon as the fallback.
 - **Icon rail**: `[` or the toggle in the header collapses the sidebar to 52px (remembered).
   Links show as 32px icon buttons with a tooltip to the right; a collapsed group is one
   button with its group icon that opens a menu of its links.
-- **Top bar**: breadcrumbs (group, navigation link, then the page's own title); coverage
-  and as-of as compact pill buttons that open popovers; approvals shortcut with the count
+- **Top bar**: breadcrumbs (group, navigation link, then the page's own title, which on
+  a detail page is the record's name; a group named like its link is shown once); coverage
+  and as-of as compact pill buttons that open popovers (the coverage one lists the last
+  five coverages chosen); approvals shortcut with the count
   of pending items; a bell with the count of open alerts; a theme switch that toggles light
   and dark (System is in the user menu). Search and the user menu live in the sidebar, not
   here. A pill that is narrowed (a coverage other than the whole firm, a date other than
@@ -156,6 +203,20 @@ their replacements, in `web/README.md`; new code does not use them.
   pages cap at 960px. The page scrolls inside the main area; the sidebar and top bar stay.
 - **Narrow screens**: under 900px the sidebar is a drawer opened from the top bar; under
   640px the breadcrumbs show only the last crumb, and under 480px they give way to the pills.
+  Under 640px a metric row is a two-column grid, a table either becomes a list of cards
+  (`mobileCard`) or scrolls sideways in its frame with a fade at the edge that has more to
+  show and its row actions as an ordinary last column, and form buttons share one row.
+- **Keyboard**: `?` lists the shortcuts. `g` then `h`, `t`, `p` or `r` goes to Home,
+  Transactions, Portfolio holdings or Reports (a hint shows the choices after `g`). `[`
+  collapses the sidebar, Cmd/Ctrl+K or `/` searches, `>` in the search menu shows actions only.
+- **Progress**: a 2px accent bar under the top bar runs while a page's data is on its way
+  (any query or mutation, and after moving between pages). Pages keep their skeletons;
+  there are no full-page spinners.
+- **Errors**: an address that leads nowhere gets a page inside the frame (the address, the
+  way home, search, and pages with a similar name). A page that fails to draw leaves the
+  frame standing with a Reload; a failure of the frame itself is a full page with Reload.
+- **Session**: when a session expires a toast says so, and after signing in again the user
+  is back on the page they were on (`return_to`, in-app paths only).
 - **Sign-in**: one centred 380px card (the mark, "Sign in to WealthCortex", login,
   password, a full-width primary button, errors in a banner) on `--bg-subtle` with a faint
   24px dot grid that fades towards the edges.
@@ -176,11 +237,17 @@ their replacements, in `web/README.md`; new code does not use them.
   applies at once. Comboboxes open a popover list in which the typed letters are accent
   coloured.
 - **Form pages**: a stack of form sections (a card with a 14/600 title, a one-line
-  description and a two-column grid of fields, capped at 960px), then a sticky action bar
-  at the bottom of the page with Cancel (ghost) and the primary Save, right-aligned.
+  description and a two-column grid of fields, capped at 960px), then the action bar with
+  Cancel (ghost) and the primary Save, right-aligned. On a form taller than the window the
+  bar sticks to the bottom as a full-width strip on the surface colour with a top border;
+  on a short form, or at the end of the page, it rests under the last section with a
+  hairline above it. Generic forms group their fields into two to four titled sections
+  (identity; contact and address; dates; amounts; settings; notes last), show booleans as
+  switches, and give a picked reference an Open link.
   Destructive actions sit in a red-bordered danger section at the foot. A record's history
   is a narrow card beside the form on wide screens.
-- **Cards**: surface, 1px border, 8px radius, 16px padding, optional header row (title
+- **Cards**: surface, 1px border, 8px radius, 16px padding (`--card-pad`, shared by form
+  sections), optional header row (title
   14/600, description, action). No shadow.
 - **Metric cards**: label 12 secondary, value 20 to 28/600 tabular, delta as a small
   coloured chip with an arrow icon. Used in rows of 3 to 5 at the top of dashboards and

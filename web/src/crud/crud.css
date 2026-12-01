@@ -71,6 +71,20 @@
   }
 }
 
+/* "Open" beside a reference field's label */
+.wc-crud__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.wc-crud__open:hover {
+  color: var(--accent);
+  text-decoration: none;
+}
+
 /* Legacy notice strip. New code uses <Banner>. */
 .wc-crud__notice {
   max-width: var(--content-max);
@@ -104,6 +118,10 @@
   gap: var(--space-3);
   min-height: var(--control-h-sm);
   margin-bottom: var(--space-2);
+}
+
+.wc-crud__childdesc {
+  color: var(--text-secondary);
 }
 
 .wc-crud__rowactions {

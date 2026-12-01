@@ -3,6 +3,7 @@ import { api, lookup } from '../lib/api.js';
 import { Check, ChevronsUpDown, X } from 'lucide-react';
 import { cx } from './cx.js';
 import { useFieldProps } from './Field.jsx';
+import { useFloating } from './overlay.jsx';
 import './refpicker.css';
 
 /**
@@ -68,11 +69,14 @@ export function useLookup(resource, q, { enabled = true, params, delay = 200 } =
  * params    extra query values sent with each lookup, e.g. { active: true }
  *
  * Keys: type to search, Up/Down to move, Enter to choose, Escape to close.
- * The list is a popover under the field; the typed letters are highlighted in each match.
+ * The list is a popover under the field (above it when there is no room below), in the
+ * top layer so that a dialog or a table frame never clips it; the typed letters are
+ * highlighted in each match.
  */
 export function RefPicker({ resource, value, onChange, label, labelField = 'name', params, placeholder = 'Type to search', disabled = false, clearable = true, className, ...rest }) {
   const props = useFieldProps(rest);
   const listId = useId();
+  const rootRef = useRef(null);
   const inputRef = useRef(null);
   const listRef = useRef(null);
   const hasValue = value !== null && value !== undefined && value !== '';
@@ -83,6 +87,17 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
   const [known, setKnown] = useState(null); // { id, label } for the current value
 
   const { options, loading, error } = useLookup(resource, text, { enabled: open && !disabled, params });
+
+  // The list floats in the top layer, positioned against the field: it is never clipped
+  // by a scrolling dialog body or table frame, flips above the field near the bottom of
+  // the window, and scrolls inside when there is little room.
+  useFloating(open, rootRef, listRef, { side: 'bottom', align: 'start', matchWidth: true });
+
+  // Keep the active option in view while moving with the arrow keys.
+  useEffect(() => {
+    const el = open && listRef.current ? listRef.current.querySelector('.is-active') : null;
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
 
   // Resolve a label for a value we were handed without one.
   useEffect(() => {
@@ -177,7 +192,7 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
   const activeId = open && options[active] ? `${listId}-${active}` : undefined;
 
   return (
-    <div className={cx('wc-ref', open && 'is-open', className)}>
+    <div ref={rootRef} className={cx('wc-ref', open && 'is-open', className)}>
       <input
         ref={inputRef}
         type="text"
@@ -186,7 +201,8 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
         spellCheck={false}
         className={cx('wc-input wc-ref__input', 'has-clear')}
         aria-expanded={open}
-        aria-controls={listId}
+        aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={activeId}
         disabled={disabled}
@@ -214,7 +230,7 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
       )}
       {open ? (
         // preventDefault on mousedown keeps focus in the input so a click can land.
-        <ul ref={listRef} className="wc-ref__list" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <ul ref={listRef} className="wc-ref__list" id={listId} role="listbox" data-floating="" onMouseDown={(e) => e.preventDefault()}>
           {options.map((option, index) => (
             <li
               key={option.id}

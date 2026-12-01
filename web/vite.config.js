@@ -5,8 +5,28 @@ import react from '@vitejs/plugin-react';
 // runs somewhere other than the default port.
 const apiTarget = process.env.WC_API_URL || 'http://localhost:4000';
 
+// Libraries that change far less often than the application are built into chunks of
+// their own, so a release that only touches screens leaves them in the browser's cache,
+// and the sign-in page fetches only the ones it uses (it needs neither the charts nor
+// most of the icons). The application behind the sign-in is split off in src/App.jsx.
+const vendorGroups = [
+  { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 40 },
+  { name: 'vendor-router', test: /[\\/]node_modules[\\/](react-router|react-router-dom|@remix-run[\\/]router|cookie|set-cookie-parser)[\\/]/, priority: 30 },
+  { name: 'vendor-query', test: /[\\/]node_modules[\\/]@tanstack[\\/]/, priority: 30 },
+  { name: 'vendor-icons', test: /[\\/]node_modules[\\/]lucide-react[\\/]/, priority: 30 },
+  // recharts and what only it brings in (d3, the redux toolkit it is built on, and so on).
+  { name: 'vendor-charts', test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|internmap|victory-vendor|decimal\.js-light|eventemitter3|es-toolkit|immer|redux|redux-thunk|@reduxjs[\\/]toolkit|reselect|react-redux|use-sync-external-store|tiny-invariant|clsx|react-is)[\\/]/, priority: 20 },
+];
+
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: { groups: vendorGroups },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

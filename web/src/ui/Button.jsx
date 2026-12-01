@@ -9,7 +9,7 @@ const VARIANT = { quiet: 'ghost' };
 
 function classes(variant, size, busy, iconOnly, className) {
   const v = VARIANT[variant] || variant;
-  return cx('wc-btn', `wc-btn--${v}`, variant === 'quiet' && 'wc-btn--quiet', size === 'sm' && 'wc-btn--sm', iconOnly && 'wc-btn--icon', busy && 'is-busy', className);
+  return cx('wc-btn', `wc-btn--${v}`, variant === 'quiet' && 'wc-btn--quiet', size === 'sm' && 'wc-btn--sm', size === 'xs' && 'wc-btn--xs', iconOnly && 'wc-btn--icon', busy && 'is-busy', className);
 }
 
 function Glyph({ icon: Icon, size }) {
@@ -52,21 +52,24 @@ export const LinkButton = forwardRef(function LinkButton({ variant = 'secondary'
  * <IconButton icon={Trash2} label="Delete broker" onClick={ask} />
  * <IconButton icon={Bell} label="Alerts" to="/alerts" />      renders a link
  * variant defaults to 'ghost'. `tooltip={false}` keeps the name but hides the tooltip.
+ * `busy` swaps the icon for a spinner and disables the button.
+ * size: 'md' (32px) | 'sm' (28px) | 'xs' (20px, for tree chevrons and other marks inside a
+ * row; its click target is still 28px).
  */
-export const IconButton = forwardRef(function IconButton({ icon: Icon, label, variant = 'ghost', size = 'md', tooltip = true, tooltipSide = 'bottom', shortcut, to, type = 'button', className, children, ...rest }, ref) {
+export const IconButton = forwardRef(function IconButton({ icon: Icon, label, variant = 'ghost', size = 'md', tooltip = true, tooltipSide = 'bottom', shortcut, to, type = 'button', busy = false, disabled = false, className, children, ...rest }, ref) {
   const content = (
     <>
-      {Icon ? <Icon size={size === 'sm' ? 14 : 16} strokeWidth={1.75} aria-hidden="true" /> : null}
+      {busy ? <span className="wc-btn__spinner" aria-hidden="true" /> : Icon ? <Icon size={size === 'xs' ? 12 : size === 'sm' ? 14 : 16} strokeWidth={size === 'xs' ? 2 : 1.75} aria-hidden="true" /> : null}
       {children}
     </>
   );
-  const cls = classes(variant, size, false, true, className);
+  const cls = classes(variant, size, busy, true, className);
   const node = to ? (
     <Link ref={ref} to={to} className={cls} aria-label={label} {...rest}>
       {content}
     </Link>
   ) : (
-    <button ref={ref} type={type} className={cls} aria-label={label} {...rest}>
+    <button ref={ref} type={type} className={cls} aria-label={label} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
       {content}
     </button>
   );

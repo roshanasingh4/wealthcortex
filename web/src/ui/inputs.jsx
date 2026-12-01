@@ -1,7 +1,7 @@
 import { useId, useRef } from 'react';
 import { Search, X } from 'lucide-react';
 import { cx } from './cx.js';
-import { useFieldProps } from './Field.jsx';
+import { useFieldLabelId, useFieldProps } from './Field.jsx';
 import './fields.css';
 
 // Every control here is controlled and calls onChange with the VALUE, not the event:
@@ -46,10 +46,14 @@ export function NumberInput({ value, onChange, integer = false, allowNegative = 
   );
 }
 
-/** <DateInput value={tradeDate} onChange={setTradeDate} max={today()} />   value: 'YYYY-MM-DD' or '' */
-export function DateInput({ value, onChange, className, ...rest }) {
+/**
+ * <DateInput value={tradeDate} onChange={setTradeDate} max={today()} />   value: 'YYYY-MM-DD' or ''
+ * It fills its container like every input. `inline` makes it just wide enough for a date,
+ * for a toolbar, a sentence or a table cell; `size="sm"` is the 28px height.
+ */
+export function DateInput({ value, onChange, inline = false, size = 'md', className, ...rest }) {
   const props = useFieldProps(rest);
-  return <input type="date" className={cx('wc-input wc-input--date', className)} value={value ?? ''} onChange={(e) => onChange && onChange(e.target.value, e)} {...props} />;
+  return <input type="date" className={cx('wc-input wc-input--date', inline && 'wc-input--inline', size === 'sm' && 'wc-input--sm', className)} value={value ?? ''} onChange={(e) => onChange && onChange(e.target.value, e)} {...props} />;
 }
 
 /**
@@ -77,19 +81,41 @@ export function Select({ value, onChange, options = [], placeholder, className, 
   );
 }
 
-/** <Checkbox checked={active} onChange={setActive} label="Active" description="Shown in pickers" /> */
+/**
+ * <Checkbox checked={active} onChange={setActive} label="Active" description="Shown in pickers" />
+ * The label names the box; the description is read after it (aria-describedby), not as
+ * part of the name. Without a `label` it is a bare box: give it an aria-label.
+ */
 export function Checkbox({ checked, onChange, label, description, className, disabled, ...rest }) {
   const props = useFieldProps(rest);
-  const input = <input type="checkbox" className="wc-checkbox__box" checked={Boolean(checked)} disabled={disabled} onChange={(e) => onChange && onChange(e.target.checked, e)} {...props} />;
+  const ownId = useId();
+  const id = props.id || ownId;
+  const descId = description ? `${id}-desc` : undefined;
+  const describedBy = [props['aria-describedby'], descId].filter(Boolean).join(' ') || undefined;
+  const input = (
+    <input type="checkbox" className={cx('wc-checkbox__box', !label && className)} checked={Boolean(checked)} disabled={disabled} onChange={(e) => onChange && onChange(e.target.checked, e)} {...props} id={label ? id : props.id} aria-describedby={describedBy} />
+  );
   if (!label) return input;
+  if (!description) {
+    return (
+      <label className={cx('wc-checkbox', disabled && 'is-disabled', className)}>
+        {input}
+        <span className="wc-checkbox__text">
+          <span>{label}</span>
+        </span>
+      </label>
+    );
+  }
   return (
-    <label className={cx('wc-checkbox', disabled && 'is-disabled', className)}>
+    <span className={cx('wc-checkbox', disabled && 'is-disabled', className)}>
       {input}
       <span className="wc-checkbox__text">
-        <span>{label}</span>
-        {description ? <span className="wc-checkbox__desc">{description}</span> : null}
+        <label htmlFor={id}>{label}</label>
+        <span className="wc-checkbox__desc" id={descId}>
+          {description}
+        </span>
       </span>
-    </label>
+    </span>
   );
 }
 
@@ -190,16 +216,22 @@ export function SearchInput({ value, onChange, placeholder = 'Search', className
  * Two to five exclusive choices shown side by side.
  * <SegmentedControl aria-label="Range" value={range} onChange={setRange}
  *   options={[{ value: '6m', label: '6M' }, { value: '1y', label: '1Y' }, { value: 'all', label: 'All' }]} />
- * Options may carry a lucide `icon`. Left/Right arrows move the choice. size: 'md' | 'sm'.
+ * Options may carry a lucide `icon`. Left/Right arrows move the choice, Home/End jump to
+ * the first and last. size: 'md' | 'sm'. It is as wide as its options; `block` stretches
+ * it to the width of its container. Inside a <Field> it is named by the field's label;
+ * elsewhere give it an aria-label.
  */
-export function SegmentedControl({ value, onChange, options = [], size = 'md', className, ...rest }) {
+export function SegmentedControl({ value, onChange, options = [], size = 'md', block = false, className, ...rest }) {
   const { id, ...props } = useFieldProps(rest);
+  const labelId = useFieldLabelId();
+  if (!props['aria-label'] && !props['aria-labelledby'] && labelId) props['aria-labelledby'] = labelId;
   const refs = useRef({});
   const move = (e, index) => {
-    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'Home' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'End' ? -1 : 0;
     if (!step) return;
     e.preventDefault();
-    let i = index;
+    // Home and End start from just outside the row and walk inwards.
+    let i = e.key === 'Home' ? -1 : e.key === 'End' ? options.length : index;
     for (let n = 0; n < options.length; n += 1) {
       i = (i + step + options.length) % options.length;
       if (!options[i].disabled) break;
@@ -211,7 +243,7 @@ export function SegmentedControl({ value, onChange, options = [], size = 'md', c
   };
   const hasValue = options.some((option) => option.value === value);
   return (
-    <div id={id} role="radiogroup" className={cx('wc-segmented', size === 'sm' && 'wc-segmented--sm', className)} {...props}>
+    <div id={id} role="radiogroup" className={cx('wc-segmented', size === 'sm' && 'wc-segmented--sm', block && 'wc-segmented--block', className)} {...props}>
       {options.map((option, index) => {
         const selected = option.value === value;
         const Icon = option.icon;

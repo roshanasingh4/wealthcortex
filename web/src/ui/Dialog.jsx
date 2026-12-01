@@ -2,10 +2,12 @@ import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { Button } from './Button.jsx';
 import { cx } from './cx.js';
+import { trapTab } from './focus.js';
 import './dialog.css';
 
 /**
- * A modal built on <dialog>: focus is trapped, Escape and a click outside close it.
+ * A modal built on <dialog>: focus is trapped (Tab wraps from the last control to the
+ * first), Escape and a click outside close it, and focus goes back to whatever opened it.
  *
  * <Dialog open={open} onClose={() => setOpen(false)} title="Reverse transaction"
  *         footer={<><Button onClick={close}>Keep transaction</Button>
@@ -48,6 +50,13 @@ export function Dialog({ open, onClose, title, description, children, footer, si
       ref={ref}
       className={cx('wc-dialog', `wc-dialog--${size}`, className)}
       aria-labelledby={titleId}
+      aria-describedby={description ? `${titleId}-desc` : undefined}
+      aria-modal="true"
+      onKeyDown={(e) => {
+        // Keys from a popover or a menu inside the dialog are theirs.
+        if (e.target instanceof Element && e.target.closest('[role="menu"], [role="listbox"]')) return;
+        trapTab(e, ref.current);
+      }}
       onCancel={(e) => {
         e.preventDefault();
         if (dismissable && onClose) onClose();
@@ -60,7 +69,11 @@ export function Dialog({ open, onClose, title, description, children, footer, si
         <header className="wc-dialog__head">
           <div className="wc-dialog__titles">
             <h2 id={titleId}>{title}</h2>
-            {description ? <p className="wc-dialog__desc">{description}</p> : null}
+            {description ? (
+              <p className="wc-dialog__desc" id={`${titleId}-desc`}>
+                {description}
+              </p>
+            ) : null}
           </div>
           {dismissable ? (
             <button type="button" className="wc-dialog__close" onClick={onClose} aria-label="Close">

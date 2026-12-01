@@ -116,7 +116,11 @@ the shared components.
 
 Anything the server declares as a CRUD resource already has a list at `/r/<name>`, a
 form at `/r/<name>/new` and `/r/<name>/<id>`, and a sidebar link in its `group`, including
-maker-checker approval (a banner with Approve and Reject for eligible users). Link to them (`<Link to="/r/brokers">`); only write a custom
+maker-checker approval (a banner with Approve and Reject for eligible users). The form
+groups its fields into titled sections: by the `section` a field names when the server
+sends one, otherwise by what the fields are (identity; contact and address; dates; amounts;
+settings; notes last; see `crud/fieldGroups.js`). Booleans are switches and a picked
+reference has an Open link. On a phone the list is a stack of cards. Link to them (`<Link to="/r/brokers">`); only write a custom
 screen when the generic one cannot do the job. `useResourceMeta('brokers')` from
 `crud/useResourceMeta.js` gives you a resource definition if you need its fields.
 
@@ -147,6 +151,7 @@ resource definition, and the write buttons follow the resource's `writeRoles`.
   rowActions={(row) => <Button size="sm">Make default</Button>}
   empty={{ title: 'No joint holders', description: 'Add the second holder before activating a joint account.' }}
   readOnly={account.status === 'closed'}    // optional
+  variant="card" description="Up to three per account."   // optional: the table in a Card with a described header
 />
 ```
 
@@ -161,6 +166,9 @@ const approval = useApproval({ resource: 'securities', row: security, label: 'Se
 ...
 {approval.dialog}
 ```
+
+`approval.notices` is `null` when there is nothing to say. Pass `approveVariant="secondary"`
+when the page already has a primary button.
 
 Checkers and administrators decide, and never on their own change unless the firm's
 `allow_self_approval` parameter is on (`useFirmContext().allow_self_approval`; the server
@@ -270,6 +278,9 @@ Numbers and dates never reach the screen unformatted.
 | `formatDateTime(v)` | ISO timestamp | `12 Mar 2026, 14:05` |
 | `signClass(v)` | `'-3.2'` | `'num-neg'` (`'num-pos'`, or `''` for zero): the classes that colour a figure |
 | `humanize(v)` | `'awaiting_approval'` | `Awaiting approval` |
+| `relativeTime(v)` | ISO timestamp | `Just now`, `12 min ago`, `3 h ago`, `Yesterday`, `In 2 days`; a date beyond `maxDays` (30) |
+| `relativeDay(v)` | `'2026-03-10'` | `Today`, `Yesterday`, `5 days ago`, `In 3 days`; a date beyond `maxDays` (14) |
+| `exactTime(v)` | ISO timestamp | `12 Mar 2026, 14:05` for a `title`; `undefined` when blank |
 | `today()` | | `'2026-03-12'` |
 
 - Decimals arrive as strings and stay strings. Do not `Number()` or `parseFloat()`
@@ -327,7 +338,9 @@ import line and a snippet. Open it beside your editor.
 | Input border, hovered border | `--border-strong` |
 | Text | `--text` |
 | Labels, descriptions, table headers | `--text-secondary` |
-| Placeholders, decorative icons, axis ticks (never body copy: it is below AA on white) | `--text-tertiary` |
+| Placeholders, meta, quiet icons, axis ticks (the quietest text; still AA on every surface) | `--text-tertiary` |
+| Table header, group and total rows | `--table-head` |
+| The inset of a card or form section | `--card-pad` (16px) |
 | Links, focus ring, selected marker | `--accent`, tinted background `--accent-subtle` |
 | Gain / success | `--positive`, `--positive-subtle` |
 | Loss / error / destructive | `--negative`, `--negative-subtle` |
@@ -672,12 +685,14 @@ the message (gains, losses, net flows): balances and quantities stay `--text`.
 |---|---|
 | positive | active, approved, posted, done, published, completed, settled, matched, applied, paid, filled, resolved, open |
 | warning | pending, draft, awaiting, awaiting_approval, pending_approval, submitted, part_filled, partial, paused, due |
-| negative | rejected, failed, error, overdue, unmatched, breached |
-| neutral | closed, cancelled, reversed, superseded, skipped, inactive, suspended, archived, locked, and anything unknown |
+| negative | rejected, failed, error, overdue, unmatched, breached, locked |
+| neutral | closed, cancelled, reversed, superseded, skipped, inactive, suspended, archived, and anything unknown |
 | info | running, sent, verified, queued, processing, in_progress, validated, acknowledged |
 
 A status your module needs that is missing: add it to `TONES` in `ui/feedback.jsx`, do not
-pass `tone` at every call site. `label` changes the text ("Pending approval"). For a label
+pass `tone` at every call site, except where one word means two things (`open` is good
+for an account and a warning for an alert: `<StatusBadge status="open" tone="warning" />`).
+`label` changes the text ("Pending approval"). For a label
 that is not a record's status (Beta, Read only, a count) use `<Badge tone>`.
 
 ### 10. Empty, loading and error states
@@ -732,15 +747,40 @@ not the event.
 
 | Group | Components |
 |---|---|
-| Actions | `Button`, `LinkButton`, `IconButton`, `DropdownMenu` + `MenuItem` / `MenuSeparator` / `MenuLabel` |
-| Forms | `Field`, `TextInput`, `NumberInput`, `DateInput`, `Select`, `Textarea`, `Checkbox`, `Switch`, `SearchInput`, `SegmentedControl`, `RefPicker`, `FormGrid`, `FormSection`, `FormActions` |
-| Tables | `DataTable`, `Pagination` |
-| Page structure | `PageHeader`, `FilterBar`, `FilterChip`, `Toolbar`, `ToolbarSpacer`, `Tabs`, `MetricRow`, `MetricCard`, `Card`, `CardHeader`, `CardBody`, `CardFooter`, `Section`, `KeyValue`, `Stepper` |
-| Things that float | `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `useToast` |
-| Status and feedback | `StatusBadge`, `Badge`, `Banner`, `EmptyState`, `ErrorState`, `Spinner`, `Skeleton`, `SkeletonText`, `SkeletonTable`, `Avatar`, `Kbd`, `ProgressBar`, `StackedBar`, `Swatch` |
+| Actions | `Button`, `LinkButton`, `IconButton`, `DropdownMenu` + `MenuItem` / `Submenu` / `MenuSeparator` / `MenuLabel`, `CopyButton` |
+| Forms | `Field`, `TextInput`, `NumberInput`, `DateInput`, `DateRangeField`, `Select`, `Textarea`, `Checkbox`, `Switch`, `SearchInput`, `SegmentedControl`, `RefPicker`, `DropZone`, `FormGrid`, `FormRow`, `FormSection`, `FormActions` |
+| Tables | `DataTable`, `RowCard`, `Pagination`, `CellInput`, `CellSelect`, `BulkBar` |
+| Page structure | `PageHeader`, `FilterBar`, `FilterChip`, `Toolbar`, `ToolbarSpacer`, `Tabs`, `MetricRow`, `MetricCard`, `Card`, `CardHeader`, `CardBody`, `CardFooter`, `Section`, `SplitPane`, `Collapsible`, `Accordion`, `KeyValue`, `DescriptionList`, `Timeline`, `Stepper` |
+| Things that float | `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `useToast`, `useFloating` |
+| Status and feedback | `StatusBadge`, `Badge`, `Banner`, `BannerStack`, `EmptyState`, `ErrorState`, `Spinner`, `Skeleton`, `SkeletonText`, `SkeletonTable`, `Avatar`, `Kbd`, `ProgressBar`, `StackedBar`, `Swatch`, `RelativeTime` |
 | Numbers | `Money`, `Num`, `Delta` |
 | Charts | `ChartFrame`, `ChartTooltip`, `chartTheme()`, `compactNumber()`, `seriesColor()` |
-| Helpers | `cx()`, `statusTone()`, `useFieldProps()`, `useLookup()`, `Highlight` |
+| Helpers | `cx()`, `statusTone()`, `useFieldProps()`, `useFieldLabelId()`, `useLookup()`, `Highlight`, `useBreadcrumb()`, `useMediaQuery()`, `useMenu()`, `relativeTime()` / `relativeDay()` / `exactTime()` (from `lib/format.js`) |
+
+### Replacing a legacy pattern
+
+Whatever a screen used to build by hand has a component now. Look here before writing CSS.
+
+| The screen has | Use |
+|---|---|
+| A `.panel` box | `<Card padded>`, `<Card title>`, `<FormSection>` |
+| `className="num"` cells, hand-aligned figures | a column `format`, or `<Money>` / `<Num>` |
+| Inputs inside a table (`.wc-input` in a `td`) | `<CellInput>`, `<CellSelect>` in a column's `render` |
+| A label/value list down a detail page | `<DescriptionList>` (rows) or `<KeyValue>` (grid) |
+| A history or audit list | `<Timeline>` |
+| "3 hours ago" | `<RelativeTime value>`; plain strings: `relativeTime()` in `lib/format.js` |
+| A file input | `<DropZone>` |
+| "N selected" above a custom grid | `<BulkBar>` (a `DataTable` has `bulkActions`) |
+| A main column and a side column | `<SplitPane aside>` |
+| A section that opens and closes | `<Collapsible>`, `<Accordion>` |
+| A code with a copy button | `<CopyButton value>{code}</CopyButton>` |
+| From and to dates | `<DateRangeField>` |
+| A button beside labelled fields (a `margin-top: 26px`) | `<FormRow actions>` |
+| Several banners | `<BannerStack>` |
+| A wide table on a phone | `mobileCard` + `<RowCard>`, or column `hideBelow` / `pin` |
+| A row that opens to show more | `renderExpanded` on `DataTable` |
+| A long cell that widens the table | column `truncate` |
+| Your own floating list or panel | `useFloating(open, anchorRef, floatRef, { matchWidth: true })` |
 
 ### Page structure
 
@@ -750,6 +790,7 @@ not the event.
 <PageHeader
   title="Fee templates"
   description="Rules used to bill each account."
+  icon={FileStack}                                      // optional: a small tile before the title (or avatar={<Avatar … />})
   status={<StatusBadge status="pending" />}
   actions={<Button variant="primary" icon={Plus}>New fee template</Button>}
   back={{ to: '/fees', label: 'fees' }}                 // optional: renders "Back to fees"
@@ -759,7 +800,14 @@ not the event.
 </PageHeader>
 ```
 
-**FilterBar**, **FilterChip**: see recipe 1. **Toolbar** / **ToolbarSpacer** remain for a
+The last breadcrumb in the top bar is the header's title, so a detail page shows the
+record's name there. A page that has no header yet, or wants a shorter crumb, calls
+`useBreadcrumb(account?.name)`; the crumb and the tab title are cleared on navigation.
+
+**FilterBar**, **FilterChip**: see recipe 1. A chip has three more shapes: with children
+it opens a popover for any control (`padded={false}` for edge-to-edge content); with
+neither options nor children it only shows what is set (`valueLabel`, `onClear`); with
+`pressed` / `onToggle` it is an on/off switch (`count` adds a number). **Toolbar** / **ToolbarSpacer** remain for a
 row of controls that are not filters (a layout switch, a "combine" checkbox).
 
 **Tabs**: you render the panel for the selected id.
@@ -768,6 +816,10 @@ row of controls that are not filters (a layout switch, a "combine" checkbox).
 <Tabs value={tab} onChange={setTab} tabs={[{ id: 'lots', label: 'Tax lots' }, { id: 'income', label: 'Income', count: 4, icon: Coins }]} />
 {tab === 'lots' ? <Lots /> : <Income />}
 ```
+
+Tabs that do not fit move into a "More" menu at the end of the strip; the selected tab
+always stays visible. Left/Right walk through every tab, Home/End jump. `overflow="scroll"`
+gives a strip that scrolls sideways instead.
 
 **MetricRow**, **MetricCard**: headline figures (`Stat` / `StatRow` are the old names).
 
@@ -781,7 +833,11 @@ row of controls that are not filters (a layout switch, a "combine" checkbox).
 
 `delta` is a short figure ("+1.45%") drawn as a chip with an arrow, or a node (`<Delta />`);
 `deltaTone` overrides the tone the sign implies; `signValue` colours the value itself;
-`to` makes the card a link; `loading` shows a skeleton; `size="lg"` is the 28px headline.
+`to` makes the card a link; `onClick` makes it a button and `selected` marks the one in
+force; children sit under the value (a `ProgressBar`, a sparkline); `loading` shows a
+skeleton of the same height (`loadingFoot` when the hint line is not known yet); `size="lg"`
+is the 28px headline. `MetricRow columns={n}` is the most columns there will be: fewer
+under 1100px and 900px, always two on a phone. The row keeps 16px under it.
 
 **Card**, **Section**
 
@@ -804,7 +860,26 @@ row of controls that are not filters (a layout switch, a "combine" checkbox).
 <KeyValue card title="Record history" layout="rows" items={…} />     // label left, value right, in a card
 ```
 
-**Stepper**: see recipe 5.
+**Stepper**: see recipe 5. `complete` ticks every step once the flow has finished.
+
+**DescriptionList**, **Timeline**, **SplitPane**, **Collapsible**, **Accordion**
+
+```jsx
+<DescriptionList items={[
+  { label: 'ISIN', value: s.isin, mono: true, copy: true },         // copy: a copy button
+  { label: 'Face value', value: formatMoney(s.face_value), help: 'Per unit' },
+  { label: 'Registrar', value: s.registrar_name, action: <Link to="…">Change</Link> },
+]} />                                                               // variant: 'divided' | 'plain' | 'striped'; dense; labelWidth
+<Timeline items={[
+  { id: 2, title: 'Approved', actor: 'Asha Menon', time: row.approved_at, tone: 'positive', icon: Check },
+  { id: 1, title: 'Created', description: 'From an import', actor: 'Test operator', time: row.created_at },
+]} />                                                               // time: a timestamp (shown relative) or a node
+<SplitPane aside={<Card title="Record history">…</Card>} asideWidth={300}>…main column…</SplitPane>
+<Collapsible title="Advanced settings" description="Rarely changed" defaultOpen={false}>…</Collapsible>
+<Accordion defaultOpen={['fees']} items={[{ id: 'fees', title: 'Fees', count: 3, content: <Fees /> }, …]} />
+```
+
+`SplitPane` is one column under 1100px; its aside is sticky unless `sticky={false}`.
 
 ### Tables
 
@@ -838,13 +913,24 @@ row of controls that are not filters (a layout switch, a "combine" checkbox).
 ```
 
 - Column keys: `key`, `label`, `align`, `width`, `format`, `render`, `sortable`, `signed`,
-  `mono`, `wrap`, `className`.
+  `mono`, `wrap`, `className`, `cellClassName(row)`, `truncate` (true or a width in px:
+  an ellipsis and the whole text as a tooltip), `hideBelow` (a width in px under which the
+  column is left out; rounded up to 480, 640, 900, 1100 or 1340), `pin: 'left'` (stays in
+  view while the table scrolls sideways; give pinned columns a numeric `width`).
 - `format`: `'money'`, `'qty'`, `'pct'`, `'date'`, `'datetime'`, `'boolean'`, `'status'`,
   or `(value, row) => node`. The numeric ones right-align by themselves. `render(row)`
   replaces the cell entirely.
 - Sorting is the server's job: `onSort` hands you the next `(key, dir)`; send them as
   `sort` and `dir`. Only columns marked `sortable` get a sort button.
-- `rowActions(row)` renders at the right edge, visible on hover and keyboard focus.
+- `rowActions(row)` renders at the right edge, visible on hover and keyboard focus;
+  `actionsAlwaysVisible` keeps them on show. `rowClassName(row)` adds a class to a row.
+- `renderExpanded(row)` gives each row a chevron that opens a full-width panel under it
+  (`expanded` / `onExpandedChange` to control it, `canExpand(row)` to limit it).
+- **Phones.** Under 640px a table scrolls sideways in its frame, with a fade at the edge
+  that has more to show, and the row actions become an ordinary last column. Better: pass
+  `mobileCard={(row, { cell }) => <RowCard title={row.name} subtitle={row.code} status={cell('status')} fields={[{ label: 'Amount', value: cell('amount') }]} />}`
+  and the rows become a list of cards there (selection, actions, groups, totals, footer and
+  the loading, empty and error states carry over). `cell(key)` is that column's formatted value.
 - `totals` is keyed by column key and goes through that column's format.
 - `selected` is an array of row keys; `bulkActions` shows in a bar while any are selected.
 - `groupBy` (a key or a function) adds group heading rows; `groupLabel(key, rows)` customises them.
@@ -853,6 +939,11 @@ row of controls that are not filters (a layout switch, a "combine" checkbox).
 - The table scrolls inside its own frame so the header stays in view. `maxHeight`
   changes the cap (`maxHeight="none"` lets a short table grow with the page).
 - Links and buttons inside a row do not trigger `onRowClick`.
+
+**Editable grids**: `<CellInput>` and `<CellSelect>` in a column's `render` (frameless until
+hovered or focused; Up/Down move along the column, Enter moves down; give each an
+`aria-label`). **BulkBar** is the selection bar for a grid that is not a `DataTable`:
+`<BulkBar count={n} noun="order" onClear={…}>…buttons…</BulkBar>`.
 
 **Pagination**: pass it as the table's `footer` (or place it straight after the table; it
 joins the frame either way).
@@ -889,17 +980,20 @@ picks up the id and the error state by itself.
 |---|---|---|
 | `TextInput` | string | `type` passes through (`password`, `email`) |
 | `NumberInput` | decimal **string** | `integer` for whole numbers, `allowNegative={false}`; strips pasted commas |
-| `DateInput` | `'YYYY-MM-DD'` or `''` | `min`, `max` pass through |
+| `DateInput` | `'YYYY-MM-DD'` or `''` | `min`, `max` pass through; `inline` makes it only as wide as a date; `size="sm"` |
+| `DateRangeField` | `{ from, to }` | two dates in one frame; `presets={[{ label, from, to }]}`, `min`, `max` |
+| `DropZone` | `onFiles(File[])` | `accept`, `multiple`, `files` + `onRemove` to list them, `title`, `hint`, `busy`, `error`, `compact` |
 | `Select` | the option's `value` | `placeholder` adds an empty first option that yields `''` |
 | `Checkbox` | boolean | `label` beside the box, optional `description` under it |
 | `Switch` | boolean | for a setting that applies at once; `label`, `description` |
 | `Textarea` | string | `rows` |
 | `SearchInput` | string | leading icon, clear button, Escape clears; `className` sets the width; `shortcut` shows a key hint |
-| `SegmentedControl` | the option's `value` | 2 to 5 options `{ value, label, icon? }`; `size="sm"` |
+| `SegmentedControl` | the option's `value` | 2 to 5 options `{ value, label, icon? }`; `size="sm"`; as wide as its options (`block` to stretch); named by its `Field` |
 | `RefPicker` | id or `null` | see below |
 | `FormGrid` | | `columns` 1 to 4; `span="full"` or `span={2}` on a `Field` |
+| `FormRow` | | labelled fields and `actions` (buttons) on one line, the buttons level with the inputs |
 | `FormSection` | | a card of fields: `title`, `description`, `columns`, `actions`, `tone="danger"` |
-| `FormActions` | | the sticky footer: children right-aligned, `start` at the left, `sticky={false}` inside a card |
+| `FormActions` | | the form's buttons: children right-aligned, `start` at the left. It sticks to the bottom of the window on a tall form and rests under the last section on a short one; `sticky={false}` inside a dialog or card |
 
 A required field shows a red asterisk; screen readers hear "(required)". `optional` adds a
 quiet "Optional".
@@ -918,7 +1012,9 @@ popover and the typed letters are highlighted in each match.
 />
 ```
 
-Up/Down move, Enter chooses, Escape closes. If you do not pass `label`, the picker
+Up/Down move, Enter chooses, Escape closes. The list is in the top layer: a scrolling
+dialog body or table frame never clips it, and it opens upwards when there is no room
+below. If you do not pass `label`, the picker
 fetches `GET /api/<resource>/<id>` and shows `labelField` (default `name`).
 `useLookup(resource, q)` is the same search as a hook, for custom pickers.
 
@@ -965,6 +1061,13 @@ Sizes: `md` (32px), `sm` (28px). `icon` / `iconRight` take a lucide icon compone
 </DropdownMenu>
 ```
 
+`<Submenu label="Move to" icon={FolderInput}>…MenuItems…</Submenu>` inside a menu opens a
+second menu beside its item (Right opens, Left or Escape closes). Menus and popovers flip
+and shift to stay on screen and scroll inside when they are too tall.
+
+**CopyButton**: `<CopyButton value={s.isin} label="Copy ISIN">{s.isin}</CopyButton>` (the code,
+then the icon), or without children for the icon alone.
+
 **Dialog**, **ConfirmDialog**: see recipe 6. **Popover**:
 
 ```jsx
@@ -978,7 +1081,12 @@ it is never the only name of a control.
 
 **useToast**: `toast.success(text)`, `toast.error(text)`, `toast.info(text)`, each with
 optional `{ description, action: { label, onClick } }`. Errors stay until dismissed.
-`ToastProvider` is already mounted in `App.jsx`.
+`ToastProvider` is already mounted in `App.jsx`. A toast raised while a dialog is open
+shows above the dialog and can be clicked (see "Layers" in `docs/design.md`).
+
+**useFloating** positions your own floating element the way the built-in ones are:
+`useFloating(open, anchorRef, floatRef, { side: 'bottom', align: 'start', matchWidth: true })`
+on an element with `position: fixed` (top layer, flip, shift, max-height, follows scrolling).
 
 ### Status and feedback
 
@@ -999,7 +1107,10 @@ optional `{ description, action: { label, onClick } }`. Errors stay until dismis
 ```
 
 `Banner` tones: `info`, `warning`, `error`, `success`, `neutral`; `onDismiss` adds a close
-button; errors are announced.
+button; errors are announced; `wide` lifts the 960px cap. Several banners go in a
+`<BannerStack>`. `Badge` and `StatusBadge` take a `tooltip`. `ProgressBar hideLabel` is the
+bare bar for a table cell. `<RelativeTime value={row.updated_at} />` is "3 h ago" with the
+exact time as its tooltip.
 
 ### Numbers
 
@@ -1036,6 +1147,22 @@ which is the scrolling element (so `position: sticky; bottom: 0` works for `Form
 - **Theme** (`lib/theme.jsx`): `const { theme, resolved, setTheme, toggle } = useTheme()`.
   `theme` is `'system' | 'light' | 'dark'`; `resolved` is what is on screen. Components
   rarely need it: write CSS with tokens and the theme takes care of itself.
+- **Keyboard** (`Shortcuts.jsx`): `?` opens the list of shortcuts (also in the user menu);
+  `g` then `h` / `t` / `p` / `r` goes to Home, Transactions, Portfolio holdings, Reports.
+  In the command menu a leading `>` shows actions only.
+- **Progress** (`TopProgress.jsx`): a slim bar under the top bar while any query or
+  mutation is running. A query that polls in the background sets `meta: { background: true }`
+  to stay out of it. Pages show skeletons, never a full-page spinner.
+- **Errors**: unknown addresses render `NotFound` inside the frame; a page that throws
+  while rendering is caught by an `ErrorBoundary` around the page (the frame stays, with a
+  Reload), and one around the whole app covers the rest.
+- **Session**: a 401 ends the session; a toast says so and the sign-in page returns the
+  user to where they were (`/login?return_to=…`, checked by `lib/returnTo.js`: paths inside
+  the app only). Use `safeReturnPath(value, fallback)` for any `return_to` you read yourself.
+- **Loading**: the sign-in page ships without the application; everything behind it
+  (`shell/AuthedApp.jsx`: the frame, every module, the CRUD screens) is one chunk fetched
+  on demand, the style guide another, and the libraries are separate cached chunks (see
+  `vite.config.js`).
 - `Rail` and `ContextBar` are the old names of `Sidebar` and `TopBar` and still export.
 
 ## Pieces shared by modules

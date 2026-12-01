@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, History } from 'lucide-react';
 import { FIRM_LABEL, SCOPE_KINDS, scopeKind, useCoverage } from '../lib/coverage.jsx';
 import { Button, Dialog, Highlight, SearchInput, Spinner, cx, useLookup } from '../ui';
 
 /**
  * The body of the coverage picker: choose what to cover by on the left, then search
- * for the record on the right. `onDone` is called after a choice.
+ * for the record on the right, with the coverages chosen lately one click away under
+ * both. `onDone` is called after a choice.
  */
 export function CoveragePanel({ onDone, active = true }) {
   const coverage = useCoverage();
@@ -41,6 +42,8 @@ export function CoveragePanel({ onDone, active = true }) {
   }, [kind]);
 
   const noun = current.label.toLowerCase();
+  // The coverages chosen lately, other than the one in force.
+  const recent = (coverage.recent || []).filter((item) => !(item.scope_kind === coverage.scope_kind && String(item.scope_id) === String(coverage.scope_id)));
 
   return (
     <>
@@ -116,6 +119,31 @@ export function CoveragePanel({ onDone, active = true }) {
           )}
         </div>
       </div>
+      {recent.length ? (
+        <div className="wc-cov__recent">
+          <h3 id="wc-cov-recent">
+            <History size={12} strokeWidth={2} aria-hidden="true" />
+            Recent
+          </h3>
+          <ul aria-labelledby="wc-cov-recent">
+            {recent.map((item) => (
+              <li key={`${item.scope_kind}:${item.scope_id}`}>
+                <button
+                  type="button"
+                  className="wc-cov__recentitem"
+                  onClick={() => {
+                    coverage.setScope(item.scope_kind, item.scope_id, item.scope_label);
+                    onDone();
+                  }}
+                >
+                  <span className="truncate">{item.scope_label}</span>
+                  <span className="wc-cov__recentkind">{(scopeKind(item.scope_kind) || {}).label}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {coverage.scope_kind !== 'firm' ? (
         <p className="wc-cov__foot">
           Now covering {(scopeKind(coverage.scope_kind) || {}).label?.toLowerCase()}: {coverage.scope_label}.{' '}

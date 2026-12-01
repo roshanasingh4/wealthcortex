@@ -1,16 +1,15 @@
 import { Fragment, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { Bell, Calendar, ChevronDown, ChevronRight, CircleCheck, Menu, Moon, Sun, Users } from 'lucide-react';
-import { api } from '../lib/api.js';
 import { scopeKind, useCoverage } from '../lib/coverage.jsx';
 import { useFirmContext } from '../lib/firm.jsx';
 import { formatDate, today } from '../lib/format.js';
 import { useTheme } from '../lib/theme.jsx';
 import { Button, DateInput, IconButton, Popover, cx } from '../ui';
-import { usePageTitle } from '../ui/pageTitle.js';
+import { useBreadcrumbLabel } from '../ui/pageTitle.js';
 import { CoveragePanel } from './CoveragePicker.jsx';
 import { activePath, useNav } from './nav.js';
+import { badgeText, useAlertCount, useApprovalCount } from './useCounts.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -31,14 +30,15 @@ function lastFinancialYearEnd() {
 function Breadcrumbs() {
   const { groups } = useNav();
   const { pathname } = useLocation();
-  const title = usePageTitle();
+  const title = useBreadcrumbLabel();
   const crumbs = useMemo(() => {
     const path = activePath(groups, pathname);
     const out = [];
     if (path) {
       const group = groups.find((g) => g.links.some((link) => link.path === path));
       const link = group.links.find((l) => l.path === path);
-      out.push({ label: group.group });
+      // "Securities › Securities" says the same thing twice: when a group is named after its link, show the link only.
+      if (group.group.trim().toLowerCase() !== link.label.trim().toLowerCase()) out.push({ label: group.group });
       out.push({ label: link.label, to: link.path });
     }
     const last = out[out.length - 1];
@@ -136,16 +136,8 @@ function AsOfPill() {
   );
 }
 
-/** A count that is quietly absent when its endpoint does not answer (a module that is not installed). */
-function useCount(key, path, pick) {
-  const query = useQuery({ queryKey: key, queryFn: () => api.get(path), retry: false, staleTime: 60 * 1000, refetchInterval: 2 * 60 * 1000 });
-  if (!query.data) return 0;
-  const n = Number(pick(query.data));
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
 function CountButton({ icon, label, to, count }) {
-  const text = count > 99 ? '99+' : String(count);
+  const text = badgeText(count);
   return (
     <IconButton icon={icon} to={to} label={count ? `${label}: ${count} ${label === 'Alerts' ? 'open' : 'pending'}` : label} className="wc-topbar__count">
       {count ? (
@@ -165,8 +157,8 @@ function CountButton({ icon, label, to, count }) {
  */
 export function TopBar({ onMenu, menuOpen }) {
   const { resolved, toggle } = useTheme();
-  const alerts = useCount(['alerts', 'summary'], '/alerts/summary', (data) => data.open);
-  const approvals = useCount(['approvals', 'summary'], '/approvals/summary', (data) => (Array.isArray(data) ? data.reduce((sum, row) => sum + (Number(row.pending) || 0), 0) : data.pending));
+  const alerts = useAlertCount();
+  const approvals = useApprovalCount();
   return (
     <header className="wc-topbar">
       <IconButton className="wc-topbar__menu" icon={Menu} label="Navigation" tooltip={false} onClick={onMenu} aria-expanded={menuOpen} />

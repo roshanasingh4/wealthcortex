@@ -6,12 +6,15 @@
 .wc-tooltip {
   position: fixed;
   z-index: var(--z-tooltip);
-  top: 0;
-  left: 0;
+  inset: 0 auto auto 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 260px;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
   padding: 4px 8px;
   border-radius: var(--radius-md);
   background: var(--inverse);
@@ -19,7 +22,10 @@
   font-size: var(--fs-12);
   font-weight: 500;
   line-height: 1.4;
-  white-space: nowrap;
+  /* One line while it is short; a long sentence wraps at the max-width. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
   pointer-events: none;
   box-shadow: var(--shadow-toast);
   animation: wc-fade-in var(--ease);
@@ -42,12 +48,17 @@
 .wc-menu {
   position: fixed;
   z-index: var(--z-popover);
-  top: 0;
-  left: 0;
+  /* The component sets top and left. `inset`, `margin` and `padding` also undo the
+     browser's defaults for [popover] (centred, padded) now that these are top-layer popovers. */
+  inset: 0 auto auto 0;
+  margin: 0;
+  padding: 0;
   min-width: 180px;
   max-width: calc(100vw - 16px);
   max-height: min(480px, calc(100dvh - 16px));
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--float-border);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
@@ -63,6 +74,29 @@
 .wc-popover:focus,
 .wc-menu:focus {
   outline: none;
+}
+
+/* Opening upwards or sideways, it arrives from the side it is anchored to. */
+.wc-popover[data-side='top'],
+.wc-menu[data-side='top'] {
+  animation-name: wc-float-in-up;
+}
+
+.wc-menu[data-side='right'],
+.wc-menu[data-side='left'] {
+  animation-name: wc-fade-in;
+}
+
+@keyframes wc-float-in-up {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+/* The trigger has scrolled out of the window: keep the panel mounted but out of sight. */
+[data-anchor-hidden] {
+  visibility: hidden;
 }
 
 .wc-popover--padded {
@@ -133,6 +167,20 @@
   border: 0;
   background: none;
   color: var(--text-secondary);
+}
+
+.wc-menu__sub {
+  position: relative;
+}
+
+.wc-menu__more {
+  margin-left: var(--space-3);
+  margin-right: -2px;
+  color: var(--text-tertiary);
+}
+
+.wc-menu__item.is-open {
+  background: var(--bg-muted);
 }
 
 .wc-menu__check {

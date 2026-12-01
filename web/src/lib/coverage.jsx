@@ -55,6 +55,23 @@ function read(storageKey) {
   }
 }
 
+const RECENT_MAX = 5;
+const recentKey = (storageKey) => `${storageKey}:recent`;
+
+function readRecent(storageKey) {
+  try {
+    const list = JSON.parse(window.localStorage.getItem(recentKey(storageKey)));
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((item) => sanitize(item))
+      .filter((item) => item.scope_kind !== 'firm')
+      .map(({ scope_kind, scope_id, scope_label }) => ({ scope_kind, scope_id, scope_label }))
+      .slice(0, RECENT_MAX);
+  } catch {
+    return [];
+  }
+}
+
 const CoverageContext = createContext(null);
 
 /**
@@ -64,10 +81,28 @@ const CoverageContext = createContext(null);
  */
 export function CoverageProvider({ children, storageKey = 'wc_coverage' }) {
   const [state, setState] = useState(() => read(storageKey));
+  const [recent, setRecent] = useState(() => readRecent(storageKey));
 
   useEffect(() => {
     setState(read(storageKey));
+    setRecent(readRecent(storageKey));
   }, [storageKey]);
+
+  // Every coverage other than the whole firm goes to the front of the recent list.
+  useEffect(() => {
+    if (state.scope_kind === 'firm' || state.scope_id === null) return;
+    setRecent((list) => {
+      if (list[0] && list[0].scope_kind === state.scope_kind && String(list[0].scope_id) === String(state.scope_id) && list[0].scope_label === state.scope_label) return list;
+      const entry = { scope_kind: state.scope_kind, scope_id: state.scope_id, scope_label: state.scope_label };
+      const next = [entry, ...list.filter((item) => !(item.scope_kind === entry.scope_kind && String(item.scope_id) === String(entry.scope_id)))].slice(0, RECENT_MAX);
+      try {
+        window.localStorage.setItem(recentKey(storageKey), JSON.stringify(next));
+      } catch {
+        // Not persisted.
+      }
+      return next;
+    });
+  }, [state.scope_kind, state.scope_id, state.scope_label, storageKey]);
 
   const update = useCallback(
     (patch) => {
@@ -97,14 +132,17 @@ export function CoverageProvider({ children, storageKey = 'wc_coverage' }) {
     const params = { scope_kind: state.scope_kind };
     if (state.scope_id !== null) params.scope_id = state.scope_id;
     if (state.as_of) params.as_of = state.as_of;
-    return { ...state, params, setScope, setAsOf };
-  }, [state, setScope, setAsOf]);
+    return { ...state, params, recent, setScope, setAsOf };
+  }, [state, recent, setScope, setAsOf]);
 
   return <CoverageContext.Provider value={value}>{children}</CoverageContext.Provider>;
 }
 
 /**
- * `{ scope_kind, scope_id, scope_label, as_of, setScope, setAsOf, params }`
+ * `{ scope_kind, scope_id, scope_label, as_of, setScope, setAsOf, params, recent }`
+ *
+ * `recent` is the last few coverages this user chose (not the whole firm), newest first:
+ * `[{ scope_kind, scope_id, scope_label }]`.
  *
  * `params` is ready to spread into an API query: `{ scope_kind, scope_id?, as_of? }`.
  * `as_of` is null when the user wants the latest processed date; it is then left out

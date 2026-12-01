@@ -114,6 +114,21 @@
   min-width: 9.25rem;
 }
 
+.wc-input--inline {
+  width: auto;
+}
+
+.wc-input--date.wc-input--inline {
+  width: 9.25rem;
+  min-width: 0;
+}
+
+.wc-input--sm {
+  height: var(--control-h-sm);
+  padding: 0 8px;
+  font-size: var(--fs-12);
+}
+
 .wc-input[type='date']:invalid,
 .wc-input[type='date'][value='']:not(:focus) {
   color: var(--text-tertiary);
@@ -223,6 +238,10 @@ input[type='radio']:disabled {
   min-width: 0;
 }
 
+.wc-checkbox__text label {
+  cursor: inherit;
+}
+
 .wc-checkbox__desc {
   color: var(--text-secondary);
   font-size: var(--fs-12);
@@ -320,6 +339,9 @@ input[type='radio']:disabled {
 .wc-segmented {
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
   gap: 2px;
   height: var(--control-h);
   padding: 2px;
@@ -372,6 +394,30 @@ input[type='radio']:disabled {
   height: var(--control-h-sm);
 }
 
+/* More options than fit (a phone): the row scrolls sideways inside its own frame. */
+.wc-segmented {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wc-segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.wc-segmented__item {
+  flex: none;
+}
+
+.wc-segmented--block {
+  display: flex;
+  align-self: stretch;
+  width: 100%;
+}
+
+.wc-segmented--block .wc-segmented__item {
+  flex: 1;
+}
+
 .wc-segmented--sm .wc-segmented__item {
   padding: 0 8px;
   font-size: var(--fs-12);
@@ -386,8 +432,13 @@ input[type='radio']:disabled {
 }
 
 /* A field without a label (a lone checkbox) sits on the control line of its neighbours. */
-.wc-formgrid > .wc-field:not(:has(> .wc-field__labelrow)) {
+.wc-formgrid > .wc-field:not(:has(> .wc-field__labelrow)):not(.wc-field--span-full) {
   padding-top: 26px;
+}
+
+/* ...unless nothing in the grid has a label (a section of switches). */
+.wc-formgrid:not(:has(> .wc-field > .wc-field__labelrow)) > .wc-field {
+  padding-top: 0;
 }
 
 .wc-field--span-2 {
@@ -421,7 +472,48 @@ input[type='radio']:disabled {
     grid-column: auto;
   }
 
-  .wc-formgrid > .wc-field:not(:has(> .wc-field__labelrow)) {
+  .wc-formgrid > .wc-field:not(:has(> .wc-field__labelrow)):not(.wc-field--span-full) {
+    padding-top: 0;
+  }
+}
+
+/* FormRow: labelled fields and a button on one line */
+.wc-formrow {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.wc-formrow > .wc-field {
+  flex: 1 1 160px;
+}
+
+.wc-formrow__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+}
+
+/* The label line is 20px and the gap under it 6px: the buttons start where the inputs do. */
+.wc-formrow:has(> .wc-field > .wc-field__labelrow) > .wc-formrow__actions {
+  margin-top: 26px;
+}
+
+.wc-formrow:has(> .wc-field > .wc-field__labelrow) > .wc-field:not(:has(> .wc-field__labelrow)) {
+  padding-top: 26px;
+}
+
+@media (max-width: 560px) {
+  .wc-formrow > .wc-field {
+    flex-basis: 100%;
+  }
+
+  .wc-formrow:has(> .wc-field > .wc-field__labelrow) > .wc-formrow__actions,
+  .wc-formrow:has(> .wc-field > .wc-field__labelrow) > .wc-field:not(:has(> .wc-field__labelrow)) {
+    margin-top: 0;
     padding-top: 0;
   }
 }
@@ -443,11 +535,11 @@ input[type='radio']:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-4);
-  padding: var(--space-4) var(--space-5) 0;
+  padding: var(--card-pad) var(--card-pad) 0;
 }
 
 .wc-formsection__head:last-child {
-  padding-bottom: var(--space-4);
+  padding-bottom: var(--card-pad);
   align-items: center;
 }
 
@@ -469,19 +561,28 @@ input[type='radio']:disabled {
 }
 
 .wc-formsection__body {
-  padding: var(--space-4) var(--space-5) var(--space-5);
+  padding: var(--card-pad);
 }
 
 .wc-formsection--danger {
   border-color: color-mix(in srgb, var(--negative) 30%, var(--border));
 }
 
-/* FormActions: the sticky footer of a form page */
+/*
+ * FormActions: the buttons of a form page. In the flow it is a row under the last
+ * section with a hairline above it, as wide as the form column. On a form taller than
+ * the window it sticks to the bottom of the page and becomes a full-width strip on the
+ * surface colour (`.is-stuck`, set by the component). Both states have the same box, so
+ * the change-over moves nothing.
+ */
 .wc-formactions__inner {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   max-width: var(--content-max);
+  min-height: calc(var(--control-h) + 2 * var(--space-3));
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
 }
 
 .wc-formactions--wide .wc-formactions__inner {
@@ -506,16 +607,81 @@ input[type='radio']:disabled {
 }
 
 .wc-formactions {
+  margin-top: var(--space-5);
+}
+
+/* Not sticky (a dialog, a card): the row without the rule or the extra height. */
+.wc-formactions:not(.wc-formactions--sticky) {
   margin-top: var(--space-4);
+}
+
+.wc-formactions:not(.wc-formactions--sticky) .wc-formactions__inner {
+  min-height: 0;
+  padding: 0;
+  border-top: 0;
 }
 
 .wc-formactions--sticky {
   position: sticky;
   bottom: 0;
   z-index: var(--z-sticky);
-  margin: var(--space-5) calc(-1 * var(--page-pad)) calc(-1 * var(--page-pad));
-  padding: var(--space-3) var(--page-pad);
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(8px);
+  margin: var(--space-5) calc(-1 * var(--page-pad)) 0;
+  padding: 0 var(--page-pad);
+  border-top: 1px solid transparent;
+  background: var(--bg);
+  transition:
+    background-color var(--ease),
+    border-color var(--ease);
+}
+
+/* The page scrolls inside <main>, whose padding the sticky edge is measured from:
+   reach through it so the strip meets the bottom of the window. */
+.wc-shell__main .wc-formactions--sticky {
+  bottom: calc(-1 * var(--page-pad));
+}
+
+.wc-formactions--sticky .wc-formactions__inner {
+  margin-top: -1px;
+  transition: border-color var(--ease);
+}
+
+.wc-formactions--sticky.is-stuck {
+  border-top-color: var(--border);
+  background: var(--surface);
+}
+
+.wc-formactions--sticky.is-stuck .wc-formactions__inner {
+  border-top-color: transparent;
+}
+
+/* Marks the natural end of the bar; the component watches it to know when the bar is stuck. */
+.wc-formactions__sentinel {
+  display: block;
+  height: 1px;
+  margin-top: -1px;
+  pointer-events: none;
+}
+
+@media (max-width: 480px) {
+  .wc-formactions__inner {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .wc-formactions__start {
+    flex-basis: 100%;
+  }
+
+  /* Buttons share the row instead of the last one dropping under the others. */
+  .wc-formactions__end {
+    flex: 1;
+    flex-wrap: nowrap;
+  }
+
+  .wc-formactions__end > .wc-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }

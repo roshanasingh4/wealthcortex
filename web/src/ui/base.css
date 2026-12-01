@@ -248,6 +248,67 @@ kbd,
   border: 0;
 }
 
+/*
+ * Click targets. Controls are 32px or 28px tall; the few marks that are drawn smaller
+ * (a clear ×, a sort arrow, a toast's close) keep their size and get an invisible
+ * border of target around them so that they are 28px to the pointer.
+ */
+:is(.wc-chip__clear, .wc-toast__close, .wc-toast__action, .wc-table__sort, .wc-banner__close) {
+  position: relative;
+}
+
+:is(.wc-chip__clear, .wc-toast__close, .wc-toast__action, .wc-table__sort, .wc-banner__close, .wc-ref__clear, .wc-search__clear)::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+
+/*
+ * Touch screens: everything that can be tapped is at least 40px. The control and row
+ * heights grow, and so do the rows of menus, lists and navigation built on fixed heights.
+ */
+@media (pointer: coarse) {
+  :root {
+    --control-h: 40px;
+    --control-h-sm: 40px;
+    --row-h: 44px;
+    --row-h-compact: 40px;
+  }
+
+  :root :is(.wc-menu__item, .wc-ref__option, .wc-sidebar__link, .wc-cmd__item, .wc-cov__result, .wc-cov__kind, .wc-notfound__link) {
+    min-height: 40px;
+  }
+
+  :root :is(.wc-tabs__tab, .wc-tabs__more) {
+    height: 44px;
+  }
+
+  :root :is(.wc-dialog__close, .wc-bulkbar__clear, .wc-dropzone__remove, .wc-table__expandbtn) {
+    width: 40px;
+    height: 40px;
+  }
+
+  :root :is(.wc-chip__clear, .wc-toast__close, .wc-toast__action, .wc-table__sort, .wc-banner__close, .wc-ref__clear, .wc-search__clear)::after {
+    inset: -8px;
+  }
+
+  :root :is(.wc-checkbox, .wc-switchrow) {
+    min-height: 40px;
+    align-items: center;
+  }
+
+  /* A bare checkbox (a table's select box) is 16px: give it a 40px target of its own. */
+  :root input:is([type='checkbox'], [type='radio']) {
+    position: relative;
+  }
+
+  :root input:is([type='checkbox'], [type='radio'])::after {
+    content: '';
+    position: absolute;
+    inset: -12px;
+  }
+}
+
 @keyframes wc-spin {
   to {
     transform: rotate(360deg);

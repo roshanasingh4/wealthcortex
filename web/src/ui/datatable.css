@@ -91,7 +91,7 @@
   top: 0;
   z-index: 2;
   height: 34px;
-  background: var(--bg-subtle);
+  background: var(--table-head);
   color: var(--text-secondary);
   font-size: var(--fs-12);
   font-weight: 500;
@@ -225,7 +225,7 @@
 /* Group heading rows */
 .wc-table__group > th {
   height: 32px;
-  background: var(--bg-subtle);
+  background: var(--table-head);
   color: var(--text);
   font-size: var(--fs-12);
   font-weight: 600;
@@ -265,7 +265,7 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
-  background: var(--bg-subtle);
+  background: var(--table-head);
   font-weight: 600;
   border-top: 1px solid var(--border);
   border-bottom: 0;
@@ -295,6 +295,19 @@
 
 .wc-table__bulkcount {
   font-weight: 500;
+  white-space: nowrap;
+}
+
+.wc-table__bulkclear {
+  white-space: nowrap;
+}
+
+@media (max-width: 639.98px) {
+  .wc-table__bulk {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding-block: 6px;
+  }
 }
 
 .wc-table__bulkclear {
@@ -376,5 +389,349 @@
 @media (max-width: 560px) {
   .wc-pagination__size label {
     display: none;
+  }
+
+  /* One tidy row: the range, the page size, the arrows. "Page 2 of 14" is said by the range. */
+  .wc-pagination {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+  }
+
+  .wc-pagination__range {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wc-pagination__page {
+    display: none;
+  }
+
+  .wc-pagination__size,
+  .wc-pagination__nav {
+    flex: none;
+  }
+}
+
+/*
+ * Phones. Without a card layout the table keeps its columns and scrolls sideways in its
+ * frame; the row actions stop being sticky (they would cover the last column in view)
+ * and a soft fade marks the edge that has more to show.
+ */
+@property --wc-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --wc-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes wc-table-fade {
+  0% {
+    --wc-fade-start: 0px;
+    --wc-fade-end: 28px;
+  }
+  8%,
+  92% {
+    --wc-fade-start: 28px;
+    --wc-fade-end: 28px;
+  }
+  100% {
+    --wc-fade-start: 28px;
+    --wc-fade-end: 0px;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .wc-table td.wc-table__actions,
+  .wc-table th.wc-table__actions {
+    position: static;
+    width: auto;
+    padding-left: var(--space-1);
+    padding-right: var(--space-2);
+  }
+
+  .wc-table__actionsinner {
+    opacity: 1;
+  }
+
+  .wc-table-wrap {
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* The fade follows the sideways scroll position; a table that fits has none. */
+  @supports (animation-timeline: scroll()) {
+    .wc-table-wrap {
+      animation: wc-table-fade linear both;
+      animation-timeline: scroll(self inline);
+      mask-image: linear-gradient(to right, transparent, #000 var(--wc-fade-start), #000 calc(100% - var(--wc-fade-end)), transparent);
+    }
+  }
+}
+
+/* The card list a DataTable shows on phones when it has a `mobileCard` */
+.wc-rowcards {
+  min-width: 0;
+}
+
+.wc-rowcards.is-refreshing > ul {
+  opacity: 0.55;
+  transition: opacity var(--ease);
+}
+
+.wc-rowcards__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.wc-rowcards > ul:last-child > .wc-rowcards__item:last-child {
+  border-bottom: 0;
+}
+
+.wc-rowcards__item.is-clickable {
+  cursor: pointer;
+}
+
+.wc-rowcards__item.is-clickable:active {
+  background: var(--bg-subtle);
+}
+
+.wc-rowcards__item.is-selected {
+  background: var(--accent-subtle);
+}
+
+.wc-rowcards__item:focus-visible {
+  outline: var(--focus);
+  outline-offset: -2px;
+}
+
+.wc-rowcards__check {
+  margin-top: 3px;
+}
+
+.wc-rowcards__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.wc-rowcards__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin: -4px 0;
+}
+
+.wc-rowcards__group {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.wc-rowcards__totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+
+.wc-rowcards__totals dt,
+.wc-rowcard__fields dt {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 400;
+}
+
+.wc-rowcard__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.wc-rowcard__titles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wc-rowcard__title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.wc-rowcard__subtitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
+.wc-rowcard__value {
+  flex: none;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wc-rowcard__status {
+  flex: none;
+}
+
+.wc-rowcard__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.wc-rowcard__fields dd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Columns left out under a width (`hideBelow` on a column) */
+@media (max-width: 1339.98px) {
+  .wc-col--hide-1340 {
+    display: none;
+  }
+}
+
+@media (max-width: 1099.98px) {
+  .wc-col--hide-1100 {
+    display: none;
+  }
+}
+
+@media (max-width: 899.98px) {
+  .wc-col--hide-900 {
+    display: none;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .wc-col--hide-640 {
+    display: none;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .wc-col--hide-480 {
+    display: none;
+  }
+}
+
+/* Columns pinned to the left (`pin: 'left'`): they stay while the rest scrolls under them. */
+.wc-table td.is-pinned,
+.wc-table th.is-pinned {
+  position: sticky;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 1px 0 0 var(--border);
+}
+
+.wc-table thead th.is-pinned {
+  z-index: 3;
+  background: var(--table-head);
+}
+
+.wc-table tfoot td.is-pinned {
+  z-index: 2;
+  background: var(--table-head);
+}
+
+.wc-table tbody tr:not(.wc-table__state):not(.wc-table__group):not(.wc-table__skeleton):hover > td.is-pinned {
+  background: var(--bg-subtle);
+}
+
+.wc-table tbody tr.is-selected > td.is-pinned {
+  background: var(--accent-subtle);
+}
+
+/* A column cut with an ellipsis at a set width (`truncate`); the whole text is its tooltip. */
+.wc-table td.is-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Row actions that stay on show (`actionsAlwaysVisible`) */
+.wc-table-frame--actions .wc-table__actionsinner {
+  opacity: 1;
+}
+
+/* Expandable rows (`renderExpanded`) */
+.wc-table__expander {
+  width: 36px;
+  padding: 0 0 0 var(--space-2) !important;
+  overflow: visible !important;
+}
+
+.wc-table__expandbtn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  transition:
+    background-color var(--ease),
+    color var(--ease);
+}
+
+.wc-table__expandbtn::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
+.wc-table__expandbtn:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+
+.wc-table__expandbtn svg {
+  transition: rotate var(--ease);
+}
+
+.wc-table__expandbtn[aria-expanded='true'] svg {
+  rotate: 90deg;
+}
+
+.wc-table tbody tr.is-expanded > td {
+  border-bottom-color: transparent;
+}
+
+.wc-table__expanded > td {
+  height: auto;
+  max-width: none;
+  padding: var(--space-1) var(--space-4) var(--space-4) calc(36px + var(--space-3));
+  overflow: visible;
+  background: var(--surface);
+  white-space: normal;
+}
+
+@media (pointer: coarse) {
+  .wc-table__expandbtn::after {
+    inset: -8px;
   }
 }

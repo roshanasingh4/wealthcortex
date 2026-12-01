@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, Minus, X } from 'lucide-react';
 import { signClass } from '../lib/format.js';
 import { cx } from './cx.js';
 import { DropdownMenu, MenuItem, Popover } from './overlay.jsx';
 import { setPageTitle } from './pageTitle.js';
+
+const TabsMenu = DropdownMenu;
 import './layout.css';
 
 /**
@@ -15,6 +17,8 @@ import './layout.css';
  *             status={<StatusBadge status="pending" />}
  *             actions={<Button variant="primary">New fee template</Button>} />
  *
+ * icon         a lucide icon in a small tile before the title (a kind of record, a module)
+ * avatar       any node before the title instead (an <Avatar name=… size={32} />)
  * status       a node beside the title (usually a <StatusBadge />)
  * actions      buttons at the right; one primary at most, and it goes last
  * back         { to, label } renders a "Back to <label>" link above the title
@@ -23,7 +27,7 @@ import './layout.css';
  * meta         a quiet line under the description (ids, dates)
  * children     rendered under the header, inside it (Tabs go here on detail pages)
  */
-export function PageHeader({ title, description, actions, back, status, breadcrumbs, meta, children }) {
+export function PageHeader({ title, description, actions, back, status, breadcrumbs, meta, icon: TitleIcon, avatar, children }) {
   useEffect(() => {
     if (typeof title === 'string') document.title = `${title} | WealthCortex`;
     setPageTitle(typeof title === 'string' ? title : '');
@@ -50,6 +54,13 @@ export function PageHeader({ title, description, actions, back, status, breadcru
             </Link>
           ) : null}
           <div className="wc-pagehead__titleline">
+            {avatar ? (
+              <span className="wc-pagehead__avatar">{avatar}</span>
+            ) : TitleIcon ? (
+              <span className="wc-pagehead__icon" aria-hidden="true">
+                <TitleIcon size={16} strokeWidth={1.75} />
+              </span>
+            ) : null}
             <h1>{title}</h1>
             {status}
           </div>
@@ -127,11 +138,33 @@ export function FilterBar({ children, actions, onClear, className, ...rest }) {
  *   {({ close }) => <RefPicker resource="brokers" value={broker?.id} onChange={(id, o) => { setBroker(o); close(); }} />}
  * </FilterChip>
  *
+ * `padded={false}` drops the panel's padding for content that runs edge to edge (a list, a
+ * two-pane picker). A picker's own list inside the panel is never clipped by it.
+ *
+ * Two more shapes:
+ *
+ * <FilterChip label="Account" valueLabel={account.name} onClear={clearAccount} />
+ *     display only: no options and no children. It shows what is set (a filter that
+ *     came with the link) and lets the user remove it.
+ * <FilterChip label="Unmatched only" pressed={onlyUnmatched} onToggle={setOnlyUnmatched} count={12} />
+ *     an on/off switch: `pressed` and `onToggle(next)`, with an optional `count`.
+ *
  * `icon` is a lucide icon shown before the label. The accessible name is
  * "Filter by <label>" unless you pass aria-label.
  */
-export function FilterChip({ label, value, onChange, options, valueLabel, onClear, icon: Icon, children, width, 'aria-label': ariaLabel, disabled = false }) {
+export function FilterChip({ label, value, onChange, options, valueLabel, onClear, icon: Icon, children, width, pressed, onToggle, count, padded = true, 'aria-label': ariaLabel, disabled = false }) {
   const [open, setOpen] = useState(false);
+  if (onToggle || pressed !== undefined) {
+    return (
+      <span className={cx('wc-chip', 'wc-chip--toggle', pressed && 'is-pressed')}>
+        <button type="button" className="wc-chip__main" aria-pressed={Boolean(pressed)} aria-label={ariaLabel} disabled={disabled} onClick={() => onToggle && onToggle(!pressed)}>
+          {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : null}
+          <span className="wc-chip__label">{label}</span>
+          {count !== undefined && count !== null ? <span className="wc-chip__count">{count}</span> : null}
+        </button>
+      </span>
+    );
+  }
   const list = options || [];
   const hit = list.find((option) => String(option.value) === String(value ?? ''));
   const shown = valueLabel ?? (hit ? hit.label ?? String(hit.value) : value !== null && value !== undefined && value !== '' && !options ? String(value) : null);
@@ -149,6 +182,25 @@ export function FilterChip({ label, value, onChange, options, valueLabel, onClea
     </button>
   );
 
+  if (!options && !children) {
+    // Display only: what is set, and a way to remove it.
+    if (!isSet) return null;
+    return (
+      <span className="wc-chip wc-chip--static is-set">
+        <span className="wc-chip__main" aria-label={ariaLabel}>
+          {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : null}
+          <span className="wc-chip__label">{label}</span>
+          <span className="wc-chip__value">{shown}</span>
+        </span>
+        {(onClear || onChange) && !disabled ? (
+          <button type="button" className="wc-chip__clear" onClick={clear} aria-label={`Clear ${String(label).toLowerCase()} filter`}>
+            <X size={12} strokeWidth={2} aria-hidden="true" />
+          </button>
+        ) : null}
+      </span>
+    );
+  }
+
   return (
     <span className={cx('wc-chip', isSet && 'is-set', open && 'is-open')}>
       {options ? (
@@ -160,7 +212,7 @@ export function FilterChip({ label, value, onChange, options, valueLabel, onClea
           ))}
         </DropdownMenu>
       ) : (
-        <Popover trigger={trigger} label={String(label)} open={open} onOpenChange={setOpen} width={width || 280}>
+        <Popover trigger={trigger} label={String(label)} open={open} onOpenChange={setOpen} width={width || 280} padded={padded}>
           {children}
         </Popover>
       )}
@@ -179,43 +231,156 @@ export function FilterChip({ label, value, onChange, options, valueLabel, onClea
  *       tabs={[{ id: 'lots', label: 'Tax lots' }, { id: 'income', label: 'Income', count: 4 }]} />
  * {tab === 'lots' ? <Lots /> : <Income />}
  * Underlined tabs; `count` shows as a small badge, `icon` is a lucide icon.
- * Left/Right arrows move between tabs.
+ * Left/Right arrows move between tabs, Home/End jump to the first and last.
+ *
+ * When there are more tabs than fit, the ones that do not fit move into a "More" menu at
+ * the end of the strip (the selected tab always stays in the strip). Pass
+ * `overflow="scroll"` for the old behaviour, a strip that scrolls sideways.
  */
-export function Tabs({ tabs, value, onChange, label, className }) {
+export function Tabs({ tabs, value, onChange, label, className, overflow = 'menu' }) {
   const refs = useRef({});
-  const move = (e, index) => {
-    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!step) return;
+  const wrapRef = useRef(null);
+  const moreRef = useRef(null);
+  const widths = useRef({});
+  const focusNext = useRef(null);
+  const [fit, setFit] = useState(null); // how many tabs fit in the strip; null = all of them
+  const signature = tabs.map((tab) => `${tab.id}:${typeof tab.label === 'string' ? tab.label : ''}:${tab.count ?? ''}`).join('|');
+
+  // New tabs or labels: measure them all again.
+  const measured = useRef(signature);
+  if (measured.current !== signature) {
+    measured.current = signature;
+    widths.current = {};
+    if (fit !== null) setFit(null);
+  }
+
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    if (overflow !== 'menu' || !wrap) return undefined;
+    const measure = () => {
+      const room = wrap.clientWidth;
+      if (!room) return; // not laid out (tests, a hidden panel): show every tab
+      for (const tab of tabs) {
+        const el = refs.current[tab.id];
+        if (el && el.offsetWidth) widths.current[tab.id] = el.offsetWidth;
+      }
+      if (tabs.some((tab) => !widths.current[tab.id])) {
+        setFit(null); // something has not been measured yet: render all, then come back
+        return;
+      }
+      const list = wrap.firstElementChild;
+      const gap = (list && parseFloat(getComputedStyle(list).columnGap)) || 0;
+      const total = tabs.reduce((sum, tab, index) => sum + widths.current[tab.id] + (index ? gap : 0), 0);
+      if (total <= room + 0.5) {
+        setFit(null);
+        return;
+      }
+      const more = (moreRef.current && moreRef.current.offsetWidth) || 76;
+      const available = room - more - gap;
+      // The selected tab is always shown, so its width is spoken for first.
+      const selected = tabs.find((tab) => tab.id === value);
+      let used = selected ? widths.current[selected.id] + gap : 0;
+      let count = 0;
+      for (const tab of tabs) {
+        if (tab.id === value) {
+          count += 1;
+          continue;
+        }
+        if (used + widths.current[tab.id] > available) break;
+        used += widths.current[tab.id] + gap;
+        count += 1;
+      }
+      setFit(Math.max(1, count));
+    };
+    measure();
+    if (typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overflow, signature, value, fit]);
+
+  // Which tabs are in the strip: the first `fit`, with the selected one swapped in if it would be cut.
+  let shown = tabs;
+  let hidden = [];
+  if (overflow === 'menu' && fit !== null && fit < tabs.length) {
+    shown = tabs.slice(0, fit);
+    const selected = tabs.find((tab) => tab.id === value);
+    if (selected && !shown.includes(selected)) shown = [...shown.slice(0, Math.max(0, fit - 1)), selected];
+    hidden = tabs.filter((tab) => !shown.includes(tab));
+  }
+
+  // Arrow keys walk every tab, including those in the menu: the chosen one moves into the strip.
+  useLayoutEffect(() => {
+    if (!focusNext.current) return;
+    const el = refs.current[focusNext.current];
+    if (el) {
+      el.focus();
+      focusNext.current = null;
+    }
+  });
+
+  const move = (e, id) => {
+    const index = tabs.findIndex((tab) => tab.id === id);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (index + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next === -1 || e.altKey || e.metaKey || e.ctrlKey) return;
     e.preventDefault();
-    const next = tabs[(index + step + tabs.length) % tabs.length];
-    onChange(next.id);
-    if (refs.current[next.id]) refs.current[next.id].focus();
+    const target = tabs[next];
+    focusNext.current = target.id;
+    onChange(target.id);
+    if (refs.current[target.id]) refs.current[target.id].focus();
   };
+
   return (
-    <div className={cx('wc-tabs', className)} role="tablist" aria-label={label}>
-      {tabs.map((tab, index) => {
-        const selected = tab.id === value;
-        const Icon = tab.icon;
-        return (
-          <button
-            key={tab.id}
-            ref={(el) => {
-              refs.current[tab.id] = el;
-            }}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
-            className={cx('wc-tabs__tab', selected && 'is-selected')}
-            onClick={() => onChange(tab.id)}
-            onKeyDown={(e) => move(e, index)}
-          >
-            {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : null}
-            {tab.label}
-            {tab.count !== undefined && tab.count !== null ? <span className="wc-tabs__count">{tab.count}</span> : null}
-          </button>
-        );
-      })}
+    <div ref={wrapRef} className={cx('wc-tabs', overflow === 'scroll' && 'wc-tabs--scroll', className)}>
+      <div className="wc-tabs__list" role="tablist" aria-label={label}>
+        {shown.map((tab) => {
+          const selected = tab.id === value;
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                refs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              className={cx('wc-tabs__tab', selected && 'is-selected')}
+              onClick={() => onChange(tab.id)}
+              onKeyDown={(e) => move(e, tab.id)}
+            >
+              {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : null}
+              {tab.label}
+              {tab.count !== undefined && tab.count !== null ? <span className="wc-tabs__count">{tab.count}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+      {hidden.length ? (
+        <TabsMenu
+          align="end"
+          label="More tabs"
+          trigger={
+            <button ref={moreRef} type="button" className="wc-tabs__more">
+              More
+              <span className="wc-tabs__count">{hidden.length}</span>
+              <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          }
+        >
+          {hidden.map((tab) => (
+            <MenuItem key={tab.id} icon={tab.icon} hint={tab.count !== undefined && tab.count !== null ? String(tab.count) : undefined} onSelect={() => onChange(tab.id)}>
+              {tab.label}
+            </MenuItem>
+          ))}
+        </TabsMenu>
+      ) : null}
     </div>
   );
 }
@@ -273,10 +438,16 @@ function deltaTone(delta, tone) {
  * hint       a quiet line beside the chip or under the value
  * icon       a lucide icon in the corner
  * signValue  colours the value itself by the sign of this number (gains and losses only)
+ * children   anything under the value and above the hint line: a ProgressBar, a
+ *            StackedBar, a sparkline (it does not take the value's large type)
  * to         makes the whole card a link
- * loading    shows skeleton blocks instead of the value
+ * onClick    makes the whole card a button (a card that filters the table below);
+ *            `selected` marks the one in force
+ * loading    shows skeleton blocks instead of the value; the skeleton is as tall as the
+ *            loaded card. It includes the line under the value when `hint` or `delta` is
+ *            already known, or when you pass `loadingFoot` (so nothing moves on arrival)
  */
-export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: Icon, signValue, to, loading = false, size = 'md', className }) {
+export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: Icon, signValue, to, onClick, selected = false, loading = false, loadingFoot, size = 'md', className, children }) {
   const resolved = deltaTone(delta, tone);
   const Arrow = resolved === 'positive' ? ArrowUpRight : resolved === 'negative' ? ArrowDownRight : Minus;
   const isText = typeof delta === 'string' || typeof delta === 'number';
@@ -288,11 +459,17 @@ export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: I
       </dt>
       {loading ? (
         <dd className="wc-metric__value" aria-hidden="true">
-          <span className="wc-skeleton" style={{ display: 'block', width: '62%', height: 22, margin: '3px 0' }} />
+          <span className="wc-skeleton" style={{ display: 'block', width: '62%', height: size === 'lg' ? 28 : 22, margin: size === 'lg' ? '4px 0' : '3px 0' }} />
         </dd>
       ) : (
         <dd className={cx('wc-metric__value wc-stat__value', signValue !== undefined && signClass(signValue))}>{value}</dd>
       )}
+      {children !== undefined && children !== null && children !== false && !loading ? <dd className="wc-metric__body">{children}</dd> : null}
+      {loading && (loadingFoot ?? Boolean(hint || (delta !== undefined && delta !== null && delta !== ''))) ? (
+        <dd className="wc-metric__foot" aria-hidden="true">
+          <span className="wc-skeleton" style={{ display: 'block', width: '44%', height: 12 }} />
+        </dd>
+      ) : null}
       {!loading && ((delta !== undefined && delta !== null && delta !== '') || hint) ? (
         <dd className="wc-metric__foot wc-stat__hint">
           {delta !== undefined && delta !== null && delta !== '' ? (
@@ -311,7 +488,15 @@ export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: I
       ) : null}
     </>
   );
-  const cls = cx('wc-metric wc-stat', size === 'lg' && 'wc-metric--lg', to && 'wc-metric--link', className);
+  const cls = cx('wc-metric wc-stat', size === 'lg' && 'wc-metric--lg', (to || onClick) && 'wc-metric--link', selected && 'is-selected', className);
+  if (onClick && !to) {
+    return (
+      <div className={cls}>
+        <button type="button" className="wc-metric__link" aria-label={typeof label === 'string' ? label : undefined} aria-pressed={selected} onClick={onClick} />
+        {body}
+      </div>
+    );
+  }
   if (to) {
     return (
       <div className={cls}>
@@ -323,7 +508,11 @@ export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: I
   return <div className={cls}>{body}</div>;
 }
 
-/** Lays MetricCards out in an even row that wraps: <MetricRow columns={4}>…</MetricRow> */
+/**
+ * Lays MetricCards out in an even row: <MetricRow columns={4}>…</MetricRow>
+ * `columns` is the most there will be: fewer on a narrower screen, two on a phone.
+ * The row keeps 16px under it (none when it is the last thing in its container).
+ */
 export function MetricRow({ children, columns, className }) {
   return (
     <dl className={cx('wc-metricrow wc-statrow', className)} style={columns ? { '--wc-metric-cols': columns } : undefined}>
@@ -432,12 +621,15 @@ export function Section({ title, description, actions, className, children, ...r
  * ]} onStepClick={(id) => setStep(id)} />
  * Steps before `current` are complete (a tick); pass `onStepClick` to let the user go
  * back to them. A step with `error: true` is marked red. orientation: 'horizontal' | 'vertical'.
+ * `complete` marks every step done (the flow has finished: all ticks, none current).
  */
-export function Stepper({ steps, current, onStepClick, orientation = 'horizontal', label = 'Progress', className }) {
-  const at = Math.max(
-    0,
-    steps.findIndex((step) => step.id === current),
-  );
+export function Stepper({ steps, current, complete = false, onStepClick, orientation = 'horizontal', label = 'Progress', className }) {
+  const at = complete
+    ? steps.length
+    : Math.max(
+        0,
+        steps.findIndex((step) => step.id === current),
+      );
   return (
     <ol className={cx('wc-stepper', orientation === 'vertical' && 'wc-stepper--vertical', className)} aria-label={label}>
       {steps.map((step, index) => {

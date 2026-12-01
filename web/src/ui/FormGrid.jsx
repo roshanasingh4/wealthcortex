@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { cx } from './cx.js';
 import './fields.css';
 
@@ -13,6 +14,28 @@ export function FormGrid({ columns = 2, className, children }) {
   return (
     <div className={cx('wc-formgrid', className)} style={{ '--wc-formgrid-cols': columns }}>
       {children}
+    </div>
+  );
+}
+
+/**
+ * A row of labelled fields with a button at the end, lined up on the controls: a quick
+ * "add" row above a table, a filter that needs an Apply.
+ *
+ * <FormRow actions={<Button variant="primary" onClick={add}>Add holder</Button>}>
+ *   <Field label="Name"><TextInput … /></Field>
+ *   <Field label="Share" help="Percent"><NumberInput … /></Field>
+ * </FormRow>
+ *
+ * The buttons sit on the line of the inputs whether or not the fields have labels, help
+ * or errors under them. Fields share the width evenly; give one a `className` with a
+ * `flex` or `width` of your own to change that. It wraps on narrow screens.
+ */
+export function FormRow({ children, actions, className, ...rest }) {
+  return (
+    <div className={cx('wc-formrow', className)} {...rest}>
+      {children}
+      {actions ? <div className="wc-formrow__actions">{actions}</div> : null}
     </div>
   );
 }
@@ -47,24 +70,52 @@ export function FormSection({ title, description, actions, columns = 2, tone, cl
 }
 
 /**
- * The bar of form buttons. It sticks to the bottom of the page while the form scrolls.
+ * The bar of form buttons, placed straight after the last section of a form page.
  *
  * <FormActions start={<span className="muted">Unsaved changes</span>}>
  *   <LinkButton to="/r/brokers" variant="ghost">Cancel</LinkButton>
  *   <Button type="submit" variant="primary">Save broker</Button>
  * </FormActions>
  *
+ * On a form taller than the window it sticks to the bottom of the page as a full-width
+ * strip on the surface colour with a top border, so Save is always in reach. On a short
+ * form, or once the page is scrolled to its end, it rests directly under the last section
+ * as a plain row with a hairline above it. Its size is the same in both states, so nothing
+ * moves when it changes over.
+ *
  * Buttons are right-aligned with the primary one last. `start` sits at the left.
  * `sticky={false}` leaves it in the flow (inside a dialog or a card).
  * `wide` lets it span a full-width page instead of the 960px form column.
  */
 export function FormActions({ children, start, sticky = true, wide = false, className }) {
+  const sentinel = useRef(null);
+  const [stuck, setStuck] = useState(false);
+
+  // The bar is stuck while the marker placed after it is below the visible page.
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!sticky || !el || typeof IntersectionObserver !== 'function') return undefined;
+    const root = el.closest('.wc-shell__main, .wc-dialog__body');
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const bounds = entry.rootBounds;
+        setStuck(!entry.isIntersecting && (!bounds || entry.boundingClientRect.top >= bounds.bottom - 1));
+      },
+      { root: root || null, threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sticky]);
+
   return (
-    <div className={cx('wc-formactions', sticky && 'wc-formactions--sticky', wide && 'wc-formactions--wide', className)}>
-      <div className="wc-formactions__inner">
-        {start ? <div className="wc-formactions__start">{start}</div> : null}
-        <div className="wc-formactions__end">{children}</div>
+    <>
+      <div className={cx('wc-formactions', sticky && 'wc-formactions--sticky', sticky && stuck && 'is-stuck', wide && 'wc-formactions--wide', className)}>
+        <div className="wc-formactions__inner">
+          {start ? <div className="wc-formactions__start">{start}</div> : null}
+          <div className="wc-formactions__end">{children}</div>
+        </div>
       </div>
-    </div>
+      {sticky ? <span ref={sentinel} className="wc-formactions__sentinel" aria-hidden="true" /> : null}
+    </>
   );
 }

@@ -5,7 +5,7 @@ import { MoreHorizontal, Pencil, Plus, SearchX, Trash2 } from 'lucide-react';
 import { api, errorMessage, lookup } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
-import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, RefPicker, SearchInput, Skeleton, SkeletonTable, useToast } from '../ui';
+import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, RefPicker, RowCard, SearchInput, Skeleton, SkeletonTable, useToast } from '../ui';
 import { navIcon } from '../shell/navIcons.js';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
@@ -261,6 +261,19 @@ export function ResourceList() {
             ) : null}
           </DropdownMenu>
         )}
+        mobileCard={(row, { cell }) => {
+          // On a phone each row is a card: its name, its code, the approval badge, and the first few other columns.
+          const titleKey = columns.some((column) => column.key === resource.labelField) ? resource.labelField : columns.some((column) => column.key === 'name') ? 'name' : null;
+          const rest = columns.filter((column) => column.key !== titleKey && column.key !== 'code' && column.key !== 'approval_status');
+          return (
+            <RowCard
+              title={nameOf(row)}
+              subtitle={row.code && String(row.code) !== nameOf(row) ? <span className="mono">{row.code}</span> : null}
+              status={resource.approval && row.approval_status ? cell('approval_status') : null}
+              fields={rest.slice(0, 4).map((column) => ({ label: column.label, value: cell(column.key) }))}
+            />
+          );
+        }}
         empty={
           filtered
             ? { icon: SearchX, title: `No ${plural.toLowerCase()} match these filters`, description: 'Clear the search box or remove a filter.' }

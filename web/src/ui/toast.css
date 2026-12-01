@@ -2,8 +2,14 @@
 .wc-toasts {
   position: fixed;
   z-index: var(--z-toast);
-  right: var(--space-5);
-  bottom: var(--space-5);
+  /* Also undoes the browser's [popover] defaults: the stack is a top-layer popover. */
+  inset: auto var(--space-5) var(--space-5) auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -25,6 +31,9 @@
   line-height: 20px;
   box-shadow: var(--shadow-toast);
   pointer-events: auto;
+}
+
+.wc-toast.is-new {
   animation: wc-toast-in var(--ease-float);
 }
 
@@ -111,7 +120,6 @@
 
 @media (max-width: 560px) {
   .wc-toasts {
-    right: var(--space-4);
-    bottom: var(--space-4);
+    inset: auto var(--space-4) var(--space-4) auto;
   }
 }

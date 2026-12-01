@@ -21,6 +21,7 @@
   --bg-muted: #f2f2f2; /* pressed, selected row, skeleton, neutral badge */
   --surface: #ffffff; /* cards, inputs */
   --surface-raised: #ffffff; /* menus, popovers, dialogs */
+  --table-head: #fafafa; /* table header, group and total rows: a step off the surface they sit on */
 
   /* Lines */
   --border: #eaeaea; /* default hairline */
@@ -28,8 +29,8 @@
 
   /* Text */
   --text: #171717; /* primary */
-  --text-secondary: #666666; /* labels, descriptions */
-  --text-tertiary: #8f8f8f; /* placeholders, meta, decorative icons (not body copy) */
+  --text-secondary: #5c5c5c; /* labels, descriptions */
+  --text-tertiary: #6d6d6d; /* placeholders, meta, quiet icons: still AA (4.5:1) on every surface */
 
   /* Accent: focus, links, active and selected things */
   --accent: #5b5bd6;
@@ -52,7 +53,7 @@
   --negative-solid-hover: #b3222a;
   --negative-solid-text: #ffffff;
   --negative-ring: rgb(205 43 49 / 0.2);
-  --warning: #ad5700; /* pending, needs attention */
+  --warning: #aa5500; /* pending, needs attention */
   --warning-subtle: #fff4d5;
   --info: #0b68cb; /* informational */
   --info-subtle: #e6f4fe;
@@ -124,6 +125,7 @@
   --topbar-h: 48px;
   --page-pad: 24px;
   --content-max: 960px; /* forms and reading pages */
+  --card-pad: 16px; /* the inset of every card: Card, FormSection, metric cards */
 
   /* Motion */
   --ease: 120ms ease-out; /* hover and focus */
@@ -149,13 +151,14 @@
   --bg-muted: #1a1a1a;
   --surface: #111111;
   --surface-raised: #1a1a1a;
+  --table-head: #171717;
 
   --border: #262626;
   --border-strong: #3a3a3a;
 
   --text: #ededed;
   --text-secondary: #a1a1a1;
-  --text-tertiary: #7a7a7a;
+  --text-tertiary: #888888;
 
   --accent: #7c7cff;
   --accent-hover: #9a9aff;
@@ -171,8 +174,8 @@
   --positive-subtle: #10291d;
   --negative: #ff6369;
   --negative-subtle: #3b1219;
-  --negative-solid: #e5484d;
-  --negative-solid-hover: #f2555a;
+  --negative-solid: #d6373e;
+  --negative-solid-hover: #c62f37;
   --negative-solid-text: #ffffff;
   --negative-ring: rgb(255 99 105 / 0.28);
   --warning: #ffb224;
@@ -182,7 +185,7 @@
 
   --inverse: #ededed;
   --inverse-text: #171717;
-  --inverse-text-secondary: #666666;
+  --inverse-text-secondary: #5c5c5c;
   --inverse-border: #ededed;
   --inverse-positive: #18794e;
   --inverse-negative: #cd2b31;
@@ -213,13 +216,15 @@
     --bg-muted: #1a1a1a;
     --surface: #111111;
     --surface-raised: #1a1a1a;
+    --table-head: #171717;
+  --table-head: #171717;
 
     --border: #262626;
     --border-strong: #3a3a3a;
 
     --text: #ededed;
     --text-secondary: #a1a1a1;
-    --text-tertiary: #7a7a7a;
+    --text-tertiary: #888888;
 
     --accent: #7c7cff;
     --accent-hover: #9a9aff;
@@ -235,8 +240,8 @@
     --positive-subtle: #10291d;
     --negative: #ff6369;
     --negative-subtle: #3b1219;
-    --negative-solid: #e5484d;
-    --negative-solid-hover: #f2555a;
+    --negative-solid: #d6373e;
+    --negative-solid-hover: #c62f37;
     --negative-solid-text: #ffffff;
     --negative-ring: rgb(255 99 105 / 0.28);
     --warning: #ffb224;
@@ -246,17 +251,14 @@
 
     --inverse: #ededed;
     --inverse-text: #171717;
-    --inverse-text-secondary: #666666;
+    --inverse-text-secondary: #5c5c5c;
     --inverse-border: #ededed;
     --inverse-positive: #18794e;
     --inverse-negative: #cd2b31;
     --inverse-info: #0b68cb;
-  --inverse-positive: #18794e;
-  --inverse-negative: #cd2b31;
-  --inverse-info: #0b68cb;
 
     --chart-1: var(--accent);
-  --chart-2: #0ac5b3;
+    --chart-2: #0ac5b3;
     --chart-3: #ff6369;
     --chart-4: #ffb224;
     --chart-5: #bf7af0;

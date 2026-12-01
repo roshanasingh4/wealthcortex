@@ -42,21 +42,72 @@
 }
 
 .wc-ref__list {
-  position: absolute;
   z-index: var(--z-popover);
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 100%;
-  max-width: min(440px, 90vw);
   max-height: 272px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
   padding: 4px;
   border: 1px solid var(--float-border);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
+  color: var(--text);
   font-size: var(--fs-13);
+  font-weight: 400;
+  text-align: left;
   box-shadow: var(--shadow-menu);
   animation: wc-float-in var(--ease-float);
+}
+
+/* RefPicker: fixed, in the top layer, placed by useFloating (which also sets min-width
+   to the field's width and a max-height when there is little room). */
+.wc-ref__list[data-floating] {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 16px));
+}
+
+.wc-ref__list[data-floating][data-side='top'] {
+  animation-name: wc-float-in-up;
+}
+
+/* A list written by hand with these classes (SearchPicker in the transactions module)
+   has no script positioning it. It hangs under its field... */
+.wc-ref__list:not([data-floating]) {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 100%;
+  max-width: min(440px, 90vw);
+}
+
+/* ...and where the browser has CSS anchor positioning it gets the same behaviour as the
+   scripted one: fixed against the viewport so nothing clips it, flipping above the field
+   when there is no room below, and no taller than the room it has. */
+@supports (anchor-name: --wc-ref) and (position-try-fallbacks: flip-block) {
+  .wc-ref:has(> .wc-ref__list:not([data-floating])) {
+    anchor-name: --wc-ref;
+    anchor-scope: --wc-ref;
+  }
+
+  .wc-ref__list:not([data-floating]) {
+    position: fixed;
+    position-anchor: --wc-ref;
+    inset: auto;
+    top: calc(anchor(bottom) + 4px);
+    left: anchor(left);
+    min-width: anchor-size(width);
+    max-width: min(440px, calc(100vw - 16px));
+    max-height: min(272px, calc(100dvh - 16px));
+    position-try-fallbacks: --wc-ref-above;
+    position-visibility: anchors-visible;
+  }
+
+  @position-try --wc-ref-above {
+    top: auto;
+    bottom: calc(anchor(top) + 4px);
+  }
 }
 
 .wc-ref__option,

@@ -67,6 +67,7 @@ import {
   seriesColor,
   useToast,
 } from '../ui';
+import { Patterns } from './StyleGuidePatterns.jsx';
 import './styleguide.css';
 
 // The living reference for the design system: every component, in its states, with the
@@ -918,6 +919,7 @@ const SECTIONS = [
   { id: 'feedback', label: 'Status and feedback', render: Feedback },
   { id: 'numbers', label: 'Numbers', render: Numbers },
   { id: 'charts', label: 'Charts', render: Charts },
+  { id: 'patterns', label: 'Patterns', render: () => <Patterns Demo={Demo} Row={Row} /> },
 ];
 
 /** The living style guide, at /styleguide. Linked from the user menu for administrators. */

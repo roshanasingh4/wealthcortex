@@ -1,13 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChartLine, CirclePlay, Clock, CornerDownLeft, Crosshair, FilePlus2, FileText, Plus, Search, SunMoon, Upload, User, Users, UsersRound, Wallet } from 'lucide-react';
+import { ChartLine, ChevronRight, CirclePlay, Clock, CornerDownLeft, Crosshair, FilePlus2, FileText, Keyboard, Plus, Search, SearchX, SunMoon, Upload, User, Users, UsersRound, Wallet } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { scopeKind, useCoverage } from '../lib/coverage.jsx';
 import { humanize } from '../lib/format.js';
 import { useTheme } from '../lib/theme.jsx';
 import { Highlight, Kbd, Spinner, useToast } from '../ui';
+import { trapTab } from '../ui/focus.js';
 import { useNav } from './nav.js';
 import { navIcon } from './navIcons.js';
+import { openShortcuts } from './shortcutsBus.js';
 
 // The command menu: one input that reaches every page, the common actions, clients and
 // securities. Cmd/Ctrl+K or "/" opens it; so does the Search button in the sidebar.
@@ -151,15 +153,25 @@ function CommandMenu({ onClose }) {
 
   useEffect(() => {
     const el = dialogRef.current;
+    // Whatever had focus gets it back when the menu closes without going anywhere.
+    const opener = document.activeElement;
     if (el && !el.open) {
       if (typeof el.showModal === 'function') el.showModal();
       else el.setAttribute('open', '');
     }
+    // autoFocus runs before the dialog is open, where a closed dialog cannot take focus.
+    const input = el && el.querySelector('.wc-cmd__input');
+    if (input && document.activeElement !== input) input.focus();
+    return () => {
+      if (opener && opener !== document.body && typeof opener.focus === 'function' && document.contains(opener)) opener.focus({ preventScroll: true });
+    };
   }, []);
 
-  const q = query.trim();
-  const searchQ = useDebounced(q, 180);
-  const searching = searchQ.length >= 2;
+  // A leading ">" narrows the menu to actions: "> import".
+  const actionsOnly = query.trimStart().startsWith('>');
+  const q = actionsOnly ? query.trimStart().slice(1).trim() : query.trim();
+  const searchQ = useDebounced(actionsOnly ? '' : q, 180);
+  const searching = !actionsOnly && searchQ.length >= 2;
   const clients = useSearch('/clients/search', searchQ, searching);
   const securities = useSearch('/securities/search', searchQ, searching);
 
@@ -179,6 +191,7 @@ function CommandMenu({ onClose }) {
       { id: 'action:report', kind: 'action', label: 'Run a report', to: '/reports', icon: FileText, keywords: 'statement export pdf' },
       { id: 'action:add-client', kind: 'action', label: 'Add client', to: '/clients', icon: Plus, keywords: 'new family owner account' },
       { id: 'action:add-security', kind: 'action', label: 'Add security', to: '/securities/new', icon: ChartLine, keywords: 'new share bond fund instrument' },
+      { id: 'action:shortcuts', kind: 'action', label: 'Keyboard shortcuts', icon: Keyboard, keywords: 'keys hotkeys help', run: openShortcuts },
       { id: 'action:theme', kind: 'action', label: 'Toggle theme', hint: resolved === 'dark' ? 'Switch to light' : 'Switch to dark', icon: SunMoon, keywords: 'dark light mode appearance', run: toggleTheme, keepOpen: true },
     ],
     [resolved, toggleTheme],
@@ -194,6 +207,11 @@ function CommandMenu({ onClose }) {
         .map((entry) => entry.item);
 
     const out = [];
+    if (actionsOnly) {
+      const hits = q ? rank(actions, actions.length) : actions;
+      if (hits.length) out.push({ title: 'Actions', items: hits });
+      return out;
+    }
     if (!q) {
       if (recent.length) out.push({ title: 'Recent', items: recent.map((item) => ({ ...item, id: `recent:${item.id}`, recentOf: item.id, icon: item.kind === 'page' ? navIcon(item.to) : item.kind === 'security' ? ChartLine : item.kind === 'client' ? Users : Clock })) });
       out.push({ title: 'Actions', items: actions });
@@ -222,13 +240,13 @@ function CommandMenu({ onClose }) {
       });
     }
     return out;
-  }, [q, pages, actions, recent, searching, searchQ, clients, securities]);
+  }, [q, actionsOnly, pages, actions, recent, searching, searchQ, clients, securities]);
 
   const flat = useMemo(() => sections.flatMap((section) => section.items), [sections]);
 
   useEffect(() => {
     setActive(0);
-  }, [q]);
+  }, [q, actionsOnly]);
 
   useEffect(() => {
     if (active >= flat.length) setActive(Math.max(0, flat.length - 1));
@@ -268,7 +286,11 @@ function CommandMenu({ onClose }) {
   };
 
   const onKeyDown = (e) => {
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'Escape') {
+      // The dialog's own cancel does this in browsers; do it here too so that it never depends on it.
+      e.preventDefault();
+      onClose();
+    } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => (flat.length ? (i + 1) % flat.length : 0));
     } else if (e.key === 'ArrowUp') {
@@ -295,6 +317,8 @@ function CommandMenu({ onClose }) {
       ref={dialogRef}
       className="wc-cmd"
       aria-label="Command menu"
+      aria-modal="true"
+      onKeyDown={(e) => trapTab(e, dialogRef.current)}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -311,10 +335,13 @@ function CommandMenu({ onClose }) {
             type="text"
             role="combobox"
             aria-expanded="true"
+            aria-haspopup="listbox"
+            aria-autocomplete="list"
             aria-controls={listId}
             aria-activedescendant={current ? `${listId}-${active}` : undefined}
             aria-label="Search pages, actions, clients and securities"
-            placeholder="Search pages, actions, clients, securities…"
+            aria-describedby={`${listId}-hint`}
+            placeholder="Search pages, clients and securities, or type > for actions"
             autoComplete="off"
             spellCheck={false}
             autoFocus
@@ -322,6 +349,7 @@ function CommandMenu({ onClose }) {
             onChange={(e) => setQuery(e.target.value)}
           />
           {loading ? <Spinner size="sm" label="Searching" hideLabel /> : null}
+          {actionsOnly ? <span className="wc-cmd__mode">Actions only</span> : null}
           <Kbd>Esc</Kbd>
         </div>
         <div className="wc-cmd__list" id={listId} ref={listRef} role="listbox" aria-label="Results">
@@ -363,19 +391,27 @@ function CommandMenu({ onClose }) {
             </div>
           ))}
           {!flat.length ? (
-            <p className="wc-cmd__empty" role="status">
-              {loading ? 'Searching…' : `Nothing matches "${q}". Try a page name, a client or an ISIN.`}
-            </p>
+            loading ? (
+              <p className="wc-cmd__empty" role="status">
+                Searching…
+              </p>
+            ) : (
+              <div className="wc-cmd__empty" role="status">
+                <SearchX size={24} strokeWidth={1.25} aria-hidden="true" />
+                <p className="wc-cmd__emptytitle">{actionsOnly ? `No action matches "${q}"` : `Nothing matches "${q}"`}</p>
+                <p>{actionsOnly ? 'Remove the > to search pages, clients and securities as well.' : 'Try a page name, a client name or code, or an ISIN. Clients and securities are searched from two letters.'}</p>
+              </div>
+            )
           ) : null}
         </div>
-        <div className="wc-cmd__foot" aria-hidden="true">
+        <div className="wc-cmd__foot" id={`${listId}-hint`}>
           <span>
-            <Kbd>↑</Kbd>
-            <Kbd>↓</Kbd> to move
+            <Kbd aria-label="Up">↑</Kbd>
+            <Kbd aria-label="Down">↓</Kbd> to move
           </span>
           <span>
             <Kbd>
-              <CornerDownLeft size={10} strokeWidth={2} />
+              <CornerDownLeft size={10} strokeWidth={2} aria-label="Enter" />
             </Kbd>{' '}
             {current && current.primary ? current.primary.toLowerCase() : current && current.run ? 'to run' : 'to open'}
           </span>
@@ -384,8 +420,16 @@ function CommandMenu({ onClose }) {
               <Kbd>{isMac ? '⌘↵' : 'Ctrl ↵'}</Kbd> {current.secondary.toLowerCase()}
             </span>
           ) : null}
+          {!actionsOnly ? (
+            <span>
+              <Kbd>
+                <ChevronRight size={10} strokeWidth={2.5} aria-label="greater than" />
+              </Kbd>{' '}
+              actions only
+            </span>
+          ) : null}
           <span className="wc-cmd__footend">
-            <Kbd>{COMMAND_KEY}</Kbd> anywhere
+            <Kbd>Esc</Kbd> to close
           </span>
         </div>
       </div>

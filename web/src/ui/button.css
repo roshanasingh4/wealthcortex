@@ -149,6 +149,26 @@
   width: var(--control-h-sm);
 }
 
+/* 20px, for a chevron inside a row. The target stays 28px (40px on touch screens). */
+.wc-btn--icon.wc-btn--xs {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+}
+
+.wc-btn--icon.wc-btn--xs::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+@media (pointer: coarse) {
+  .wc-btn--icon.wc-btn--xs::after {
+    inset: -10px;
+  }
+}
+
 /* A button that reads as a link inside a sentence. */
 .wc-linkbtn {
   padding: 0;

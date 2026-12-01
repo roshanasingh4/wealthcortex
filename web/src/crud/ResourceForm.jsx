@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { SearchX } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowUpRight, SearchX } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { useFirmContext } from '../lib/firm.jsx';
 import { formatDateTime } from '../lib/format.js';
+import { safeReturnPath } from '../lib/returnTo.js';
 import {
   Banner,
   Button,
@@ -26,10 +27,12 @@ import {
   Select,
   Skeleton,
   StatusBadge,
+  Switch,
   Textarea,
   TextInput,
   useToast,
 } from '../ui';
+import { groupFields } from './fieldGroups.js';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
 
@@ -96,7 +99,11 @@ export function toPayload(fields, values) {
   return { body, errors };
 }
 
-export function ResourceControl({ field, value, onChange, disabled, refLabel }) {
+/**
+ * The control for one field of a resource, by its type.
+ * `switches` renders booleans as a Switch instead of a Checkbox (the generic form does).
+ */
+export function ResourceControl({ field, value, onChange, disabled, refLabel, switches = false }) {
   switch (field.type) {
     case 'textarea':
       return <Textarea value={value} onChange={onChange} disabled={disabled} rows={4} />;
@@ -109,7 +116,11 @@ export function ResourceControl({ field, value, onChange, disabled, refLabel }) 
     case 'date':
       return <DateInput value={value} onChange={onChange} disabled={disabled} />;
     case 'boolean':
-      return <Checkbox checked={value} onChange={onChange} disabled={disabled} label={field.label || field.name} />;
+      return switches ? (
+        <Switch checked={value} onChange={onChange} disabled={disabled} label={field.label || field.name} description={field.help} />
+      ) : (
+        <Checkbox checked={value} onChange={onChange} disabled={disabled} label={field.label || field.name} />
+      );
     case 'select':
       return <Select value={value} onChange={onChange} disabled={disabled} options={field.options || []} placeholder={field.required ? 'Choose one' : 'None'} />;
     case 'ref':
@@ -138,13 +149,12 @@ export function queryDefaults(fields, searchParams) {
 
 /** `?return_to=/clients` sends the user back there after saving, cancelling or deleting. In-app paths only. */
 export function returnPath(searchParams, fallback) {
-  const to = searchParams.get('return_to');
-  return to && to.startsWith('/') && !to.startsWith('//') ? to : fallback;
+  return safeReturnPath(searchParams.get('return_to'), fallback);
 }
 
 /**
  * Create / edit screen for any CRUD resource, at /r/:resource/new and /r/:resource/:id:
- * the fields in form sections, a sticky footer with Cancel and Save, the record history
+ * the fields in titled form sections (see fieldGroups.js), a sticky footer with Cancel and Save, the record history
  * beside the form, an approval banner for maker-checker records, and delete in a danger
  * zone at the foot. Handles validation details from the server.
  * A new row can be prefilled from the query string (see `queryDefaults`), and
@@ -153,7 +163,7 @@ export function returnPath(searchParams, fallback) {
 export function ResourceForm() {
   const { resource: name, id } = useParams();
   const isNew = id === undefined;
-  const { resource, isLoading: metaLoading, error: metaError, refetch: refetchMeta } = useResourceMeta(name);
+  const { resource, resources, isLoading: metaLoading, error: metaError, refetch: refetchMeta } = useResourceMeta(name);
   const { user } = useAuth();
   const firm = useFirmContext();
   const toast = useToast();
@@ -315,18 +325,36 @@ export function ResourceForm() {
     const wide = field.type === 'textarea' || field.type === 'json';
     const disabled = !canWrite || Boolean(field.readOnly) || save.isPending;
     const base = field.name.replace(/_id$/, '');
-    const refLabel = field.type === 'ref' && row && String(row[field.name]) === String(values[field.name]) ? row[`${field.name}_label`] ?? row[`${base}_label`] ?? row[`${base}_name`] : undefined;
+    const value = values[field.name];
+    const isBoolean = field.type === 'boolean';
+    const refLabel = field.type === 'ref' && row && String(row[field.name]) === String(value) ? row[`${field.name}_label`] ?? row[`${base}_label`] ?? row[`${base}_name`] : undefined;
+    // A picked record can be opened (in a new tab, so that nothing typed here is lost).
+    const canOpen = field.type === 'ref' && !blank(value) && resources.some((item) => item.name === field.resource);
+    const fieldLabel = field.label || field.name;
     return (
-      <Field key={field.name} label={field.type === 'boolean' ? null : field.label || field.name} required={Boolean(field.required) && field.type !== 'boolean' && !disabled} help={field.help} error={errors[field.name]} span={wide ? 'full' : undefined}>
-        <ResourceControl field={field} value={values[field.name]} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} />
+      <Field
+        key={field.name}
+        label={isBoolean ? null : fieldLabel}
+        required={Boolean(field.required) && !isBoolean && !disabled}
+        help={isBoolean ? undefined : field.help}
+        error={errors[field.name]}
+        span={wide ? 'full' : undefined}
+        action={
+          canOpen ? (
+            <Link className="wc-crud__open" to={`/r/${field.resource}/${value}`} target="_blank" rel="noopener" aria-label={`Open ${fieldLabel.toLowerCase()} in a new tab`}>
+              Open
+              <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
+            </Link>
+          ) : undefined
+        }
+      >
+        <ResourceControl field={field} value={value} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} switches />
       </Field>
     );
   };
 
-  // Short fields first, then the long free-text ones in a section of their own.
-  const isLong = (field) => field.type === 'textarea' || field.type === 'json';
-  const mainFields = shown.filter((field) => !isLong(field));
-  const longFields = shown.filter(isLong);
+  // Titled sections: the server's own when it names them, else grouped by what the fields are.
+  const sections = groupFields(shown, { label, description: resource.description });
   const formId = `wc-resource-${name}`;
 
   return (
@@ -376,14 +404,11 @@ export function ResourceForm() {
 
       <div className={row ? 'wc-crud__layout wc-crud__layout--aside' : 'wc-crud__layout'}>
         <form id={formId} onSubmit={submit} noValidate className="wc-crud__form">
-          <FormSection title="Details" description={resource.description || `What identifies this ${lower} and how it behaves.`}>
-            {mainFields.map(renderField)}
-          </FormSection>
-          {longFields.length ? (
-            <FormSection title="Notes and extra data" description="Free text and structured values kept with the record.">
-              {longFields.map(renderField)}
+          {sections.map((section) => (
+            <FormSection key={section.key} title={section.title} description={section.description}>
+              {section.fields.map(renderField)}
             </FormSection>
-          ) : null}
+          ))}
           {canWrite && !isNew ? (
             <FormSection
               tone="danger"

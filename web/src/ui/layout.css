@@ -39,6 +39,23 @@
   min-height: var(--control-h);
 }
 
+.wc-pagehead__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.wc-pagehead__avatar {
+  display: inline-flex;
+  flex: none;
+}
+
 .wc-pagehead__titleline h1 {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -139,10 +156,16 @@
 
 .wc-filterbar__filters {
   display: flex;
+  flex: 1;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+}
+
+/* After a card, a table, a banner or a row of metrics the bar keeps its distance by itself. */
+:is(.wc-card, .wc-table-frame, .wc-table-wrap, .wc-banner, .wc-formsection, .wc-empty) + .wc-filterbar {
+  margin-top: var(--space-4);
 }
 
 .wc-filterbar__actions {
@@ -251,14 +274,60 @@
   color: var(--text);
 }
 
-/* Tabs: underline */
+/* Tabs: underline. The strip holds the tabs that fit; the rest are in the "More" menu. */
 .wc-tabs {
   display: flex;
+  align-items: stretch;
   gap: var(--space-5);
-  overflow-x: auto;
-  scrollbar-width: none;
+  min-width: 0;
   border-bottom: 1px solid var(--border);
   margin-bottom: var(--space-4);
+}
+
+.wc-tabs__list {
+  display: flex;
+  flex: 1;
+  gap: var(--space-5);
+  min-width: 0;
+  /* Clip sideways while the tabs are being measured, but leave room for the focus ring and the underline. */
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.wc-tabs--scroll .wc-tabs__list {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wc-tabs > .wc-popover-anchor {
+  flex: none;
+}
+
+.wc-tabs__more {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  margin-bottom: -1px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--ease);
+}
+
+.wc-tabs__more:hover,
+.wc-tabs__more[aria-expanded='true'] {
+  color: var(--text);
+}
+
+.wc-tabs__more:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
 }
 
 .wc-tabs__tab {
@@ -357,16 +426,78 @@
 }
 
 @media (max-width: 720px) {
-  .wc-kv {
+  .wc-kv:not(.wc-kv--rows) {
     grid-template-columns: repeat(min(var(--wc-kv-cols, 2), 2), minmax(0, 1fr));
   }
 }
 
-/* Metric cards */
+/*
+ * Metric cards. With `columns` the row has that many equal columns on a wide screen;
+ * without it, as many 200px-or-wider cards as fit. Under 1100px a fixed count is capped
+ * at three, under 900px at two, and on a phone the row is always a two-column grid (an
+ * odd card out spans the row), so five figures never squeeze into one line.
+ */
 .wc-metricrow {
   display: grid;
   grid-template-columns: repeat(var(--wc-metric-cols, auto-fit), minmax(min(100%, 200px), 1fr));
   gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.wc-metricrow:last-child {
+  margin-bottom: 0;
+}
+
+.wc-metricrow[style*='--wc-metric-cols'] {
+  grid-template-columns: repeat(var(--wc-metric-cols), minmax(0, 1fr));
+}
+
+@media (max-width: 1100px) {
+  .wc-metricrow[style*='--wc-metric-cols'] {
+    grid-template-columns: repeat(min(var(--wc-metric-cols), 3), minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .wc-metricrow[style*='--wc-metric-cols'] {
+    grid-template-columns: repeat(min(var(--wc-metric-cols), 2), minmax(0, 1fr));
+  }
+}
+
+/* On a phone the row decides, whatever a page's own grid says for wider screens. */
+@media (max-width: 639.98px) {
+  .wc-metricrow.wc-metricrow {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: var(--space-2);
+  }
+
+  .wc-metricrow.wc-metricrow > * {
+    grid-column: auto !important;
+  }
+
+  .wc-metricrow.wc-metricrow > :last-child:nth-child(odd) {
+    grid-column: 1 / -1 !important;
+  }
+
+  .wc-metricrow .wc-metric {
+    padding: var(--space-3);
+  }
+
+  .wc-metricrow .wc-metric__value {
+    font-size: var(--fs-16);
+    line-height: 24px;
+  }
+
+  .wc-metricrow .wc-metric--lg .wc-metric__value {
+    font-size: var(--fs-20);
+    line-height: 28px;
+  }
+}
+
+@media (max-width: 319.98px) {
+  .wc-metricrow.wc-metricrow {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 
 .wc-metric {
@@ -411,6 +542,11 @@
   letter-spacing: -0.02em;
 }
 
+.wc-metric__body {
+  margin-top: var(--space-2);
+  min-width: 0;
+}
+
 .wc-metric__foot {
   display: flex;
   align-items: center;
@@ -434,6 +570,60 @@
   border-color: var(--border-strong);
 }
 
+/* A card that is a choice (`onClick`): the selected one takes the accent. */
+.wc-metric__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.wc-metric.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* Inside a card the stepper is the card's content, not a block above something. */
+.wc-card .wc-stepper:last-child,
+.wc-card__body > .wc-stepper:only-child {
+  margin-bottom: 0;
+}
+
+/* A chip that only shows what is set, and a chip that is a switch */
+.wc-chip--static .wc-chip__main {
+  cursor: default;
+}
+
+.wc-chip__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.wc-chip.is-pressed {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-subtle);
+}
+
+.wc-chip.is-pressed .wc-chip__main,
+.wc-chip.is-pressed .wc-chip__label {
+  color: var(--text);
+}
+
+.wc-chip.is-pressed .wc-chip__count {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 .wc-metric__link {
   position: absolute;
   inset: 0;
@@ -449,14 +639,16 @@
 }
 
 .wc-card--padded {
-  padding: var(--space-4);
+  padding: var(--card-pad);
 }
 
 .wc-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  /* Wide actions go under the title on a narrow card instead of squeezing it. */
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
   min-height: 48px;
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
 }
@@ -466,7 +658,12 @@
 }
 
 .wc-card__titles {
+  flex: 1 1 160px;
   min-width: 0;
+}
+
+.wc-card__actions {
+  max-width: 100%;
 }
 
 .wc-card__title {
@@ -496,7 +693,7 @@
 }
 
 .wc-card__body {
-  padding: var(--space-4);
+  padding: var(--card-pad);
 }
 
 .wc-card__head + .wc-card__body {

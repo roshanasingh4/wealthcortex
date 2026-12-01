@@ -1,8 +1,13 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
 import { CoverageProvider } from '../lib/coverage.jsx';
+import { setBreadcrumb } from '../ui/pageTitle.js';
 import { CommandMenuProvider } from './CommandMenu.jsx';
+import { ErrorBoundary } from './ErrorBoundary.jsx';
+import { PageSkeleton } from './PageSkeleton.jsx';
+import { TopProgress } from './TopProgress.jsx';
+import { Shortcuts } from './Shortcuts.jsx';
 import { Sidebar } from './Sidebar.jsx';
 import { TopBar } from './TopBar.jsx';
 import './shell.css';
@@ -20,10 +25,14 @@ export function AppShell() {
     setDrawer(false);
   }, [location.pathname]);
 
-  // A new page starts at the top.
+  // A new page starts at the top, without the last page's breadcrumb or tab title.
   useEffect(() => {
     const main = document.getElementById('wc-main');
     if (main && typeof main.scrollTo === 'function') main.scrollTo(0, 0);
+    return () => {
+      setBreadcrumb('');
+      document.title = 'WealthCortex';
+    };
   }, [location.pathname]);
 
   useEffect(() => {
@@ -44,11 +53,18 @@ export function AppShell() {
           {drawer ? <div className="wc-shell__scrim" onClick={() => setDrawer(false)} /> : null}
           <div className="wc-shell__body">
             <TopBar onMenu={() => setDrawer((v) => !v)} menuOpen={drawer} />
+            <TopProgress />
             <main id="wc-main" className="wc-shell__main" tabIndex={-1}>
-              <Outlet />
+              {/* A page that fails to draw leaves the frame standing; going elsewhere clears it. */}
+              <ErrorBoundary inline resetKey={location.pathname}>
+                <Suspense fallback={<PageSkeleton />}>
+                  <Outlet />
+                </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
         </div>
+        <Shortcuts />
       </CommandMenuProvider>
     </CoverageProvider>
   );

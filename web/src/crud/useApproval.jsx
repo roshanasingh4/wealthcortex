@@ -17,7 +17,7 @@ import './crud.css';
  *   ...
  *   {approval.dialog}
  */
-export function useApproval({ resource, row, label, onDone }) {
+export function useApproval({ resource, row, label, onDone, approveVariant = 'primary' }) {
   const { user } = useAuth();
   const firm = useFirmContext();
   const toast = useToast();
@@ -55,13 +55,15 @@ export function useApproval({ resource, row, label, onDone }) {
       <Button onClick={() => setAsking(true)} disabled={decide.isPending}>
         Reject
       </Button>
-      <Button variant="primary" onClick={() => decide.mutate({ action: 'approve' })} busy={decide.isPending && !asking}>
+      <Button variant={approveVariant} onClick={() => decide.mutate({ action: 'approve' })} busy={decide.isPending && !asking}>
         Approve
       </Button>
     </>
   ) : null;
 
-  const notices = (
+  // Nothing to say is null, not an empty wrapper, so `{approval.notices}` leaves no gap behind.
+  const hasNotice = (status === 'pending' && (isMaker || !isChecker)) || status === 'rejected' || Boolean(failure);
+  const notices = !hasNotice ? null : (
     <div className="wc-crud__notices">
       {status === 'pending' && isChecker && isMaker ? <Banner tone="warning">You made the latest change to this {lower}, so a different checker has to approve it.</Banner> : null}
       {status === 'pending' && !isChecker ? <Banner tone="warning">This {lower} is waiting for a checker. It is not used in processing until it is approved.</Banner> : null}

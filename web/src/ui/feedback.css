@@ -235,6 +235,34 @@
   margin-top: var(--space-2);
 }
 
+.wc-banner--wide {
+  max-width: none;
+}
+
+/* A stack spaces its banners with a gap, so the sibling margin above would double it.
+   The same goes for the notices wrapper of the generic forms. */
+.wc-bannerstack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: var(--content-max);
+  margin-bottom: var(--space-4);
+}
+
+.wc-bannerstack:empty {
+  display: none;
+}
+
+.wc-bannerstack--wide,
+.wc-bannerstack > .wc-banner {
+  max-width: none;
+}
+
+.wc-bannerstack > .wc-banner + .wc-banner,
+.wc-bannerstack > * + * {
+  margin-top: 0;
+}
+
 .wc-banner--warning {
   --banner-fg: var(--warning);
   --banner-bg: var(--warning-subtle);

@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { ChevronsUpDown, KeyRound, LogOut, Monitor, Moon, Palette, Sun } from 'lucide-react';
+import { ChevronsUpDown, Keyboard, KeyRound, LogOut, Monitor, Moon, Palette, Sun } from 'lucide-react';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { humanize } from '../lib/format.js';
 import { useTheme } from '../lib/theme.jsx';
 import { Avatar, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, Tooltip } from '../ui';
 import { ChangePassword } from './ChangePassword.jsx';
+import { openShortcuts } from './shortcutsBus.js';
 
 /**
  * The signed-in user at the bottom of the sidebar: avatar, name and role, and a menu
- * with Change password, the theme choice, the style guide (administrators) and Sign out.
+ * with Change password, Keyboard shortcuts, the theme choice, the style guide (administrators) and Sign out.
  */
 export function UserMenu({ rail = false, onNavigate }) {
   const { user, logout } = useAuth();
@@ -49,6 +50,9 @@ export function UserMenu({ rail = false, onNavigate }) {
         <MenuSeparator />
         <MenuItem icon={KeyRound} onSelect={() => setChanging(true)}>
           Change password
+        </MenuItem>
+        <MenuItem icon={Keyboard} shortcut="?" onSelect={openShortcuts}>
+          Keyboard shortcuts
         </MenuItem>
         <MenuSeparator />
         <MenuLabel>Theme</MenuLabel>

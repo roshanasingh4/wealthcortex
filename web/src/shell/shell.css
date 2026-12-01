@@ -47,12 +47,6 @@
   color: var(--primary-text);
 }
 
-.wc-boot {
-  display: grid;
-  place-items: center;
-  min-height: 100dvh;
-}
-
 /* Sidebar */
 .wc-sidebar {
   display: flex;
@@ -252,6 +246,45 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The count at the end of the Approvals and Alerts links. It is placed at the right
+   edge, so the label does not move when the number arrives. */
+.wc-sidebar__count {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.wc-sidebar.is-rail .wc-sidebar__link {
+  position: relative;
+}
+
+.wc-sidebar.is-rail .wc-sidebar__count {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-subtle);
+}
+
+.wc-sidebar.is-rail .wc-sidebar__count > [aria-hidden] {
+  display: none;
 }
 
 .wc-sidebar__note {
@@ -669,6 +702,70 @@
   color: var(--negative);
 }
 
+.wc-cov__recent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0 !important;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.wc-cov__recent h3 {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: var(--control-h-sm);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.wc-cov__recent ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wc-cov__recent li {
+  min-width: 0;
+}
+
+.wc-cov__recentitem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease);
+}
+
+.wc-cov__recentitem:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.wc-cov__recentkind {
+  flex: none;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.wc-dialog .wc-cov__recent {
+  margin: 0 calc(-1 * var(--space-6)) !important;
+}
+
 .wc-cov__foot {
   margin: 0 !important;
   padding: 10px var(--space-4);
@@ -850,9 +947,39 @@
 }
 
 .wc-cmd__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 44ch;
+  margin: 0 auto;
   padding: var(--space-8) var(--space-4);
   color: var(--text-secondary);
   text-align: center;
+  text-wrap: balance;
+}
+
+.wc-cmd__empty svg {
+  margin-bottom: var(--space-2);
+  color: var(--text-tertiary);
+}
+
+.wc-cmd__emptytitle {
+  color: var(--text);
+  font-size: var(--fs-14);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wc-cmd__mode {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .wc-cmd__foot {
@@ -985,5 +1112,135 @@
 
   .wc-pill {
     max-width: 104px;
+  }
+}
+
+/* The slim progress bar under the top bar while a page's data is on its way */
+.wc-topprogress {
+  position: relative;
+  z-index: var(--z-topbar);
+  flex: none;
+  height: 0;
+  pointer-events: none;
+}
+
+.wc-topprogress__bar {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 0;
+  height: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  opacity: 0;
+}
+
+/* It creeps towards the far side without ever arriving, then finishes when the data does. */
+.wc-topprogress.is-running .wc-topprogress__bar {
+  width: 88%;
+  opacity: 1;
+  transition:
+    width 8s cubic-bezier(0.1, 0.6, 0.2, 1),
+    opacity var(--ease);
+}
+
+.wc-topprogress.is-done .wc-topprogress__bar {
+  width: 100%;
+  opacity: 0;
+  transition:
+    width 160ms ease-out,
+    opacity 200ms ease-out 80ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wc-topprogress.is-running .wc-topprogress__bar {
+    width: 100%;
+    opacity: 0.6;
+  }
+}
+
+/* The hint shown after "g": where the next key goes */
+.wc-goto {
+  position: fixed;
+  z-index: var(--z-toast);
+  left: 50%;
+  bottom: var(--space-5);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  max-width: calc(100vw - 32px);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  translate: -50% 0;
+  animation: wc-fade-in var(--ease);
+}
+
+.wc-goto__lead {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.wc-goto__item,
+.wc-goto__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* Keyboard shortcuts dialog */
+.wc-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5) var(--space-8);
+}
+
+.wc-shortcuts__section h3 {
+  margin-bottom: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.wc-shortcuts__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: var(--control-h);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-13);
+}
+
+.wc-shortcuts__row:last-child {
+  border-bottom: 0;
+}
+
+.wc-shortcuts__row dd {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.wc-shortcuts__or {
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+}
+
+.wc-shortcuts__or:empty {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .wc-shortcuts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

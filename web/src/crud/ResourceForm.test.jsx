@@ -60,7 +60,7 @@ describe('ResourceForm', () => {
     expect(await screen.findByRole('heading', { name: 'New broker' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: /^Code/ })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: /^Name/ })).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Active' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeChecked();
     expect(screen.getByRole('combobox', { name: 'Exchange' })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Kind' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Full service' })).toBeInTheDocument();

@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, Inbox, Info, RotateCw, TriangleAlert, X } fro
 import { errorMessage } from '../lib/api.js';
 import { formatPct, humanize } from '../lib/format.js';
 import { Button } from './Button.jsx';
+import { Tooltip } from './overlay.jsx';
 import { cx } from './cx.js';
 import './feedback.css';
 
@@ -93,6 +94,7 @@ const TONES = {
   overdue: 'negative',
   unmatched: 'negative',
   breached: 'negative',
+  locked: 'negative',
   // neutral: over, with no judgement
   closed: 'neutral',
   cancelled: 'neutral',
@@ -103,7 +105,6 @@ const TONES = {
   inactive: 'neutral',
   suspended: 'neutral',
   archived: 'neutral',
-  locked: 'neutral',
   // info: in motion
   running: 'info',
   sent: 'info',
@@ -130,9 +131,20 @@ export function statusTone(status) {
  * <Badge tone="info">Beta</Badge>   <Badge tone="positive" dot>Live</Badge>   <Badge icon={Lock}>Read only</Badge>
  * tone: 'neutral' (default) | 'positive' | 'warning' | 'negative' | 'info' | 'accent'
  * variant: 'subtle' (default, tinted) | 'outline'
+ * tooltip: a sentence shown on hover and keyboard focus (the badge then takes focus);
+ * `title` also works for a plain browser tooltip.
  */
-export function Badge({ tone = 'neutral', dot = false, icon: Icon, variant = 'subtle', className, children, ...rest }) {
+export function Badge({ tone = 'neutral', dot = false, icon: Icon, variant = 'subtle', tooltip, className, children, ...rest }) {
   const resolved = OLD_TONES[tone] || tone;
+  if (tooltip) {
+    return (
+      <Tooltip content={tooltip}>
+        <Badge tone={tone} dot={dot} icon={Icon} variant={variant} className={className} tabIndex={0} {...rest}>
+          {children}
+        </Badge>
+      </Tooltip>
+    );
+  }
   return (
     <span className={cx('wc-badge', `wc-badge--${resolved}`, variant === 'outline' && 'wc-badge--outline', className)} {...rest}>
       {dot ? <span className="wc-badge__dot" aria-hidden="true" /> : null}
@@ -148,18 +160,22 @@ export function Badge({ tone = 'neutral', dot = false, icon: Icon, variant = 'su
  * active / approved / posted / done → positive, pending / draft / awaiting → warning,
  * rejected / failed / overdue → negative, closed / cancelled / reversed → neutral,
  * running / sent / verified → info. Unknown statuses are neutral.
- * `label` overrides the text; `tone` overrides the colour.
+ * `label` overrides the text. `tone` overrides the colour wherever the same word means
+ * something else ("open" is good for an account and a warning for an alert:
+ * <StatusBadge status="open" tone="warning" />).
+ * `tooltip` explains the status on hover and keyboard focus; `title` gives a plain browser tooltip.
  */
-export function StatusBadge({ status, label, tone, className }) {
+export function StatusBadge({ status, label, tone, tooltip, title, className }) {
   if (status === null || status === undefined || status === '') return null;
   const key = String(status).toLowerCase();
   const resolved = OLD_TONES[tone] || tone || statusTone(key);
-  return (
-    <span className={cx('wc-badge wc-status', `wc-badge--${resolved}`, `wc-status--${LEGACY_CLASS[resolved] || resolved}`, className)}>
+  const badge = (
+    <span className={cx('wc-badge wc-status', `wc-badge--${resolved}`, `wc-status--${LEGACY_CLASS[resolved] || resolved}`, className)} title={title} tabIndex={tooltip ? 0 : undefined}>
       <span className="wc-badge__dot wc-status__mark" aria-hidden="true" />
       {label || humanize(key)}
     </span>
   );
+  return tooltip ? <Tooltip content={tooltip}>{badge}</Tooltip> : badge;
 }
 
 /**
@@ -242,8 +258,21 @@ export function Avatar({ name, size = 24, square = false, className, title }) {
 }
 
 /** A key hint: <Kbd>⌘K</Kbd>   <Kbd>/</Kbd> */
-export function Kbd({ children, className }) {
-  return <kbd className={cx('wc-kbd', className)}>{children}</kbd>;
+export function Kbd({ children, className, ...rest }) {
+  return (
+    <kbd className={cx('wc-kbd', className)} {...rest}>
+      {children}
+    </kbd>
+  );
+}
+
+/**
+ * Several banners one under another, 8px apart, with the usual space under the last.
+ * It renders nothing when it has no banners, so `{cond ? <Banner /> : null}` children are fine.
+ * <BannerStack wide>{approval.notices}{error ? <Banner tone="error">…</Banner> : null}</BannerStack>
+ */
+export function BannerStack({ children, wide = false, className }) {
+  return <div className={cx('wc-bannerstack', wide && 'wc-bannerstack--wide', className)}>{children}</div>;
 }
 
 const BANNER_ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert, success: CircleCheck, neutral: Info };
@@ -255,11 +284,13 @@ const BANNER_ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert, s
  * </Banner>
  * tone: 'info' (default) | 'warning' | 'error' | 'success' | 'neutral'.
  * `onDismiss` adds a close button. Errors are announced (role="alert").
+ * A banner is no wider than the form column (960px); `wide` lets it span a full-width page.
+ * Several in a row: put them in a <BannerStack> (or any flex column with a gap).
  */
-export function Banner({ tone = 'info', title, children, actions, icon, onDismiss, className, role, ...rest }) {
+export function Banner({ tone = 'info', title, children, actions, icon, onDismiss, wide = false, className, role, ...rest }) {
   const Icon = icon || BANNER_ICONS[tone] || Info;
   return (
-    <div className={cx('wc-banner', `wc-banner--${tone}`, className)} role={role || (tone === 'error' ? 'alert' : 'note')} {...rest}>
+    <div className={cx('wc-banner', `wc-banner--${tone}`, wide && 'wc-banner--wide', className)} role={role || (tone === 'error' ? 'alert' : 'note')} {...rest}>
       <Icon className="wc-banner__icon" size={16} strokeWidth={1.75} aria-hidden="true" />
       <div className="wc-banner__body">
         {title ? <strong className="wc-banner__title">{title}</strong> : null}
@@ -278,16 +309,18 @@ export function Banner({ tone = 'info', title, children, actions, icon, onDismis
 /**
  * <ProgressBar value={7} max={12} label="Steps complete" showValue />
  * tone: 'accent' (default) | 'positive' | 'warning' | 'negative' | 'neutral'. size: 'md' | 'sm'.
+ * `hideLabel` draws the bare bar (in a table cell, under a metric): the label is still its
+ * accessible name.
  */
-export function ProgressBar({ value = 0, max = 100, label, showValue = false, tone = 'accent', size = 'md', className }) {
+export function ProgressBar({ value = 0, max = 100, label, showValue = false, hideLabel = false, tone = 'accent', size = 'md', className }) {
   const total = Number(max) || 0;
   const ratio = total > 0 ? Math.max(0, Math.min(1, Number(value) / total)) : 0;
   const pct = Math.round(ratio * 100);
   return (
     <div className={cx('wc-progress', `wc-progress--${tone}`, size === 'sm' && 'wc-progress--sm', className)}>
-      {label || showValue ? (
+      {(label && !hideLabel) || showValue ? (
         <div className="wc-progress__head">
-          {label ? <span className="wc-progress__label">{label}</span> : null}
+          {label && !hideLabel ? <span className="wc-progress__label">{label}</span> : null}
           {showValue ? <span className="wc-progress__value">{pct}%</span> : null}
         </div>
       ) : null}

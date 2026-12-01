@@ -22,11 +22,11 @@ export function Field({ label, help, error, required = false, optional = false, 
   const errorId = error ? `${id}-error` : undefined;
   const describedBy = [errorId, helpId].filter(Boolean).join(' ') || undefined;
   return (
-    <FieldContext.Provider value={{ id, describedBy, invalid: Boolean(error), required }}>
+    <FieldContext.Provider value={{ id, labelId: label ? `${id}-label` : undefined, describedBy, invalid: Boolean(error), required }}>
       <div className={cx('wc-field', span && `wc-field--span-${span}`, error && 'has-error', className)}>
         {label ? (
           <div className="wc-field__labelrow">
-            <label className="wc-field__label" htmlFor={id}>
+            <label className="wc-field__label" id={`${id}-label`} htmlFor={id}>
               {label}
               {/* Read as "(required)"; drawn as a red asterisk (see fields.css). */}
               {required ? <span className="wc-field__req"> (required)</span> : null}
@@ -59,7 +59,18 @@ export function useFieldProps({ id, invalid, ...rest } = {}) {
     ...rest,
     id: id ?? (field ? field.id : undefined),
     'aria-describedby': rest['aria-describedby'] ?? (field ? field.describedBy : undefined),
-    'aria-invalid': isInvalid || undefined,
+    // A caller's own aria-invalid (a grid cell that validates itself) is left alone.
+    'aria-invalid': rest['aria-invalid'] ?? (isInvalid || undefined),
     'aria-required': rest['aria-required'] ?? ((field && field.required) || undefined),
   };
+}
+
+/**
+ * The id of the surrounding Field's label, for a control that is a group and not one
+ * input (a segmented control, a date range): `aria-labelledby={useFieldLabelId()}`.
+ * Undefined outside a Field or when the Field has no label.
+ */
+export function useFieldLabelId() {
+  const field = useContext(FieldContext);
+  return field ? field.labelId : undefined;
 }
