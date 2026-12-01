@@ -1,0 +1,141 @@
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../../lib/api.js';
+import { formatMoney } from '../../lib/format.js';
+import { Button, Field, NumberInput, RefPicker } from '../../ui';
+import { workedExample } from './feeMath.js';
+import { rupees } from './util.js';
+
+const HEADINGS = {
+  management: { from: 'From value', to: 'To value', rate: 'Rate % a year' },
+  performance: { from: 'From excess return %', to: 'To excess return %', rate: 'Share of gain %' },
+  entry_load: { from: 'From deposit', to: 'To deposit', rate: 'Load %' },
+  exit_load: { from: 'Held from (days)', to: 'Held to (days)', rate: 'Load %' },
+};
+
+export const blankSlab = (component) => ({ component, asset_class_id: null, asset_class_name: null, from_value: '', to_value: '', rate_pct: '', distributor_share_pct: '' });
+
+/**
+ * Editable slab rows of one fee component.
+ * `slabs` is the template's whole slab list; this table shows and edits the rows of `component`
+ * and reports changes through onChange(nextWholeList). `problems` come from feeMath.slabProblems.
+ */
+export function SlabTable({ component, slabs, onChange, problems = [], byAssetClass = false, disabled = false, addLabel = 'Add slab' }) {
+  const head = HEADINGS[component];
+  const rows = slabs.map((slab, index) => ({ slab, index })).filter((r) => r.slab.component === component);
+  const set = (index, patch) => onChange(slabs.map((s, i) => (i === index ? { ...s, ...patch } : s)));
+  const remove = (index) => onChange(slabs.filter((_, i) => i !== index));
+  const add = () => {
+    const last = rows[rows.length - 1]?.slab;
+    onChange([...slabs, { ...blankSlab(component), from_value: last?.to_value || (rows.length ? '' : '0'), asset_class_id: last?.asset_class_id ?? null, asset_class_name: last?.asset_class_name ?? null }]);
+  };
+  const errorOf = (index, field) => problems.find((p) => p.index === index && p.field === field)?.message;
+  const cell = (index, field, label, slab, extra = {}) => (
+    <td>
+      <NumberInput aria-label={`${label}, slab ${rows.findIndex((r) => r.index === index) + 1}`} allowNegative={false} value={slab[field] ?? ''} disabled={disabled}
+        onChange={(v) => set(index, { [field]: v })} aria-invalid={errorOf(index, field) ? 'true' : undefined} {...extra} />
+      {errorOf(index, field) ? <p className="fees-slabs__error" role="alert">{errorOf(index, field)}</p> : null}
+    </td>
+  );
+  return (
+    <div className="stack">
+      <table className="fees-slabs">
+        <thead>
+          <tr>
+            {byAssetClass ? <th scope="col">Asset class</th> : null}
+            <th scope="col" className="is-right">{head.from}</th>
+            <th scope="col" className="is-right">{head.to}</th>
+            <th scope="col" className="is-right">{head.rate}</th>
+            <th scope="col" className="is-right">Distributor share %</th>
+            <th scope="col"><span className="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td className="fees-slabs__empty" colSpan={byAssetClass ? 6 : 5}>No slabs. Add one to charge this fee.</td></tr>
+          ) : rows.map(({ slab, index }) => (
+            <tr key={index}>
+              {byAssetClass ? (
+                <td>
+                  <RefPicker resource="asset-classes" aria-label="Asset class" value={slab.asset_class_id} label={slab.asset_class_name ?? undefined}
+                    onChange={(id, option) => set(index, { asset_class_id: id, asset_class_name: option?.label ?? null })} />
+                </td>
+              ) : null}
+              {cell(index, 'from_value', head.from, slab)}
+              {cell(index, 'to_value', head.to, slab, { placeholder: 'No limit' })}
+              {cell(index, 'rate_pct', head.rate, slab)}
+              {cell(index, 'distributor_share_pct', 'Distributor share %', slab, { placeholder: 'Account default' })}
+              <td className="fees-slabs__actions">
+                <Button variant="quiet" size="sm" disabled={disabled} onClick={() => remove(index)}>Remove</Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {disabled ? null : <Button size="sm" onClick={add}>{addLabel}</Button>}
+    </div>
+  );
+}
+
+function useDebounced(value, ms) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return debounced;
+}
+
+/**
+ * "On ₹5,00,00,000 for 91 days this charges ₹…": worked out in the browser as the user types
+ * (feeMath mirrors the server rules) and then checked against POST /api/fees/example.
+ */
+export function WorkedExample({ template, slabs, valid = true, debounceMs = 500 }) {
+  const [basis, setBasis] = useState('50000000');
+  const [days, setDays] = useState('91');
+  const input = {
+    basis, days: Number(days), slab_mode: template.slab_mode, day_basis: template.day_basis, min_annual: template.min_annual, fixed_annual: template.fixed_annual,
+    tax_rate_pct: template.tax_rate_pct, slabs: slabs.filter((s) => s.component === 'management').map(({ component, asset_class_id, from_value, to_value, rate_pct }) => ({ component, asset_class_id, from_value, to_value, rate_pct })),
+  };
+  const local = valid ? workedExample(input) : null;
+  const key = useDebounced(JSON.stringify(input), debounceMs);
+  const server = useQuery({
+    queryKey: ['fees', 'example', key],
+    queryFn: () => api.post('/fees/example', JSON.parse(key)),
+    enabled: Boolean(local),
+    retry: false,
+    staleTime: 60000,
+  });
+  const settled = key === JSON.stringify(input) && server.data;
+  const agrees = settled && local && server.data.subtotal === local.subtotal && server.data.tax === local.tax;
+  const assetClassOnly = template.rate_level === 'asset_class';
+  return (
+    <div className="fees-example" aria-live="polite">
+      <div className="fees-example__inputs">
+        <Field label="Example portfolio value"><NumberInput allowNegative={false} value={basis} onChange={setBasis} /></Field>
+        <Field label="Days in the period"><NumberInput integer allowNegative={false} value={days} onChange={setDays} /></Field>
+      </div>
+      {local ? (
+        <>
+          <p className="fees-example__sentence">
+            On {rupees(basis)} for {days} days this charges <strong>{rupees(local.subtotal)}</strong> plus GST of {rupees(local.tax)}: <strong>{rupees(local.total)}</strong> in all.
+          </p>
+          <p className="fees-example__parts">
+            Slab fee {formatMoney(local.fee)}
+            {local.top_up !== '0.00' ? `, top-up to the minimum ${formatMoney(local.top_up)}` : ''}
+            {local.fixed !== '0.00' ? `, fixed charge ${formatMoney(local.fixed)}` : ''}
+            . Fee for a year on the value, times days, divided by 365.
+            {assetClassOnly ? ' Uses the slabs without an asset class.' : ''}
+          </p>
+          {settled ? (
+            <p className={`fees-example__check${agrees ? '' : ' fees-example__check--differs'}`}>
+              {agrees ? 'Checked against the server calculation.' : `The server works this out as ${formatMoney(server.data.subtotal)} plus tax ${formatMoney(server.data.tax)}; the server figure is the one billed.`}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p className="muted">{valid ? 'Enter a value and between 1 and 365 days to see what this template charges.' : 'Fix the slabs above to see what this template charges.'}</p>
+      )}
+    </div>
+  );
+}

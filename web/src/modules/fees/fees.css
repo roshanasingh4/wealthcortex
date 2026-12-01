@@ -1,0 +1,245 @@
+/* Fees module. Colours, sizes and spacing come from ui/tokens.css. */
+
+.fees-section > h2 {
+  margin-bottom: var(--wc-3);
+  font-size: var(--wc-text-lg);
+  font-weight: 600;
+}
+
+.fees-section > h3,
+.fees-subhead {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-md);
+  font-weight: 600;
+}
+
+.fees-section__help {
+  max-width: 68ch;
+  margin-bottom: var(--wc-3);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+}
+
+/* Editable slab table: a ledger table whose cells hold inputs */
+.fees-slabs {
+  width: 100%;
+  max-width: 860px;
+  border-collapse: collapse;
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-surface);
+}
+
+.fees-slabs th,
+.fees-slabs td {
+  padding: var(--wc-1) var(--wc-2);
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.fees-slabs th {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+  font-weight: 600;
+}
+
+.fees-slabs th.is-right {
+  text-align: right;
+}
+
+.fees-slabs tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.fees-slabs input {
+  width: 100%;
+  min-width: 90px;
+  text-align: right;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.fees-slabs__error {
+  margin-top: 2px;
+  color: var(--wc-brick);
+  font-size: var(--wc-text-xs);
+}
+
+.fees-slabs__actions {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.fees-slabs__empty {
+  color: var(--wc-muted);
+}
+
+/* Worked example under the slab table */
+.fees-example {
+  max-width: 860px;
+  padding: var(--wc-3) var(--wc-4);
+  border: 1px solid var(--wc-rule);
+  border-left: 3px solid var(--wc-green);
+  background: var(--wc-surface);
+}
+
+.fees-example__inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--wc-3);
+  margin-bottom: var(--wc-3);
+}
+
+.fees-example__inputs .wc-field {
+  width: 200px;
+}
+
+.fees-example__sentence {
+  font-size: var(--wc-text-lg);
+}
+
+.fees-example__sentence strong {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.fees-example__parts,
+.fees-example__check {
+  margin-top: var(--wc-1);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.fees-example__check--differs {
+  color: var(--wc-brick-strong);
+}
+
+.fees-plain {
+  max-width: 68ch;
+  padding: var(--wc-3) var(--wc-4);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+}
+
+/* Notices */
+.fees-notice {
+  max-width: 860px;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.fees-notice--bad {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.fees-notice ul {
+  margin-top: var(--wc-1);
+  padding-left: var(--wc-4);
+  list-style: disc;
+}
+
+/* Run review: invoices with expandable lines */
+.fees-review {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-surface);
+}
+
+.fees-review th,
+.fees-review td {
+  padding: var(--wc-2) var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.fees-review th {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-sm);
+  font-weight: 600;
+}
+
+.fees-review .num,
+.fees-review th.is-right {
+  text-align: right;
+}
+
+.fees-review tfoot td {
+  border-top: 1px solid var(--wc-rule-strong);
+  border-bottom: 0;
+  font-weight: 600;
+}
+
+.fees-review__toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--wc-green);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fees-review__toggle:hover {
+  text-decoration: underline;
+}
+
+.fees-review__detail > td {
+  padding: var(--wc-3) var(--wc-4) var(--wc-4);
+  background: var(--wc-paper);
+}
+
+.fees-lines {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fees-lines th,
+.fees-lines td {
+  padding: var(--wc-1) var(--wc-2);
+  border-bottom: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-sm);
+}
+
+.fees-lines th {
+  color: var(--wc-muted);
+  font-weight: 600;
+  text-align: left;
+}
+
+.fees-lines th.is-right {
+  text-align: right;
+}
+
+.fees-working {
+  margin-top: var(--wc-1);
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.fees-working li + li {
+  margin-top: 2px;
+}
+
+.fees-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+}
+
+.fees-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-4);
+}
+
+.fees-search {
+  width: 260px;
+}
