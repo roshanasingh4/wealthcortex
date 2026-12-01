@@ -1,379 +1,976 @@
-/* Shared pickers */
+/* Transactions. Every colour, size and space is a token from ui/tokens.css. */
+
+/* ---------- Search pickers (account, security): an input with a popover list ---------- */
+.transactions-picker {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.transactions-picker .transactions-picker__input {
+  padding-right: 30px;
+  text-overflow: ellipsis;
+}
+
+.transactions-picker__clear,
+.transactions-picker__chevron {
+  position: absolute;
+  /* The middle of the input, which is the whole picker unless the list is inline under it. */
+  top: calc(var(--control-h) / 2);
+  translate: 0 -50%;
+}
+
+.transactions-picker__chevron {
+  right: 9px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.transactions-picker__clear {
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.transactions-picker__clear:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+
 .transactions-picker__list {
-  max-width: min(520px, 90vw);
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(460px, 90vw);
+  max-height: 296px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  font-size: var(--fs-13);
+  box-shadow: var(--shadow-menu);
+}
+
+/* Inside a popover the list is part of the panel, not a second floating layer. */
+.transactions-picker--inline .transactions-picker__list {
+  position: static;
+  width: auto;
+  max-width: none;
+  max-height: 264px;
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.transactions-picker__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.transactions-picker__option.is-active {
+  background: var(--bg-muted);
+}
+
+.transactions-picker__optionbody {
+  flex: 1;
+  min-width: 0;
+}
+
+.transactions-picker__tick {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.transactions-picker__note {
+  padding: 6px var(--space-2);
+  color: var(--text-secondary);
+}
+
+.transactions-picker__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .transactions-picker__code {
-  font-weight: 620;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.transactions-picker__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transactions-picker__option.is-current .transactions-picker__name {
+  font-weight: 500;
 }
 
 .transactions-picker__security {
   display: flex;
   flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .transactions-picker__meta {
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-}
-
-/* Date range: preset, from, to on one line */
-.transactions-daterange {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--wc-2);
-}
-
-.transactions-daterange .wc-input {
-  width: auto;
-}
-
-/* Ledger table: group headings, opening and subtotal lines inside one ruled table */
-.transactions-ledger__group th {
-  position: static;
-  height: var(--wc-row-h);
-  padding-top: var(--wc-2);
-  color: var(--wc-ink);
-  font-size: var(--wc-text-sm);
-  font-weight: 620;
-  border-bottom: 1px solid var(--wc-rule-strong);
-}
-
-.transactions-ledger__opening td {
-  color: var(--wc-muted);
-}
-
-.transactions-ledger__subtotal td {
-  font-weight: 620;
-  border-top: 1px solid var(--wc-rule-strong);
-  border-bottom: 1px solid var(--wc-ink);
-}
-
-.transactions-ledger tbody tr:last-child td {
-  border-bottom: 1px solid var(--wc-rule);
-}
-
-/* Several footer lines: only the last carries the double rule, and they do not stick. */
-.transactions-ledger tfoot td {
-  position: static;
-  border-top: 0;
-  border-bottom: 1px solid var(--wc-rule);
-}
-
-.transactions-ledger tfoot tr:first-child td {
-  border-top: 1px solid var(--wc-ink);
-}
-
-.transactions-ledger tfoot tr:last-child td {
-  border-bottom: 3px double var(--wc-ink);
-}
-
-.transactions-ledger__line td {
-  font-weight: 400;
-}
-
-/* Entry screen: form on the left, live summary on the right */
-.transactions-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 640px) minmax(340px, 580px);
-  gap: var(--wc-8);
-  align-items: start;
-}
-
-@media (max-width: 1100px) {
-  .transactions-entry {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.transactions-entry__form > * + * {
-  margin-top: var(--wc-3);
-}
-
-.transactions-entry__grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--wc-3) var(--wc-4);
-  align-items: start;
-  padding-top: var(--wc-4);
-  margin-top: var(--wc-4);
-  border-top: 1px solid var(--wc-ink);
-}
-
-.transactions-entry__grid > * {
-  grid-column: span 2;
-}
-
-.transactions-entry__grid > .transactions-entry__wide {
-  grid-column: 1 / -1;
-}
-
-@media (min-width: 720px) {
-  /* Figures sit four to a line so quantity, price, amount and charges read across. */
-  .transactions-entry__grid > .wc-field:has(.wc-input--num),
-  .transactions-entry__grid > div:not(.transactions-entry__wide):has(.wc-input--num),
-  .transactions-entry__grid > .wc-field:has(.wc-input--date) {
-    grid-column: span 1;
-  }
-}
-
-.transactions-entry__gap {
-  display: none;
-}
-
-@media (min-width: 720px) {
-  .transactions-entry__grid > .transactions-entry__gap {
-    display: block;
-    grid-column: span 2;
-  }
-}
-
-.transactions-entry__label {
-  margin-bottom: var(--wc-1);
-  font-size: var(--wc-text-sm);
-  font-weight: 560;
-}
-
-.transactions-entry__alert {
-  padding-left: var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
-  color: var(--wc-brick);
-  font-weight: 560;
-}
-
-.transactions-entry__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--wc-2);
-  padding-top: var(--wc-4);
-  margin-top: var(--wc-4);
-  border-top: 1px solid var(--wc-rule);
-}
-
-/* Segmented control: radios drawn as one ruled strip */
-.transactions-segmented {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.transactions-segmented__item {
-  position: relative;
-  margin: 0 -1px -1px 0;
-  cursor: pointer;
-}
-
-.transactions-segmented__item input {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.transactions-segmented__item span {
-  display: flex;
-  align-items: center;
-  height: var(--wc-control-h);
-  padding: 0 var(--wc-3);
-  border: 1px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.transactions-segmented__item:first-of-type span {
-  border-radius: var(--wc-radius) 0 0 var(--wc-radius);
+.transactions-picker__row > .transactions-picker__meta {
+  margin-left: auto;
 }
 
-.transactions-segmented__item:last-of-type span {
-  border-radius: 0 var(--wc-radius) var(--wc-radius) 0;
+.transactions-picker__isin {
+  font-family: var(--font-mono);
 }
 
-.transactions-segmented__item:hover span {
-  background: var(--wc-hover);
+/* ---------- Date range: one button, a popover with presets and two dates ---------- */
+.transactions-daterange {
+  display: inline-flex;
+  min-width: 0;
 }
 
-.transactions-segmented__item.is-selected {
-  z-index: 1;
+.transactions-daterange__trigger {
+  max-width: 100%;
 }
 
-.transactions-segmented__item.is-selected span {
-  border-color: var(--wc-green);
-  background: var(--wc-green);
-  color: var(--wc-surface);
-  font-weight: 560;
+.transactions-daterange__name {
+  font-weight: 500;
 }
 
-.transactions-segmented__item input:focus-visible + span {
-  outline: var(--wc-focus);
-  outline-offset: 2px;
+.transactions-daterange__dates {
+  color: var(--text-secondary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Live summary */
-.transactions-preview {
-  position: sticky;
-  top: var(--wc-4);
-  padding-left: var(--wc-6);
-  border-left: 1px solid var(--wc-ink);
-  font-size: var(--wc-text-sm);
+.transactions-daterange__trigger.is-incomplete .transactions-daterange__name {
+  color: var(--warning);
 }
 
-@media (max-width: 1100px) {
-  .transactions-preview {
-    position: static;
-    padding: var(--wc-4) 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--wc-ink);
-  }
+.transactions-daterange__chevron {
+  color: var(--text-tertiary);
 }
 
-.transactions-preview > * + * {
-  margin-top: var(--wc-4);
+/* In a padded popover (a FilterChip) the panel runs to the popover's edges. */
+.transactions-daterange__panel--inset {
+  margin: calc(-1 * var(--space-3));
 }
 
-.transactions-preview.is-refreshing > :not(h2) {
-  opacity: 0.55;
+.transactions-daterange__presets {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
 }
 
-.transactions-preview section {
-  overflow-x: auto;
-}
-
-.transactions-preview section > h3 {
-  margin-bottom: var(--wc-1);
-}
-
-.transactions-preview__figures {
+.transactions-daterange__preset {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--wc-3) var(--wc-6);
-}
-
-.transactions-preview__figures dt {
-  color: var(--wc-muted);
-}
-
-.transactions-preview__figures dd {
-  font-size: var(--wc-text-lg);
-  font-weight: 560;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-13);
   text-align: left;
 }
 
-.transactions-preview__figures .transactions-preview__net {
-  font-size: var(--wc-text-2xl);
-  line-height: 1.2;
+.transactions-daterange__preset:hover,
+.transactions-daterange__preset:focus-visible {
+  background: var(--bg-muted);
 }
 
-.transactions-preview__error {
-  padding-left: var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
+.transactions-daterange__preset.is-current {
+  font-weight: 500;
 }
 
-.transactions-preview__errortitle {
-  color: var(--wc-brick);
-  font-size: var(--wc-text-md);
-  font-weight: 620;
+.transactions-daterange__preset svg {
+  color: var(--text-secondary);
 }
 
-.transactions-preview__warn {
-  color: var(--wc-brick);
-  font-weight: 560;
+.transactions-daterange__custom {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
-/* Small hairline tables for lots and ledger entries */
-.transactions-mini {
+.transactions-daterange__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.transactions-daterange__field input {
+  min-width: 0;
+}
+
+@media (max-width: 560px) {
+  .transactions-daterange__dates {
+    display: none;
+  }
+}
+
+/* ---------- Ledger table: the books' table, in the same frame as DataTable ---------- */
+.transactions-ledger {
+  max-height: calc(100dvh - 15rem);
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.transactions-ledger--bare {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.transactions-ledger--state {
+  padding: var(--space-2);
+}
+
+.transactions-ledger__table {
   width: 100%;
-  border-collapse: collapse;
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
-  border-top: 1px solid var(--wc-ink);
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
+}
+
+.transactions-ledger__table th,
+.transactions-ledger__table td {
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.transactions-ledger--compact .transactions-ledger__table th,
+.transactions-ledger--compact .transactions-ledger__table td {
+  height: var(--row-h-compact);
+}
+
+.transactions-ledger__table th:first-child,
+.transactions-ledger__table td:first-child {
+  padding-left: var(--space-4);
+}
+
+.transactions-ledger__table th:last-child,
+.transactions-ledger__table td:last-child {
+  padding-right: var(--space-4);
+}
+
+.transactions-ledger__table td {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The label of a summary line takes no width of its own and runs over the empty cells after it. */
+.transactions-ledger__table td.is-spill {
+  overflow: visible;
+}
+
+.transactions-ledger__spill {
+  display: block;
+  width: 0;
+  white-space: nowrap;
+}
+
+.transactions-ledger__table .is-num {
+  text-align: right;
+}
+
+.transactions-ledger__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 34px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.transactions-ledger__table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.transactions-ledger__table tbody tr.is-clickable {
+  cursor: pointer;
+}
+
+.transactions-ledger__table tbody tr.is-clickable:hover > td {
+  background: var(--bg-subtle);
+}
+
+.transactions-ledger__table tbody tr:focus-visible {
+  outline: var(--focus);
+  outline-offset: -2px;
+}
+
+.transactions-ledger__table.is-refreshing tbody {
+  opacity: 0.55;
+  transition: opacity var(--ease);
+}
+
+/* On a wide screen the first column is pinned while a wide book scrolls sideways. */
+@media (min-width: 900px) {
+  .transactions-ledger__table tr > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+  }
+
+  /* :where keeps this below the hover, subtotal and total fills. */
+  .transactions-ledger__table :where(tbody td:first-child) {
+    background: var(--surface);
+  }
+
+  .transactions-ledger__table thead th:first-child {
+    z-index: 3;
+  }
+
+  .transactions-ledger.is-scrolled-x .transactions-ledger__table tr > :first-child:not([colspan]) {
+    border-right: 1px solid var(--border);
+  }
+}
+
+/* Group heading, opening line and subtotal */
+.transactions-ledger__group > th {
+  height: 32px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+/* The heading spans the table, so the label itself is what stays in view when a wide book scrolls sideways. */
+.transactions-ledger__grouplabel {
+  position: sticky;
+  left: var(--space-4);
+  display: inline-block;
+}
+
+.transactions-ledger__opening > td {
+  color: var(--text-secondary);
+}
+
+.transactions-ledger__subtotal > td {
+  font-weight: 500;
+  background: color-mix(in srgb, var(--bg-subtle) 55%, var(--surface));
+}
+
+/* Totals and the lines under them stay in view at the foot of the frame */
+.transactions-ledger__table tfoot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+
+.transactions-ledger__table tfoot td {
+  background: var(--bg-subtle);
+  border-bottom: 0;
+}
+
+.transactions-ledger__table tfoot tr:first-child > td {
+  border-top: 1px solid var(--border);
+}
+
+.transactions-ledger__total > td {
+  font-weight: 600;
+}
+
+.transactions-ledger__line > td {
+  height: var(--row-h-compact);
+  color: var(--text-secondary);
+}
+
+/* A metric row that is followed by a filter bar or cards, not by a stack with its own gap */
+.transactions-metrics {
+  margin-bottom: var(--space-4);
+}
+
+/* ---------- Transaction list ---------- */
+/* Seven chips can wrap; they wrap among themselves and the export stays at the top right. */
+.transactions-list__filters {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.transactions-list__filters > :first-child {
+  flex: 1 1 0;
+}
+
+.transactions-list__search {
+  width: 240px;
+}
+
+.transactions-list__security {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.transactions-list__code {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 560px) {
+  .transactions-list__search {
+    width: 100%;
+  }
+}
+
+/* ---------- Entry: sectioned form on the left, a sticky preview on the right ---------- */
+.transactions-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.transactions-entry__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.transactions-entry__alert:empty {
+  display: none;
+}
+
+.transactions-entry__alert {
+  scroll-margin-top: var(--space-4);
+}
+
+.transactions-entry__families,
+.transactions-entry__choice {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.transactions-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.transactions-types__item {
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    color var(--ease);
+}
+
+.transactions-types__item:hover {
+  border-color: var(--text-tertiary);
+  color: var(--text);
+}
+
+.transactions-types__item.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.transactions-types__item:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+.transactions-entry__form > .transactions-entry__actions {
+  /* The shared bar assumes it is a direct child of the page; here it lives in the form column. */
+  bottom: calc(-1 * var(--page-pad));
+  margin: 0;
+  padding: 0;
+}
+
+.transactions-entry__keys {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: var(--fs-12);
+}
+
+.transactions-entry__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+@media (min-width: 1180px) {
+  .transactions-entry {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 420px);
+  }
+
+  .transactions-preview {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100dvh - var(--topbar-h) - 2 * var(--space-4));
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .transactions-entry__keys {
+    display: none;
+  }
+}
+
+/* ---------- Preview card ---------- */
+.transactions-preview {
+  min-width: 0;
+}
+
+.transactions-preview.is-refreshing .transactions-preview__figures,
+.transactions-preview.is-refreshing .transactions-preview__block {
+  opacity: 0.55;
+  transition: opacity var(--ease);
+}
+
+.transactions-preview__summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.transactions-preview__figures {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.transactions-preview__figures > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.transactions-preview__figures dt {
+  color: var(--text-secondary);
+}
+
+.transactions-preview__figures dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.transactions-preview__figures > .transactions-preview__hero {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.transactions-preview__hero dt {
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.transactions-preview__net {
+  font-size: var(--fs-20);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.transactions-preview__block {
+  border-top: 1px solid var(--border);
+}
+
+.transactions-preview__block > h3 {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  color: var(--text);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.transactions-preview__note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.transactions-preview__note--foot {
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- Small tables for lots and ledger entries (preview, detail cards) ---------- */
+.transactions-mini {
+  overflow-x: auto;
+}
+
+.transactions-mini table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
 }
 
 .transactions-mini th,
 .transactions-mini td {
-  padding: 6px var(--wc-2);
+  height: var(--row-h-compact);
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
   text-align: left;
   white-space: nowrap;
-  border-bottom: 1px solid var(--wc-rule);
 }
 
-.transactions-mini th {
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-  font-weight: 560;
+.transactions-mini th:first-child,
+.transactions-mini td:first-child {
+  padding-left: var(--space-4);
+}
+
+.transactions-mini th:last-child,
+.transactions-mini td:last-child {
+  padding-right: var(--space-4);
+}
+
+.transactions-mini thead th {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
 }
 
 .transactions-mini .num {
   text-align: right;
 }
 
+.transactions-mini tbody tr:last-child > td,
 .transactions-mini tfoot td {
-  font-weight: 620;
-  border-top: 1px solid var(--wc-ink);
-  border-bottom: 3px double var(--wc-ink);
+  border-bottom: 0;
 }
 
-/* Detail page */
-.transactions-detail__note {
-  margin-bottom: var(--wc-3);
-  padding-left: var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
+.transactions-mini tfoot td {
+  height: var(--row-h);
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-weight: 600;
 }
 
-.transactions-detail__history {
-  font-size: var(--wc-text-sm);
+.transactions-mini__term,
+.transactions-mini__balance {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
-.transactions-detail__history li {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--wc-rule);
+.transactions-mini__term .subtle {
+  font-size: var(--fs-12);
 }
 
-.transactions-detail__history li > span:first-child {
-  font-weight: 560;
+.transactions-mini__tag {
+  margin-left: var(--space-2);
 }
 
-.transactions-reverse__reason {
-  margin-top: var(--wc-4);
+.transactions-mini--stacked table {
+  font-size: var(--fs-12);
 }
 
-/* Batch grid: inputs fill their cells like a spreadsheet */
-.transactions-batch .wc-table td {
-  padding: 2px;
-  overflow: visible;
+.transactions-mini--stacked tbody td {
+  height: auto;
+  padding-block: 6px;
+  vertical-align: top;
 }
 
-.transactions-batch .wc-table td.is-right,
-.transactions-batch .wc-table td.transactions-batch__status {
-  padding: 0 var(--wc-3);
+.transactions-mini--stacked .transactions-mini__term {
+  display: flex;
+  margin-top: 4px;
 }
 
-.transactions-batch .wc-input {
-  height: calc(var(--wc-row-h) - 5px);
+/* ---------- Detail ---------- */
+.transactions-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.transactions-detail__main,
+.transactions-detail__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.transactions-detail__type {
+  font-family: var(--font-mono);
+}
+
+@media (min-width: 1100px) {
+  .transactions-detail {
+    grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  }
+}
+
+.transactions-activity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transactions-activity > li {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.transactions-activity__body {
+  min-width: 0;
+}
+
+.transactions-activity__body p {
+  margin: 0;
+}
+
+.transactions-activity__action {
+  font-weight: 500;
+}
+
+.transactions-activity__meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.transactions-activity__reason {
+  margin-top: 4px;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.transactions-activity .transactions-activity__reason {
+  margin-top: 6px;
+}
+
+/* ---------- Quick batch entry: a spreadsheet-like grid in a table frame ---------- */
+.transactions-batch {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.transactions-batch__scroll {
+  overflow-x: auto;
+}
+
+.transactions-batch__table {
+  width: 100%;
+  min-width: 1000px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
+}
+
+.transactions-batch__table th,
+.transactions-batch__table td {
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.transactions-batch__table thead th {
+  height: 34px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.transactions-batch__table .is-num {
+  text-align: right;
+}
+
+.transactions-batch__table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.transactions-batch__table .transactions-batch__rownum {
+  width: 40px;
+  padding-left: var(--space-4);
+  padding-right: var(--space-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+  text-align: right;
+}
+
+/* Cells: the input fills the cell and only shows a border while focused */
+.transactions-batch__table td.transactions-batch__input {
+  padding: 0;
+  border-left: 1px solid var(--border);
+}
+
+.transactions-batch td .transactions-batch__cell {
+  display: block;
+  height: var(--row-h);
+  min-width: 0;
   border-color: transparent;
   border-radius: 0;
+  background-color: transparent;
 }
 
-.transactions-batch .wc-input:hover:not(:focus-visible) {
-  border-color: var(--wc-rule-strong);
+.transactions-batch td .transactions-batch__cell:hover:not(:disabled):not(:focus) {
+  border-color: transparent;
+  background-color: var(--bg-subtle);
 }
 
-.transactions-batch__status {
-  max-width: none;
+.transactions-batch td .transactions-batch__cell:focus {
+  position: relative;
+  border-color: var(--accent);
+  background-color: var(--surface);
+  box-shadow: none;
+}
+
+.transactions-batch td .transactions-batch__cell--num {
+  text-align: right;
+}
+
+.transactions-batch td .transactions-batch__cell--code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  text-transform: uppercase;
+}
+
+.transactions-batch__table .transactions-batch__checkhead,
+.transactions-batch__table td.transactions-batch__status {
+  border-left: 1px solid var(--border);
+}
+
+.transactions-batch__table td.transactions-batch__status {
+  padding-block: 4px;
   white-space: normal;
-  min-width: 260px;
+  font-size: var(--fs-12);
+  line-height: 1.35;
+}
+
+.transactions-batch__problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--negative);
+}
+
+.transactions-batch__problem svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* Three lines at most; the whole message is in the title. */
+.transactions-batch__problem span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.transactions-batch__ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.transactions-batch__table .transactions-batch__clear {
+  width: 40px;
+  padding: 0 var(--space-2) 0 0;
+  text-align: right;
 }
 
 .transactions-batch__foot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--wc-3);
-  padding-top: var(--wc-3);
-  font-size: var(--wc-text-sm);
+  gap: var(--space-2) var(--space-4);
+  min-height: 44px;
+  padding: 6px var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.transactions-batch__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }

@@ -4,7 +4,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatMoney, formatQty, humanize, today } from '../../lib/format.js';
-import { Button, DateInput, ErrorState, Field, NumberInput, PageHeader, RefPicker, Spinner, TextInput, Textarea, useToast } from '../../ui';
+import { Banner, Button, DateInput, ErrorState, Field, FormActions, FormSection, Kbd, LinkButton, NumberInput, PageHeader, RefPicker, SegmentedControl, Skeleton, SkeletonText, TextInput, Textarea, cx, useFieldProps, useToast } from '../../ui';
 import { AccountPicker } from './AccountPicker.jsx';
 import { PreviewPanel } from './PreviewPanel.jsx';
 import { SecurityPicker } from './SecurityPicker.jsx';
@@ -24,18 +24,69 @@ function useDebounced(value, delay) {
   return settled;
 }
 
-/** A row of mutually exclusive choices: native radios, so arrow keys move between them. */
-function Segmented({ label, name, options, value, onChange }) {
+/**
+ * The transaction types of a family as a wrapping row of pills. One radio group: Tab
+ * reaches the chosen type, the arrow keys move the choice, so a type is two keys away.
+ */
+function TypePicker({ options, value, onChange, ...rest }) {
+  const props = useFieldProps(rest);
+  const refs = useRef({});
+  const hasValue = options.some((o) => o.value === value);
+  const move = (e, index) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = options[(index + step + options.length) % options.length];
+    onChange(next.value);
+    const el = refs.current[next.value];
+    if (el) el.focus();
+  };
   return (
-    <fieldset className="transactions-segmented">
-      <legend className="visually-hidden">{label}</legend>
-      {options.map((option) => (
-        <label key={option.value} className={['transactions-segmented__item', option.value === value && 'is-selected'].filter(Boolean).join(' ')}>
-          <input type="radio" name={name} value={option.value} checked={option.value === value} onChange={() => onChange(option.value)} />
-          <span>{option.label}</span>
-        </label>
-      ))}
-    </fieldset>
+    <div role="radiogroup" className="transactions-types" {...props}>
+      {options.map((option, index) => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            ref={(el) => {
+              refs.current[option.value] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected || (!hasValue && index === 0) ? 0 : -1}
+            className={cx('transactions-types__item', selected && 'is-selected')}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(e) => move(e, index)}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The entry screen's shape while the types (and, when amending, the original) load. */
+function EntrySkeleton() {
+  return (
+    <div className="transactions-entry" aria-busy="true">
+      <span className="visually-hidden" role="status">
+        Loading the entry form
+      </span>
+      <div className="transactions-entry__form" aria-hidden="true">
+        {[2, 4, 5].map((lines) => (
+          <div key={lines} className="transactions-entry__skeleton">
+            <Skeleton width={140} height={16} />
+            <SkeletonText lines={lines} />
+          </div>
+        ))}
+      </div>
+      <div className="transactions-entry__skeleton" aria-hidden="true">
+        <Skeleton width={90} height={16} />
+        <SkeletonText lines={5} />
+      </div>
+    </div>
   );
 }
 
@@ -74,6 +125,7 @@ export function TransactionForm() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const formRef = useRef(null);
+  const alertRef = useRef(null);
 
   const prefill = useRef({ account_id: search.get('account_id'), security_id: search.get('security_id'), type: (search.get('type') || '').toUpperCase() }).current;
   const [familyId, setFamilyId] = useState('equity');
@@ -91,6 +143,11 @@ export function TransactionForm() {
   const [formError, setFormError] = useState(null);
   const [savedCount, setSavedCount] = useState(0);
   const familyChosen = useRef(false);
+
+  // A refusal is shown at the top of the form: bring it into view if the user saved from further down.
+  useEffect(() => {
+    if (formError && alertRef.current?.scrollIntoView) alertRef.current.scrollIntoView({ block: 'nearest' });
+  }, [formError]);
 
   const types = useQuery({ queryKey: ['txn-types'], queryFn: () => api.get('/txn-types'), staleTime: 5 * 60 * 1000 });
   const original = useQuery({ queryKey: ['transaction', amendId], queryFn: () => api.get(`/transactions/${amendId}`), enabled: amending });
@@ -198,7 +255,7 @@ export function TransactionForm() {
     setSavedCount((n) => n + 1);
     // Back to the first empty field so the next entry starts from the keyboard.
     setTimeout(() => {
-      const next = formRef.current?.querySelector('[data-entry-start] input:not(:disabled)');
+      const next = formRef.current?.querySelector('.transactions-entry__start input:not(:disabled)');
       if (next) next.focus();
     }, 0);
   };
@@ -238,18 +295,39 @@ export function TransactionForm() {
     save.mutate({ body: payload, another });
   };
 
-  if (types.error) return <ErrorState error={types.error} onRetry={types.refetch} title="Transaction types could not be loaded" />;
+  const title = amending ? `Amend transaction ${amendId}` : 'New transaction';
+  const back = amending ? { to: `/transactions/${amendId}`, label: 'the transaction' } : { to: '/transactions', label: 'transactions' };
+  if (types.error) {
+    return (
+      <>
+        <PageHeader title={title} back={back} />
+        <ErrorState error={types.error} onRetry={types.refetch} title="Transaction types could not be loaded" />
+      </>
+    );
+  }
   if (amending && original.error) {
     return (
       <>
-        <PageHeader title={`Amend transaction ${amendId}`} back={{ to: '/transactions', label: 'transactions' }} />
+        <PageHeader title={title} back={{ to: '/transactions', label: 'transactions' }} />
         <ErrorState error={original.error} onRetry={original.refetch} title="This transaction could not be loaded" />
       </>
     );
   }
-  if (types.isPending || (amending && original.isPending)) return <Spinner label="Loading the entry form" />;
+  if (types.isPending || (amending && original.isPending)) {
+    return (
+      <>
+        <PageHeader title={title} back={back} />
+        <EntrySkeleton />
+      </>
+    );
+  }
   if (amending && original.data.status !== 'posted') {
-    return <ErrorState error="This transaction has been reversed, so it can no longer be amended. Enter a new transaction instead." title="Nothing to amend" />;
+    return (
+      <>
+        <PageHeader title={title} back={back} />
+        <ErrorState error="This transaction has been reversed, so it can no longer be amended. Enter a new transaction instead." title="Nothing to amend" />
+      </>
+    );
   }
 
   const accountHelp = !values.account_id
@@ -270,68 +348,81 @@ export function TransactionForm() {
     </Field>
   );
 
+  const cancelTo = amending ? `/transactions/${amendId}` : '/transactions';
+
   return (
     <>
       <PageHeader
-        title={amending ? `Amend transaction ${amendId}` : 'New transaction'}
-        back={amending ? { to: `/transactions/${amendId}`, label: 'the transaction' } : { to: '/transactions', label: 'transactions' }}
-        description={amending ? 'Saving reverses the original and posts this in its place. The replacement gets a new number.' : 'Enter saves. Ctrl or Cmd with Enter saves and keeps the account, date and broker for the next entry.'}
+        title={title}
+        back={back}
+        description={amending ? 'Saving reverses the original and posts this in its place. The replacement gets a new number.' : 'Post one transaction. The preview shows its effect on cash, lots and the ledger before you save.'}
       />
       <div className="transactions-entry">
-        <form
-          ref={formRef}
-          className="transactions-entry__form"
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !amending) {
+        <div className="transactions-entry__form">
+          <div ref={alertRef} className="transactions-entry__alert">
+            {formError ? (
+              <Banner tone="error" title={amending ? 'The amendment was not saved' : 'The transaction was not saved'}>
+                {formError}
+              </Banner>
+            ) : null}
+          </div>
+          <form
+            id="transaction-entry"
+            ref={formRef}
+            className="transactions-entry__sections"
+            noValidate
+            onSubmit={(e) => {
               e.preventDefault();
-              submit(true);
-            }
-          }}
-        >
-          <Segmented label="Transaction family" name="txn-family" value={familyId} onChange={chooseFamily} options={ENTRY_FAMILIES.map((f) => ({ value: f.id, label: f.label }))} />
-          {familyTypes.length ? (
-            <Segmented
-              label="Transaction type"
-              name="txn-type"
-              value={typeCode}
-              onChange={(code) => {
-                setTypeCode(code);
-                setErrors({});
-              }}
-              options={familyTypes.map((t) => ({ value: t.code, label: t.name }))}
-            />
-          ) : (
-            <p className="muted">No transaction types of this family can be entered by hand.</p>
-          )}
-          {errors.type ? <p className="transactions-entry__alert" role="alert">{errors.type}</p> : null}
+              submit(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !amending) {
+                e.preventDefault();
+                submit(true);
+              }
+            }}
+          >
+            <FormSection title="Type" description="The family decides which types and securities are offered." columns={1}>
+              <Field label="Family">
+                <SegmentedControl className="transactions-entry__families" aria-label="Transaction family" value={familyId} onChange={chooseFamily} options={ENTRY_FAMILIES.map((f) => ({ value: f.id, label: f.label }))} />
+              </Field>
+              <Field label="Transaction type" required error={errors.type}>
+                {familyTypes.length ? (
+                  <TypePicker
+                    aria-label="Transaction type"
+                    value={typeCode}
+                    onChange={(code) => {
+                      setTypeCode(code);
+                      setErrors({});
+                    }}
+                    options={familyTypes.map((t) => ({ value: t.code, label: t.name }))}
+                  />
+                ) : (
+                  <p className="muted">No transaction types of this family can be entered by hand.</p>
+                )}
+              </Field>
+            </FormSection>
 
-          <div className="transactions-entry__grid">
-            {/* Dates come first so the keyboard path from account to figures has no date fields in it. */}
-            <Field label="Trade date" required error={errors.trade_date}>
-              <DateInput value={values.trade_date} onChange={(v) => set({ trade_date: v })} />
-            </Field>
-            <Field label="Settle date" error={errors.settle_date}>
-              <DateInput value={values.settle_date} min={values.trade_date || undefined} onChange={(v) => set({ settle_date: v })} />
-            </Field>
-            <span className="transactions-entry__gap" aria-hidden="true" />
-            <Field label="Account" required error={errors.account_id} help={accountHelp} className="transactions-entry__wide">
-              <AccountPicker
-                value={values.account_id}
-                selected={account.data ? { id: account.data.id, code: account.data.code, name: account.data.name } : undefined}
-                onChange={(id) => set({ account_id: id, capital_treatment: null })}
-                disabled={amending}
-                clearable={false}
-                autoFocus={!amending && !values.account_id}
-              />
-            </Field>
-            {show.security ? (
-              <div data-entry-start className="transactions-entry__wide">
-                <Field label="Security" required={show.securityRequired} error={errors.security_id} help={securityHelp}>
+            <FormSection title="Trade" description="When it happened, in which account, and what was traded." columns={2}>
+              {/* Dates come first so the keyboard path from account to figures has no date fields in it. */}
+              <Field label="Trade date" required error={errors.trade_date}>
+                <DateInput value={values.trade_date} onChange={(v) => set({ trade_date: v })} />
+              </Field>
+              <Field label="Settle date" error={errors.settle_date}>
+                <DateInput value={values.settle_date} min={values.trade_date || undefined} onChange={(v) => set({ settle_date: v })} />
+              </Field>
+              <Field label="Account" required error={errors.account_id} help={accountHelp} span="full">
+                <AccountPicker
+                  value={values.account_id}
+                  selected={account.data ? { id: account.data.id, code: account.data.code, name: account.data.name } : undefined}
+                  onChange={(id) => set({ account_id: id, capital_treatment: null })}
+                  disabled={amending}
+                  clearable={false}
+                  autoFocus={!amending && !values.account_id}
+                />
+              </Field>
+              {show.security ? (
+                <Field label="Security" required={show.securityRequired} error={errors.security_id} help={securityHelp} span="full" className="transactions-entry__start">
                   <SecurityPicker
                     value={values.security_id}
                     selected={security || undefined}
@@ -342,16 +433,18 @@ export function TransactionForm() {
                     }}
                   />
                 </Field>
-              </div>
-            ) : null}
-            {show.quantity ? number('quantity', 'Quantity', { field: { required: true } }) : null}
-            {show.price ? number('price', 'Price', { field: { help: 'Per unit' } }) : null}
-            {show.gross ? (
-              <div data-entry-start={show.security ? undefined : ''}>
+              ) : null}
+            </FormSection>
+
+            <FormSection title="Amounts" description={show.grossIsAmount ? 'The amount that moves.' : 'Quantity, price and the charges on the contract note.'} columns={3}>
+              {show.quantity ? number('quantity', 'Quantity', { field: { required: true } }) : null}
+              {show.price ? number('price', 'Price', { field: { help: 'Per unit' } }) : null}
+              {show.gross ? (
                 <Field
                   label={labels.gross}
                   required={show.grossIsAmount}
                   error={errors.gross_amount}
+                  className={show.security ? undefined : 'transactions-entry__start'}
                   help={show.grossIsAmount ? undefined : type?.family === 'derivative' ? 'Quantity × price × lot multiplier unless you type a figure' : context.grossEdited ? 'Typed over quantity × price' : 'Quantity × price; type to change it'}
                 >
                   <NumberInput
@@ -367,73 +460,78 @@ export function TransactionForm() {
                     }}
                   />
                 </Field>
-              </div>
-            ) : null}
-            {show.brokerage ? number('brokerage', 'Brokerage') : null}
-            {show.taxes ? number('taxes', labels.taxes) : null}
-            {show.other_charges ? number('other_charges', labels.other_charges) : null}
-            {show.accrued_interest ? number('accrued_interest', 'Accrued interest', { field: { help: 'Paid to the seller on a buy, received on a sell. Not part of cost' } }) : null}
-            {show.cost_override ? number('cost_override', 'Total cost', { field: { help: 'Cost of the lot. Left blank, it is quantity × price' } }) : null}
-            {show.acquired_date ? (
-              <Field label="Original acquisition date" error={errors.acquired_date} help="Sets the holding period of the lot">
-                <DateInput value={values.acquired_date} max={values.trade_date || undefined} onChange={(v) => set({ acquired_date: v })} />
-              </Field>
-            ) : null}
-            {show.broker ? (
-              <Field label="Broker" error={errors.broker_id}>
-                <RefPicker resource="brokers" value={values.broker_id} onChange={(id) => set({ broker_id: id })} />
-              </Field>
-            ) : null}
-            {show.capital_treatment ? (
-              <div className="transactions-entry__wide">
-                <p className="transactions-entry__label" id="txn-treatment-label">
-                  How the money moves
-                </p>
-                <Segmented
-                  label="How the money moves"
-                  name="txn-treatment"
-                  value={treatment}
-                  onChange={(v) => set({ capital_treatment: v })}
-                  options={[
-                    { value: 'cash', label: "Paid from the account's cash" },
-                    { value: 'capital', label: 'Brought in by the investor' },
-                  ]}
-                />
-                {errors.capital_treatment ? <p className="transactions-entry__alert" role="alert">{errors.capital_treatment}</p> : null}
-              </div>
-            ) : null}
-            <Field label="External reference" error={errors.external_ref} help="Contract note or bank reference. Must be unique in the account">
-              <TextInput value={values.external_ref} onChange={(v) => set({ external_ref: v })} />
-            </Field>
-            <Field label="Narration" error={errors.narration}>
-              <TextInput value={values.narration} onChange={(v) => set({ narration: v })} />
-            </Field>
-            {amending ? (
-              <Field label="Reason for the change" required error={errors.reason} className="transactions-entry__wide">
-                <Textarea rows={2} value={reason} onChange={setReason} />
-              </Field>
-            ) : null}
-          </div>
+              ) : null}
+              {show.brokerage ? number('brokerage', 'Brokerage') : null}
+              {show.taxes ? number('taxes', labels.taxes) : null}
+              {show.other_charges ? number('other_charges', labels.other_charges) : null}
+              {show.accrued_interest ? number('accrued_interest', 'Accrued interest', { field: { help: 'Paid to the seller on a buy, received on a sell. Not part of cost' } }) : null}
+              {show.cost_override ? number('cost_override', 'Total cost', { field: { help: 'Cost of the lot. Left blank, it is quantity × price' } }) : null}
+              {show.acquired_date ? (
+                <Field label="Original acquisition date" error={errors.acquired_date} help="Sets the holding period of the lot">
+                  <DateInput value={values.acquired_date} max={values.trade_date || undefined} onChange={(v) => set({ acquired_date: v })} />
+                </Field>
+              ) : null}
+              {show.broker ? (
+                <Field label="Broker" error={errors.broker_id}>
+                  <RefPicker resource="brokers" value={values.broker_id} onChange={(id) => set({ broker_id: id })} />
+                </Field>
+              ) : null}
+              {show.capital_treatment ? (
+                <Field label="How the money moves" error={errors.capital_treatment} span="full">
+                  <SegmentedControl
+                    className="transactions-entry__choice"
+                    aria-label="How the money moves"
+                    value={treatment}
+                    onChange={(v) => set({ capital_treatment: v })}
+                    options={[
+                      { value: 'cash', label: "Paid from the account's cash" },
+                      { value: 'capital', label: 'Brought in by the investor' },
+                    ]}
+                  />
+                </Field>
+              ) : null}
+            </FormSection>
 
-          {formError ? (
-            <p className="transactions-entry__alert" role="alert">
-              {formError}
-            </p>
-          ) : null}
-          <div className="transactions-entry__actions">
-            <Button type="submit" variant="primary" busy={save.isPending && !save.variables?.another}>
-              {amending ? 'Save amendment' : 'Save transaction'}
-            </Button>
+            <FormSection title="Reference" description={amending ? 'How to find it again, and why it is changing.' : 'How to find it again.'} columns={2}>
+              <Field label="External reference" error={errors.external_ref} help="Contract note or bank reference. Must be unique in the account">
+                <TextInput value={values.external_ref} onChange={(v) => set({ external_ref: v })} />
+              </Field>
+              <Field label="Narration" error={errors.narration}>
+                <TextInput value={values.narration} onChange={(v) => set({ narration: v })} />
+              </Field>
+              {amending ? (
+                <Field label="Reason for the change" required error={errors.reason} span="full">
+                  <Textarea rows={2} value={reason} onChange={setReason} />
+                </Field>
+              ) : null}
+            </FormSection>
+          </form>
+          <FormActions
+            wide
+            className="transactions-entry__actions"
+            start={
+              amending ? undefined : (
+                <span className="transactions-entry__keys">
+                  <Kbd>Ctrl</Kbd>
+                  <Kbd>Enter</Kbd>
+                  <span>saves and starts the next entry</span>
+                </span>
+              )
+            }
+          >
+            <LinkButton to={cancelTo} variant="ghost">
+              Cancel
+            </LinkButton>
             {!amending ? (
               <Button onClick={() => submit(true)} busy={save.isPending && Boolean(save.variables?.another)}>
                 Save and add another
               </Button>
             ) : null}
-            <Button variant="quiet" onClick={() => navigate(amending ? `/transactions/${amendId}` : '/transactions')}>
-              Cancel
+            <Button type="submit" form="transaction-entry" variant="primary" busy={save.isPending && !save.variables?.another}>
+              {amending ? 'Save amendment' : 'Save transaction'}
             </Button>
-          </div>
-        </form>
+          </FormActions>
+        </div>
         <PreviewPanel
           missing={missing}
           loading={previewPending}

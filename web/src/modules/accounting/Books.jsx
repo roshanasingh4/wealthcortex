@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { BookOpen, CalendarClock, CalendarDays, CheckCircle2, ClipboardCopy, Download, FileDown } from 'lucide-react';
 import { api } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, today } from '../../lib/format.js';
-import { Button, PageHeader, Select, Tabs, Toolbar, ToolbarSpacer } from '../../ui';
+import { Badge, Banner, Button, DropdownMenu, FilterBar, FilterChip, MenuItem, PageHeader, Tabs, Tooltip, useToast } from '../../ui';
 import { DateRange } from '../transactions/DateRange.jsx';
 import { LedgerTable, ledgerCsv } from '../transactions/LedgerTable.jsx';
 import { SecurityPicker } from '../transactions/SecurityPicker.jsx';
 import { saveCsv } from '../transactions/lib/csv.js';
 import { presetRange } from '../transactions/lib/dates.js';
-import { BOOKS, balanceLine } from './books.js';
+import { BOOKS, balanceLine, csvToTsv } from './books.js';
 import './accounting.css';
 
 const KINDS = [
@@ -19,11 +20,13 @@ const KINDS = [
   { value: 'other', label: 'Other income' },
 ];
 
-/** One book: its filters, the table and the CSV download. */
+/** One book: its filters, the table and the export menu. */
 function Book({ book, range, onRange, base }) {
   const coverage = useCoverage();
   const navigate = useNavigate();
+  const toast = useToast();
   const [securityId, setSecurityId] = useState(null);
+  const [security, setSecurity] = useState(null);
   const [kind, setKind] = useState('');
 
   const scope = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined };
@@ -46,19 +49,89 @@ function Book({ book, range, onRange, base }) {
   const balance = book.balance && data ? balanceLine(data.totals) : null;
   const filename = `${book.id}-${ranged ? `${range.from}-to-${range.to}` : data?.as_of || 'latest'}.csv`;
   const hasRows = Boolean(data?.rows?.length || data?.groups?.length);
+  const csv = () => ledgerCsv(data, { ...book.options, hide: [] });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(csvToTsv(csv()));
+      toast.success(`${book.label} copied`, { description: 'Paste it into a spreadsheet.' });
+    } catch {
+      toast.error('The book could not be copied. Download the CSV instead.');
+    }
+  };
 
   return (
-    <div role="tabpanel" aria-label={book.label}>
-      <Toolbar aria-label={`${book.label} filters`}>
-        {ranged ? <DateRange label="Period" value={range} today={base} onChange={onRange} /> : <span className="accounting-asof">As of {data?.as_of ? formatDate(data.as_of) : 'the latest processed date'}. Change the date in the bar at the top.</span>}
-        {book.security ? <SecurityPicker aria-label="Security" placeholder="Security: all held" value={securityId} onChange={(id) => setSecurityId(id)} /> : null}
-        {book.kind ? <Select aria-label="Kind of income" placeholder="Kind: any" value={kind} onChange={setKind} options={KINDS} /> : null}
-        <ToolbarSpacer />
-        <Button disabled={!hasRows} onClick={() => saveCsv(filename, ledgerCsv(data, { ...book.options, hide: [] }))}>
-          Download CSV
-        </Button>
-      </Toolbar>
-      <p className="muted accounting-desc">{book.description}</p>
+    <div role="tabpanel" aria-label={book.label} className="accounting-book">
+      <FilterBar
+        aria-label={`${book.label} filters`}
+        actions={
+          <DropdownMenu
+            align="end"
+            label={`Export ${book.label.toLowerCase()}`}
+            trigger={
+              <Button icon={Download} disabled={!hasRows}>
+                Export
+              </Button>
+            }
+          >
+            <MenuItem icon={FileDown} onSelect={() => saveCsv(filename, csv())}>
+              Download CSV
+            </MenuItem>
+            <MenuItem icon={ClipboardCopy} onSelect={copy}>
+              Copy for a spreadsheet
+            </MenuItem>
+          </DropdownMenu>
+        }
+      >
+        {ranged ? (
+          <DateRange label="Period" value={range} today={base} onChange={onRange} />
+        ) : (
+          <Tooltip content="Change the date in the bar at the top">
+            <Badge icon={CalendarDays} className="accounting-asof">
+              As of {data?.as_of ? formatDate(data.as_of) : 'the latest processed date'}
+            </Badge>
+          </Tooltip>
+        )}
+        {book.security ? (
+          <FilterChip
+            label="Security"
+            valueLabel={securityId ? security?.code || `#${securityId}` : null}
+            onClear={() => {
+              setSecurityId(null);
+              setSecurity(null);
+            }}
+            width={340}
+          >
+            {({ close }) => (
+              <SecurityPicker
+                inline
+                aria-label="Security"
+                autoFocus
+                value={securityId}
+                selected={security || undefined}
+                onChange={(id, option) => {
+                  setSecurityId(id);
+                  setSecurity(option);
+                  if (id) close();
+                }}
+              />
+            )}
+          </FilterChip>
+        ) : null}
+        {book.kind ? <FilterChip label="Kind" aria-label="Kind of income" value={kind} onChange={setKind} options={KINDS} /> : null}
+        {balance?.ok ? (
+          <span className="accounting-balance" role="status">
+            <Badge tone="positive" icon={CheckCircle2}>
+              {balance.title}
+            </Badge>
+            <span className="accounting-balance__detail">{balance.detail}</span>
+          </span>
+        ) : null}
+      </FilterBar>
+      {balance && !balance.ok ? (
+        <Banner tone="error" title={balance.title}>
+          {balance.detail}
+        </Banner>
+      ) : null}
       <LedgerTable
         caption={book.label}
         data={ready ? data : { columns: [], rows: [] }}
@@ -67,13 +140,12 @@ function Book({ book, range, onRange, base }) {
         error={query.error}
         onRetry={query.refetch}
         onRowClick={(row) => row.txn_id && navigate(`/transactions/${row.txn_id}`)}
-        empty={ready ? { title: `Nothing in the ${book.label.toLowerCase()} for ${coverage.scope_label}`, description: ranged ? 'Widen the period, or change the coverage in the bar at the top.' : 'Pick a later as-of date or a wider coverage in the bar at the top.' } : { title: 'Choose a period', description: 'Give both a from and a to date.' }}
+        empty={
+          ready
+            ? { icon: BookOpen, title: `Nothing in the ${book.label.toLowerCase()} for ${coverage.scope_label}`, description: ranged ? 'Widen the period, or change the coverage in the bar at the top.' : 'Pick a later as-of date or a wider coverage in the bar at the top.' }
+            : { icon: CalendarClock, title: 'Choose a period', description: 'Give both a from and a to date.' }
+        }
       />
-      {balance ? (
-        <p className={`accounting-balance ${balance.ok ? 'is-ok' : 'is-out'}`} role="status">
-          {balance.text}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -89,8 +161,9 @@ export function Books() {
 
   return (
     <>
-      <PageHeader title="Books" description={`Books of account for ${coverage.scope_label}, read from the ledger behind every transaction.`} />
-      <Tabs label="Books" value={current.id} onChange={(id) => setSearch(id === BOOKS[0].id ? {} : { book: id }, { replace: true })} tabs={BOOKS.map((b) => ({ id: b.id, label: b.label }))} />
+      <PageHeader title="Books of account" description={`${current.description} Read from the ledger behind every transaction of ${coverage.scope_label}.`}>
+        <Tabs label="Books" value={current.id} onChange={(id) => setSearch(id === BOOKS[0].id ? {} : { book: id }, { replace: true })} tabs={BOOKS.map((b) => ({ id: b.id, label: b.label }))} />
+      </PageHeader>
       <Book key={current.id} book={current} range={range} onRange={setRange} base={base} />
     </>
   );

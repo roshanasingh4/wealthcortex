@@ -4,7 +4,8 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { formatDate, formatPct, formatQty } from '../../lib/format.js';
-import { Button, DataTable, EmptyState, ErrorState, KeyValue, NumberInput, RefPicker, Spinner, Stat, StatRow, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Activity, ChartNoAxesColumn, Download, Gauge, Play, ShieldAlert, Sigma, Target, TrendingDown, TrendingUp, Waves } from 'lucide-react';
+import { Badge, Button, Card, DataTable, EmptyState, ErrorState, FilterBar, KeyValue, MetricCard, MetricRow, NumberInput, RefPicker, cx, useToast } from '../../ui';
 import { Notes } from './PeriodTable.jsx';
 
 const usePerformance = (path, params, extra) =>
@@ -36,7 +37,7 @@ function SegmentTable({ path, params, first, emptyTitle }) {
         error={q.error}
         onRetry={q.refetch}
         totals={q.data ? { label: 'Portfolio', ...q.data.totals } : undefined}
-        empty={{ title: emptyTitle, description: 'Widen the period or change the coverage.' }}
+        empty={{ icon: ChartNoAxesColumn, title: emptyTitle, description: 'Widen the period or change the coverage.' }}
       />
       <Notes notes={[periodNote(q.data), SEGMENT_NOTE].filter(Boolean)} />
     </>
@@ -65,12 +66,12 @@ export function Contribution({ params }) {
   const t = q.data?.totals;
   return (
     <>
-      {t ? (
-        <StatRow>
-          <Stat label="Portfolio return" value={formatPct(t.portfolio_return_pct)} signValue={t.portfolio_return_pct} />
-          <Stat label="Sum of contributions" value={formatPct(t.contribution_sum_pct)} signValue={t.contribution_sum_pct} />
-          <Stat label="Residual" value={formatPct(t.residual_pct)} hint="Return less the sum of contributions" />
-        </StatRow>
+      {t || q.isPending ? (
+        <MetricRow columns={3}>
+          <MetricCard label="Portfolio return" icon={TrendingUp} loading={q.isPending} value={formatPct(t?.portfolio_return_pct, { sign: true })} signValue={t?.portfolio_return_pct} hint="By the chosen method" />
+          <MetricCard label="Sum of contributions" icon={Sigma} loading={q.isPending} value={formatPct(t?.contribution_sum_pct, { sign: true })} signValue={t?.contribution_sum_pct} />
+          <MetricCard label="Residual" icon={Target} loading={q.isPending} value={formatPct(t?.residual_pct)} hint="Return less the sum of contributions" />
+        </MetricRow>
       ) : null}
       <DataTable
         rowKey="key"
@@ -82,13 +83,14 @@ export function Contribution({ params }) {
           { key: 'return_pct', label: 'Return', format: 'pct', signed: true, sortable: true },
           { key: 'contribution_pct', label: 'Contribution', format: 'pct', signed: true, sortable: true },
           {
-            key: 'bar', label: '', width: 180,
+            key: 'bar', label: 'Relative size', width: 200,
             render: (r) => {
               const v = Number(r.contribution_pct ?? 0);
               const width = largest ? `${(Math.abs(v) / largest) * 50}%` : '0%';
+              // Drawn from a centre line: detractors grow left in red, contributors right in green.
               return (
                 <div className="performance-bar" aria-hidden="true">
-                  <div className={['performance-bar__fill', v < 0 && 'is-negative'].filter(Boolean).join(' ')} style={{ width }} />
+                  <div className={cx('performance-bar__fill', v < 0 && 'is-negative')} style={{ width }} />
                 </div>
               );
             },
@@ -98,7 +100,7 @@ export function Contribution({ params }) {
         loading={q.isPending}
         error={q.error}
         onRetry={q.refetch}
-        empty={{ title: 'No holdings in this period', description: 'Widen the period or change the coverage.' }}
+        empty={{ icon: ChartNoAxesColumn, title: 'No holdings in this period', description: 'Widen the period or change the coverage.' }}
       />
       <Notes notes={[periodNote(q.data), 'Contribution is average weight times modified Dietz return. The residual is the gap between the sum and the return by the chosen method.'].filter(Boolean)} />
     </>
@@ -119,24 +121,29 @@ export function Attribution({ params }) {
   return (
     <>
       {classes.length ? (
-        <>
+        <Card
+          title="Benchmark weights"
+          description="Enter a weight for each asset class and, if you like, the benchmark for its return. Nothing is stored."
+          actions={
+            <>
+              {applied ? <Button variant="ghost" size="sm" onClick={() => setApplied(null)}>Clear benchmark weights</Button> : null}
+              <Button variant="primary" size="sm" icon={Play} disabled={!entered.length} onClick={() => setApplied(JSON.stringify(entered))}>Run attribution</Button>
+            </>
+          }
+        >
           <div className="performance-weights" role="group" aria-label="Benchmark weights by asset class">
             <span className="performance-weights__head">Asset class</span>
-            <span className="performance-weights__head">Benchmark weight</span>
+            <span className="performance-weights__head">Benchmark weight %</span>
             <span className="performance-weights__head">Benchmark for its return</span>
             {classes.map((c) => (
-              <div key={c.asset_class_code} style={{ display: 'contents' }}>
-                <span>{c.asset_class}</span>
+              <div key={c.asset_class_code} className="performance-weights__row">
+                <span className="performance-weights__name">{c.asset_class}</span>
                 <NumberInput aria-label={`Benchmark weight for ${c.asset_class}`} allowNegative={false} value={draft[c.asset_class_code]?.weight ?? ''} onChange={(weight) => set(c.asset_class_code, { weight })} />
                 <RefPicker aria-label={`Benchmark for ${c.asset_class}`} resource="benchmarks" value={draft[c.asset_class_code]?.benchmark_id ?? null} onChange={(benchmark_id) => set(c.asset_class_code, { benchmark_id })} />
               </div>
             ))}
           </div>
-          <Toolbar>
-            <Button variant="primary" disabled={!entered.length} onClick={() => setApplied(JSON.stringify(entered))}>Run attribution</Button>
-            {applied ? <Button variant="quiet" onClick={() => setApplied(null)}>Clear benchmark weights</Button> : null}
-          </Toolbar>
-        </>
+        </Card>
       ) : null}
       <DataTable
         rowKey="asset_class_code"
@@ -152,7 +159,7 @@ export function Attribution({ params }) {
         error={q.error}
         onRetry={q.refetch}
         totals={q.data ? { asset_class: 'Total', ...q.data.totals } : undefined}
-        empty={{ title: 'No holdings in this period', description: 'Widen the period or change the coverage.' }}
+        empty={{ icon: ChartNoAxesColumn, title: 'No holdings in this period', description: 'Widen the period or change the coverage.' }}
       />
       <Notes notes={[periodNote(q.data), ...(q.data?.notes || []), 'Weights are scaled to add up to 100. An asset class without a benchmark for its return leaves the effects empty.'].filter(Boolean)} />
     </>
@@ -161,35 +168,49 @@ export function Attribution({ params }) {
 
 export function Risk({ params }) {
   const q = usePerformance('risk', params);
-  if (q.isPending) return <Spinner label="Loading risk measures" />;
+  if (q.isPending) {
+    return (
+      <MetricRow columns={5} className="performance-riskrow">
+        {['Return', 'Volatility', 'Maximum drawdown', 'Sharpe ratio', 'Sortino ratio'].map((label) => (
+          <MetricCard key={label} label={label} loading />
+        ))}
+      </MetricRow>
+    );
+  }
   if (q.error) return <ErrorState error={q.error} title="The risk measures could not be loaded" onRetry={q.refetch} />;
   const { portfolio: p, benchmark_stats: b, relative: r, benchmark } = q.data;
-  if (!q.data.observations) return <EmptyState title="No returns in this period" description="Widen the period or pick a coverage with invested accounts." />;
+  if (!q.data.observations) return <EmptyState icon={Gauge} title="No returns in this period" description="Widen the period or pick a coverage with invested accounts." />;
   const ratio = (v) => formatQty(v, { maxDecimals: 2, minDecimals: 2 });
   return (
-    <div className="stack-lg">
-      <StatRow>
-        <Stat label="Return" value={formatPct(p.return_pct)} signValue={p.return_pct} hint={p.annualized_return_pct ? `${formatPct(p.annualized_return_pct)} annualized` : undefined} />
-        <Stat label="Volatility" value={formatPct(p.volatility_pct)} hint="Annualized" />
-        <Stat label="Maximum drawdown" value={formatPct(p.max_drawdown_pct)} signValue={p.max_drawdown_pct}
+    <>
+      <MetricRow columns={5} className="performance-riskrow">
+        <MetricCard label="Return" icon={TrendingUp} value={formatPct(p.return_pct, { sign: true })} signValue={p.return_pct} hint={p.annualized_return_pct ? `${formatPct(p.annualized_return_pct)} annualized` : undefined} />
+        <MetricCard label="Volatility" icon={Waves} value={formatPct(p.volatility_pct)} hint="Annualized" />
+        <MetricCard label="Maximum drawdown" icon={TrendingDown} value={formatPct(p.max_drawdown_pct)} signValue={p.max_drawdown_pct}
           hint={p.drawdown_trough_date ? `${formatDate(p.drawdown_peak_date)} to ${formatDate(p.drawdown_trough_date)}` : undefined} />
-        <Stat label="Sharpe ratio" value={ratio(p.sharpe)} />
-        <Stat label="Sortino ratio" value={ratio(p.sortino)} />
-      </StatRow>
-      <KeyValue columns={2} items={[
-        { label: 'Benchmark', value: benchmark?.name },
-        { label: 'Benchmark return', value: b ? formatPct(b.return_pct) : null },
-        { label: 'Excess return', value: r ? formatPct(r.excess_return_pct, { sign: true }) : null },
-        { label: 'Benchmark volatility', value: b ? formatPct(b.volatility_pct) : null },
-        { label: 'Beta', value: r ? ratio(r.beta) : null },
-        { label: 'Benchmark maximum drawdown', value: b ? formatPct(b.max_drawdown_pct) : null },
-        { label: 'Tracking error', value: r ? formatPct(r.tracking_error_pct) : null },
-        { label: 'Risk-free rate', value: formatPct(q.data.risk_free_rate_pct) },
-        { label: 'Information ratio', value: r ? ratio(r.information_ratio) : null },
-        { label: 'Daily returns used', value: formatQty(q.data.observations) },
-      ]} />
+        <MetricCard label="Sharpe ratio" icon={Activity} value={ratio(p.sharpe)} hint={`Risk-free rate ${formatPct(q.data.risk_free_rate_pct)}`} />
+        <MetricCard label="Sortino ratio" icon={ShieldAlert} value={ratio(p.sortino)} hint="Downside deviation only" />
+      </MetricRow>
+      <MetricRow columns={5} className="performance-riskrow">
+        <MetricCard label="Excess return" value={r ? formatPct(r.excess_return_pct, { sign: true }) : '—'} signValue={r ? r.excess_return_pct : undefined} hint={benchmark?.name ? `Against ${benchmark.name}` : 'No benchmark'} />
+        <MetricCard label="Tracking error" value={r ? formatPct(r.tracking_error_pct) : '—'} hint="Annualized" />
+        <MetricCard label="Information ratio" value={r ? ratio(r.information_ratio) : '—'} />
+        <MetricCard label="Beta" value={r ? ratio(r.beta) : '—'} />
+        <MetricCard label="Daily returns used" value={formatQty(q.data.observations)} />
+      </MetricRow>
+      <KeyValue
+        card
+        title={benchmark?.name ? `Benchmark: ${benchmark.name}` : 'Benchmark'}
+        columns={4}
+        items={[
+          { label: 'Benchmark return', value: b ? formatPct(b.return_pct, { sign: true }) : null },
+          { label: 'Benchmark volatility', value: b ? formatPct(b.volatility_pct) : null },
+          { label: 'Benchmark maximum drawdown', value: b ? formatPct(b.max_drawdown_pct) : null },
+          { label: 'Risk-free rate', value: formatPct(q.data.risk_free_rate_pct) },
+        ]}
+      />
       <Notes notes={[periodNote(q.data), ...q.data.notes].filter(Boolean)} />
-    </div>
+    </>
   );
 }
 
@@ -210,11 +231,9 @@ export function DailyAudit({ params }) {
   };
   return (
     <>
-      <Toolbar>
-        <span className="muted">Daily return is closing value over opening value plus flow, less one. The index links the days from 100.</span>
-        <ToolbarSpacer />
-        <Button onClick={save} busy={saving} disabled={!q.data?.rows?.length}>Download CSV</Button>
-      </Toolbar>
+      <FilterBar aria-label="Daily audit" actions={<Button icon={Download} onClick={save} busy={saving} disabled={!q.data?.rows?.length}>Download CSV</Button>}>
+        <span className="performance-hint">Daily return is closing value over opening value plus flow, less one. The index links the days from 100.</span>
+      </FilterBar>
       <DataTable
         rowKey="date"
         columns={[
@@ -225,14 +244,14 @@ export function DailyAudit({ params }) {
           { key: 'closing_value', label: 'Closing value', format: 'money' },
           { key: 'daily_return_pct', label: 'Daily return', format: (v) => <span className="num">{formatPct(v, { decimals: 4 })}</span>, align: 'right', signed: true },
           { key: 'linked_index', label: 'Linked index', format: (v) => <span className="num">{formatQty(v, { maxDecimals: 4, minDecimals: 4 })}</span>, align: 'right' },
-          { key: 'flagged', label: '', render: (r) => (r.flagged ? 'No capital at start of day' : '') },
+          { key: 'flagged', label: 'Flag', render: (r) => (r.flagged ? <Badge tone="warning">No capital at start of day</Badge> : '') },
         ]}
         rows={q.data?.rows}
         loading={q.isPending}
         error={q.error}
         onRetry={q.refetch}
         totals={q.data ? { date: 'Total', flow: q.data.totals.net_flow, expenses: q.data.totals.expenses, daily_return_pct: q.data.totals.return_pct, linked_index: q.data.totals.linked_index } : undefined}
-        empty={{ title: 'No days in this period', description: 'Choose a from date before the to date.' }}
+        empty={{ icon: ChartNoAxesColumn, title: 'No days in this period', description: 'Choose a from date before the to date.' }}
       />
       <Notes notes={[periodNote(q.data), 'The first row is the opening valuation. Flows count from the start of their day.'].filter(Boolean)} />
     </>

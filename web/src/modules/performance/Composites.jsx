@@ -5,9 +5,11 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatMoney, formatPct, formatQty } from '../../lib/format.js';
+import { CalendarX2, Layers, MoreHorizontal, Pencil, Plus, SearchX, Trash2, UserPlus, Users } from 'lucide-react';
+import { useFirmContext } from '../../lib/firm.jsx';
 import {
-  Button, ConfirmDialog, DataTable, DateInput, Dialog, ErrorState, Field, FormGrid, KeyValue, PageHeader, RefPicker, Spinner, Stat, StatRow,
-  TextInput, Textarea, useToast,
+  Banner, Button, Card, CardHeader, ConfirmDialog, DataTable, DateInput, Delta, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FormGrid, IconButton, KeyValue,
+  MenuItem, MenuSeparator, MetricCard, MetricRow, PageHeader, RefPicker, SearchInput, Skeleton, SkeletonText, StatusBadge, TextInput, Textarea, useToast,
 } from '../../ui';
 import { Notes } from './PeriodTable.jsx';
 import './performance.css';
@@ -58,16 +60,17 @@ function CompositeDialog({ composite, onClose, onSaved }) {
       open={Boolean(composite)}
       onClose={onClose}
       title={isNew ? 'New composite' : 'Edit composite'}
-      size="md"
+      description="Accounts managed to one strategy, reported as one return."
+      size="lg"
       footer={
         <>
-          <Button onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose} disabled={save.isPending}>Cancel</Button>
           <Button type="submit" form="performance-composite-form" variant="primary" busy={save.isPending}>{isNew ? 'Create composite' : 'Save composite'}</Button>
         </>
       }
     >
       <form id="performance-composite-form" onSubmit={submit} noValidate className="stack">
-        {failure ? <p className="performance-alert" role="alert">{failure}</p> : null}
+        {failure ? <Banner tone="error" title="The composite was not saved">{failure}</Banner> : null}
         <FormGrid columns={2}>
           <Field label="Code" required error={errors.code}><TextInput value={v.code} onChange={(code) => set({ code })} /></Field>
           <Field label="Name" required error={errors.name}><TextInput value={v.name} onChange={(name) => set({ name })} /></Field>
@@ -90,30 +93,50 @@ export function Composites() {
   const { user } = useAuth();
   const canWrite = hasRole(user, WRITE_ROLES);
   const [editing, setEditing] = useState(null);
+  const [q, setQ] = useState('');
   const list = useQuery({ queryKey: ['performance', 'composites'], queryFn: () => api.get('/composites', { pageSize: 500, sort: 'code' }) });
+  const needle = q.trim().toLowerCase();
+  const all = list.data?.rows;
+  const rows = needle && all ? all.filter((row) => `${row.code} ${row.name} ${row.strategy_id_label || ''} ${row.benchmark_id_label || ''}`.toLowerCase().includes(needle)) : all;
+  const newButton = canWrite ? <Button variant="primary" icon={Plus} onClick={() => setEditing({})}>New composite</Button> : null;
   return (
     <>
       <PageHeader
         title="Composites"
-        description="A composite is the asset-weighted return of the accounts managed to one strategy, each counted for the days it was a member."
-        actions={canWrite ? <Button variant="primary" onClick={() => setEditing({})}>New composite</Button> : null}
+        description="The asset-weighted return of the accounts managed to one strategy, each counted for the days it was a member."
+        actions={newButton}
       />
+      {all?.length ? (
+        <FilterBar aria-label="Filters">
+          <SearchInput className="performance-search" value={q} onChange={setQ} placeholder="Search composites" aria-label="Search composites" />
+        </FilterBar>
+      ) : null}
       <DataTable
+        caption="Composites"
         columns={[
-          { key: 'code', label: 'Code', width: 140 },
+          { key: 'code', label: 'Code', width: 140, mono: true },
           { key: 'name', label: 'Name' },
           { key: 'strategy_id_label', label: 'Strategy' },
           { key: 'benchmark_id_label', label: 'Benchmark' },
           { key: 'inception_date', label: 'Inception', format: 'date', width: 130 },
-          { key: 'active', label: 'Active', format: 'boolean', width: 90 },
+          { key: 'active', label: 'Status', width: 110, render: (row) => <StatusBadge status={row.active ? 'active' : 'inactive'} /> },
         ]}
-        rows={list.data?.rows}
+        rows={rows}
         loading={list.isPending}
         error={list.error}
         onRetry={list.refetch}
         onRowClick={(row) => navigate(`/performance/composites/${row.id}`)}
         maxHeight="none"
-        empty={{ title: 'No composites yet', description: canWrite ? 'Create a composite, then add the accounts that belong to it with their entry dates.' : 'Composites appear here once someone creates them.' }}
+        empty={
+          needle
+            ? { icon: SearchX, title: 'No composites match this search', description: 'Clear the search box or try another part of the name.' }
+            : {
+                icon: Layers,
+                title: 'No composites yet',
+                description: canWrite ? 'Create a composite, then add the accounts that belong to it with their entry dates.' : 'Composites appear here once someone creates them.',
+                action: canWrite ? <Button icon={Plus} onClick={() => setEditing({})}>Create the first composite</Button> : undefined,
+              }
+        }
       />
       <CompositeDialog
         composite={editing}
@@ -133,6 +156,7 @@ export function CompositePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const coverage = useCoverage();
+  const firm = useFirmContext();
   const toast = useToast();
   const { user } = useAuth();
   const canWrite = hasRole(user, WRITE_ROLES);
@@ -190,13 +214,28 @@ export function CompositePage() {
     },
   });
 
-  const back = { to: '/performance/composites', label: 'composites' };
-  if (composite.isPending) return (<><PageHeader title="Composite" back={back} /><Spinner label="Loading composite" /></>);
+  if (composite.isPending) {
+    return (
+      <>
+        <PageHeader title="Composite" />
+        <span className="visually-hidden" role="status">Loading composite</span>
+        <div className="performance-stack" aria-hidden="true">
+          <MetricRow columns={5} className="performance-riskrow">
+            {['Return', 'Benchmark', 'Excess', 'Accounts', 'Composite assets'].map((label) => <MetricCard key={label} label={label} loading />)}
+          </MetricRow>
+          <Card padded>
+            <Skeleton width={120} height={16} />
+            <SkeletonText lines={4} />
+          </Card>
+        </div>
+      </>
+    );
+  }
   if (composite.error) {
     const missing = composite.error.status === 404;
     return (
       <>
-        <PageHeader title="Composite" back={back} />
+        <PageHeader title="Composite" />
         <ErrorState error={composite.error} title={missing ? 'This composite no longer exists' : 'The composite could not be loaded'} onRetry={missing ? undefined : composite.refetch} />
       </>
     );
@@ -204,6 +243,8 @@ export function CompositePage() {
 
   const row = composite.data;
   const total = returns.data?.total;
+  const currency = firm.base_currency || undefined;
+  const memberName = (m) => m.account_id_label || `#${m.account_id}`;
   const submitAdd = (e) => {
     e.preventDefault();
     const missing = {};
@@ -216,29 +257,40 @@ export function CompositePage() {
     <>
       <PageHeader
         title={row.name}
-        description={row.description || undefined}
-        back={back}
+        description={row.description || 'Accounts managed to one strategy, reported as one return.'}
+        status={<StatusBadge status={row.active ? 'active' : 'inactive'} />}
         actions={canWrite ? (
           <>
-            <Button onClick={() => setEditing(row)}>Edit</Button>
-            <Button variant="danger" onClick={() => setDeleting(true)}>Delete composite</Button>
+            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+              <MenuItem icon={Trash2} danger onSelect={() => setDeleting(true)}>Delete composite</MenuItem>
+            </DropdownMenu>
+            <Button icon={Pencil} onClick={() => setEditing(row)}>Edit</Button>
           </>
         ) : null}
       />
-      <div className="stack-lg">
-        <KeyValue columns={3} items={[
-          { label: 'Code', value: row.code },
+      <div className="performance-stack">
+        {total || returns.isPending ? (
+          <MetricRow columns={5} className="performance-riskrow">
+            <MetricCard label={total?.annualized ? 'Return, annualized' : 'Return'} loading={returns.isPending} value={formatPct(total?.return_pct, { sign: true })} signValue={total?.return_pct} hint={returns.data ? `Since ${formatDate(returns.data.from)}` : undefined} />
+            <MetricCard label="Benchmark" loading={returns.isPending} value={formatPct(total?.benchmark_return_pct, { sign: true })} hint={row.benchmark_id_label || 'No benchmark'} />
+            <MetricCard label="Excess" loading={returns.isPending} value={formatPct(total?.excess_return_pct, { sign: true })} signValue={total?.excess_return_pct} hint="Composite less benchmark" />
+            <MetricCard label="Accounts" icon={Users} loading={returns.isPending} value={formatQty(total?.accounts)} hint="At the latest month end" />
+            <MetricCard label="Composite assets" loading={returns.isPending} value={<span title={formatMoney(total?.assets)}>{formatMoney(total?.assets, { currency, decimals: 0 })}</span>} />
+          </MetricRow>
+        ) : null}
+
+        <KeyValue card title="Composite" columns={4} items={[
+          { label: 'Code', value: row.code, mono: true },
           { label: 'Strategy', value: row.strategy_id_label },
           { label: 'Benchmark', value: row.benchmark_id_label },
           { label: 'Inception date', value: row.inception_date ? formatDate(row.inception_date) : null },
-          { label: 'Active', value: row.active ? 'Yes' : 'No' },
         ]} />
 
-        <section className="performance-section" aria-labelledby="performance-members-title">
-          <h2 id="performance-members-title">Members</h2>
+        <Card>
+          <CardHeader title="Members" description="Each account counts from its entry date to its exit date" divided />
           {canWrite ? (
-            <form className="performance-inline" onSubmit={submitAdd} noValidate>
-              <Field label="Account" required error={addErrors.account_id} className="performance-inline__wide">
+            <form className="performance-addmember" onSubmit={submitAdd} noValidate>
+              <Field label="Account" required error={addErrors.account_id} className="performance-addmember__wide">
                 <RefPicker resource="accounts" value={add.account_id} onChange={(account_id) => setAdd({ ...add, account_id })} />
               </Field>
               <Field label="Entry date" required error={addErrors.entry_date}>
@@ -247,52 +299,52 @@ export function CompositePage() {
               <Field label="Exit date" error={addErrors.exit_date}>
                 <DateInput value={add.exit_date} min={add.entry_date || undefined} onChange={(exit_date) => setAdd({ ...add, exit_date })} />
               </Field>
-              <Button type="submit" busy={addMember.isPending}>Add account</Button>
+              <Button type="submit" icon={UserPlus} busy={addMember.isPending} className="performance-addmember__submit">Add account</Button>
+              {addErrors.form ? <Banner tone="error" className="performance-addmember__error">{addErrors.form}</Banner> : null}
             </form>
           ) : null}
-          {addErrors.form ? <p className="performance-alert" role="alert">{addErrors.form}</p> : null}
           <DataTable
+            caption="Members"
+            frame={false}
             columns={[
-              { key: 'account_id_label', label: 'Account', render: (m) => m.account_id_label || `#${m.account_id}` },
+              { key: 'account_id_label', label: 'Account', render: memberName },
               { key: 'entry_date', label: 'Entry date', format: 'date', width: 140 },
               { key: 'exit_date', label: 'Exit date', format: 'date', width: 140 },
-              {
-                key: 'actions', label: '', align: 'right',
-                render: (m) => (canWrite ? (
-                  <span className="performance-rowactions">
-                    <Button size="sm" variant="quiet" onClick={() => { setExiting(m); setExitDate(m.exit_date || ''); }} aria-label={`Set exit date for ${m.account_id_label || m.account_id}`}>Set exit date</Button>
-                    <Button size="sm" variant="quiet" onClick={() => removeMember.mutate(m)} aria-label={`Remove ${m.account_id_label || m.account_id} from the composite`}>Remove</Button>
-                  </span>
-                ) : null),
-              },
+              { key: 'state', label: 'Membership', width: 130, render: (m) => <StatusBadge status={m.exit_date ? 'closed' : 'active'} label={m.exit_date ? 'Exited' : 'Member'} /> },
             ]}
             rows={members.data?.rows}
             loading={members.isPending}
             error={members.error}
             onRetry={members.refetch}
             maxHeight="none"
-            empty={{ title: 'This composite has no accounts', description: canWrite ? 'Add an account above with the date it joined.' : undefined }}
+            skeletonRows={3}
+            rowActions={canWrite ? (m) => (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label={`Actions for ${memberName(m)}`} size="sm" tooltip={false} />}>
+                <MenuItem icon={CalendarX2} onSelect={() => { setExiting(m); setExitDate(m.exit_date || ''); }}>Set exit date</MenuItem>
+                <MenuSeparator />
+                <MenuItem icon={Trash2} danger onSelect={() => removeMember.mutate(m)}>Remove from the composite</MenuItem>
+              </DropdownMenu>
+            ) : undefined}
+            empty={{ icon: Users, title: 'This composite has no accounts', description: canWrite ? 'Add an account above with the date it joined.' : undefined }}
           />
-        </section>
+        </Card>
 
-        <section className="performance-section" aria-labelledby="performance-monthly-title">
-          <h2 id="performance-monthly-title">Monthly returns</h2>
-          {total ? (
-            <StatRow>
-              <Stat label={total.annualized ? 'Return, annualized' : 'Return'} value={formatPct(total.return_pct)} signValue={total.return_pct} hint={`Since ${formatDate(returns.data.from)}`} />
-              <Stat label="Benchmark" value={formatPct(total.benchmark_return_pct)} />
-              <Stat label="Excess" value={formatPct(total.excess_return_pct, { sign: true })} signValue={total.excess_return_pct} />
-              <Stat label="Accounts" value={formatQty(total.accounts)} />
-              <Stat label="Composite assets" value={formatMoney(total.assets)} />
-            </StatRow>
-          ) : null}
+        <Card
+          title="Monthly returns"
+          description="The composite against its benchmark, month by month"
+          flush
+          footer={<Notes asOf={returns.data?.to} notes={['Number of accounts and composite assets are as at each month end. Monthly returns are not annualized.']} />}
+        >
           <DataTable
+            caption="Monthly returns"
+            frame={false}
             rowKey="to"
+            maxHeight={480}
             columns={[
               { key: 'label', label: 'Month' },
               { key: 'return_pct', label: 'Composite return', format: 'pct', signed: true },
-              { key: 'benchmark_return_pct', label: 'Benchmark', format: 'pct', signed: true },
-              { key: 'excess_return_pct', label: 'Excess', format: 'pct', signed: true },
+              { key: 'benchmark_return_pct', label: 'Benchmark', format: 'pct', className: 'performance-benchmark' },
+              { key: 'excess_return_pct', label: 'Excess', align: 'right', render: (m) => (m.excess_return_pct === null || m.excess_return_pct === undefined ? <span className="subtle">—</span> : <Delta value={m.excess_return_pct} />) },
               { key: 'cumulative_return_pct', label: 'Cumulative', format: 'pct', signed: true },
               { key: 'accounts', label: 'Accounts', format: 'qty' },
               { key: 'assets', label: 'Composite assets', format: 'money' },
@@ -301,10 +353,10 @@ export function CompositePage() {
             loading={returns.isPending}
             error={returns.error}
             onRetry={returns.refetch}
-            empty={{ title: 'No returns yet', description: 'Returns appear once the composite has a member with an entry date on or before the as-of date.' }}
+            skeletonRows={6}
+            empty={{ icon: Layers, title: 'No returns yet', description: 'Returns appear once the composite has a member with an entry date on or before the as-of date.' }}
           />
-          <Notes asOf={returns.data?.to} notes={['Number of accounts and composite assets are as at each month end. Monthly returns are not annualized.']} />
-        </section>
+        </Card>
       </div>
 
       <CompositeDialog composite={editing} onClose={() => setEditing(null)} onSaved={() => { reload(); queryClient.invalidateQueries({ queryKey: ['performance', 'composites'] }); }} />
@@ -312,10 +364,11 @@ export function CompositePage() {
         open={Boolean(exiting)}
         onClose={() => setExiting(null)}
         title="Set exit date"
+        description={exiting ? memberName(exiting) : undefined}
         size="sm"
         footer={
           <>
-            <Button onClick={() => setExiting(null)} disabled={saveExit.isPending}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setExiting(null)} disabled={saveExit.isPending}>Cancel</Button>
             <Button variant="primary" onClick={() => saveExit.mutate()} busy={saveExit.isPending}>Save exit date</Button>
           </>
         }

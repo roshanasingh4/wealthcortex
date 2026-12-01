@@ -55,11 +55,9 @@ export function ReverseDialog({ txn, open, onClose, onDone }) {
         onClose();
       }}
     >
-      <div className="transactions-reverse__reason">
-        <Field label="Reason" required error={error} help="Kept in the audit trail">
-          <Textarea rows={2} value={reason} onChange={setReason} data-autofocus />
-        </Field>
-      </div>
+      <Field label="Reason" required error={error} help="Kept in the audit trail">
+        <Textarea rows={2} value={reason} onChange={setReason} data-autofocus />
+      </Field>
     </ConfirmDialog>
   );
 }

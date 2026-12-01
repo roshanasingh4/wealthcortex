@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { formatDate, formatMoney, formatPct, formatQty, humanize, signClass, EMPTY } from '../../lib/format.js';
-import { EmptyState, ErrorState, Spinner } from '../../ui';
+import { EmptyState, ErrorState, SkeletonTable, cx } from '../../ui';
+import './transactions.css';
 import { sum } from './lib/decimal.js';
 import { toCsv } from './lib/csv.js';
 
@@ -91,7 +92,8 @@ function visibleColumns(data, options) {
 
 /**
  * Renders a book in the shape every accounting route returns:
- * `{ columns: [{ key, label, type? }], rows, totals, groups? }`.
+ * `{ columns: [{ key, label, type? }], rows, totals, groups? }`, in the same frame as
+ * DataTable: sticky header, group heading rows, opening and subtotal lines, totals.
  *
  * <LedgerTable data={query.data} loading={query.isPending} error={query.error} onRetry={query.refetch}
  *              options={{ signed: ['gain'], totals: { label: 'Total', values: (t) => ({ gain: t.gain }) } }} />
@@ -109,17 +111,21 @@ function visibleColumns(data, options) {
  *                totals whose names match column keys are shown
  *   lines        (data) => [{ label, values: { columnKey: value }, strong? }] extra lines under the totals
  * onRowClick     (row) => void
- * empty          { title, description }
+ * empty          { icon, title, description, action }
+ * maxHeight      caps the scrolling area ('none' lets the table grow with the page)
+ * frame          false drops the border, for a table inside a <Card flush>
+ * density        'default' | 'compact'
  */
-export function LedgerTable({ data, options = {}, loading = false, error = null, onRetry, onRowClick, empty, caption, maxHeight }) {
-  if (error) return <ErrorState error={error} onRetry={onRetry} compact />;
-  if (loading && !data) {
+export function LedgerTable({ data, options = {}, loading = false, error = null, onRetry, onRowClick, empty, caption, maxHeight, frame = true, density = 'default' }) {
+  const frameClass = cx('transactions-ledger', !frame && 'transactions-ledger--bare', density === 'compact' && 'transactions-ledger--compact');
+  if (error) {
     return (
-      <div className="panel">
-        <Spinner label="Loading rows" />
+      <div className={cx(frameClass, 'transactions-ledger--state')}>
+        <ErrorState error={error} onRetry={onRetry} compact />
       </div>
     );
   }
+  if (loading && !data) return <SkeletonTable rows={8} columns={5} label="Loading rows" />;
   const safe = data || { columns: [], rows: [] };
   const columns = visibleColumns(safe, options);
   const rows = safe.rows || [];
@@ -130,13 +136,13 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
   if (!hasContent) {
     const e = empty || {};
     return (
-      <div className="panel">
-        <EmptyState compact title={e.title || 'Nothing to show for this period'} description={e.description || 'Change the dates or the coverage in the bar at the top.'} />
+      <div className={cx(frameClass, 'transactions-ledger--state')}>
+        <EmptyState compact icon={e.icon} title={e.title || 'Nothing to show for this period'} description={e.description || 'Change the dates or the coverage in the bar at the top.'} action={e.action} />
       </div>
     );
   }
 
-  const align = (c) => (NUMERIC.has(c.type) ? 'is-right' : undefined);
+  const align = (c) => (NUMERIC.has(c.type) ? 'is-num' : undefined);
   const cellOf = (c, row) => (formats[c.key] ? formats[c.key](row[c.key], row) : formatByType(row[c.key], c.type));
   const labelAt = labelColumn(columns);
 
@@ -146,9 +152,14 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
       {columns.map((c, index) => {
         const value = values ? values[c.key] : undefined;
         const has = !blank(value);
+        const isLabel = index === labelAt && !has;
+        // A long label ("Closing balance: AC001 - Sample account") runs over the empty cells beside it
+        // instead of stretching its own column for every row of the book.
+        const next = columns[index + 1];
+        const spills = isLabel && Boolean(next) && blank(values ? values[next.key] : undefined);
         return (
-          <td key={c.key} className={[align(c), has && signed.has(c.key) && signClass(value)].filter(Boolean).join(' ') || undefined}>
-            {index === labelAt && !has ? label : has ? formatByType(value, c.type) : null}
+          <td key={c.key} className={cx(align(c), spills && 'is-spill', has && signed.has(c.key) && signClass(value)) || undefined}>
+            {isLabel ? spills ? <span className="transactions-ledger__spill">{label}</span> : label : has ? formatByType(value, c.type) : null}
           </td>
         );
       })}
@@ -167,7 +178,7 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
           onKeyDown={clickable ? (e) => e.key === 'Enter' && e.target === e.currentTarget && onRowClick(row) : undefined}
         >
           {columns.map((c) => (
-            <td key={c.key} className={[align(c), signed.has(c.key) && signClass(row[c.key])].filter(Boolean).join(' ') || undefined}>
+            <td key={c.key} className={cx(align(c), signed.has(c.key) && signClass(row[c.key])) || undefined}>
               {cellOf(c, row)}
             </td>
           ))}
@@ -182,8 +193,9 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
   const wrapStyle = maxHeight ? { maxHeight: typeof maxHeight === 'number' ? `${maxHeight}px` : maxHeight } : undefined;
 
   return (
-    <div className="wc-table-wrap transactions-ledger" style={wrapStyle} aria-busy={loading || undefined}>
-      <table className={['wc-table', loading ? 'is-refreshing' : ''].filter(Boolean).join(' ')}>
+    // The first column stays put when a wide book scrolls sideways; the rule beside it shows only then.
+    <div className={frameClass} style={wrapStyle} aria-busy={loading || undefined} onScroll={(e) => e.currentTarget.classList.toggle('is-scrolled-x', e.currentTarget.scrollLeft > 0)}>
+      <table className={cx('transactions-ledger__table', loading && 'is-refreshing')}>
         {caption ? <caption className="visually-hidden">{caption}</caption> : null}
         <thead>
           <tr>
@@ -200,7 +212,7 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
                 <Fragment key={g.key}>
                   <tr className="transactions-ledger__group">
                     <th scope="colgroup" colSpan={columns.length}>
-                      {g.label}
+                      <span className="transactions-ledger__grouplabel">{g.label}</span>
                     </th>
                   </tr>
                   {g.opening ? line(`${g.key}-open`, options.openingLabel || 'Opening balance', g.opening, 'transactions-ledger__opening') : null}

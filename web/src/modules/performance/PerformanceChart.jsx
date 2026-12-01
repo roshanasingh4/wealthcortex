@@ -1,11 +1,17 @@
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { CartesianGrid, Line, LineChart, Tooltip as ChartHover, XAxis, YAxis } from 'recharts';
 import { formatDate, formatQty } from '../../lib/format.js';
+import { ChartFrame, ChartTooltip, chartTheme } from '../../ui';
+
+const dayMonth = (d) => formatDate(d).replace(/ \d{4}$/, '');
+const monthYear = (d) => formatDate(d).replace(/^\d+ /, '');
 
 /**
- * Portfolio against benchmark, both rebased to 100 at the start.
+ * Portfolio against benchmark, both rebased to 100 at the start: the portfolio in the first
+ * series colour, the benchmark as the grey dashed line. Put it in a Card.
  * `rows` is [{ date, portfolio_index, benchmark_index }] from GET /performance/summary.
  */
-export function PerformanceChart({ rows, benchmarkName }) {
+export function PerformanceChart({ rows, benchmarkName, loading = false, height = 280 }) {
+  const t = chartTheme();
   // Plotting needs pixel positions, so this is the one place the decimals become floats.
   const data = (rows || []).map((r) => ({
     date: r.date,
@@ -14,40 +20,37 @@ export function PerformanceChart({ rows, benchmarkName }) {
     exact: r,
   }));
   const hasBenchmark = data.some((d) => d.benchmark !== null);
-  if (data.length < 2) return <p className="muted">A chart appears once the period has two or more days.</p>;
+  const benchmark = benchmarkName || 'Benchmark';
   // The chart measures itself with ResizeObserver; without it (old browsers, tests) the table still tells the story.
   if (typeof ResizeObserver === 'undefined') return null;
 
-  const first = data[0].date;
-  const last = data[data.length - 1].date;
-  const tick = { fontSize: 12, fill: 'var(--wc-muted)' };
+  const first = data[0]?.date;
+  const last = data[data.length - 1]?.date;
+  const long = first && last && Number(last.slice(0, 4)) * 12 + Number(last.slice(5, 7)) - (Number(first.slice(0, 4)) * 12 + Number(first.slice(5, 7))) > 9;
   return (
-    <figure className="performance-chart" aria-label={`Portfolio${hasBenchmark ? ' and benchmark' : ''} index from ${formatDate(first)} to ${formatDate(last)}, starting at 100`}>
-      <figcaption className="performance-chart__legend">
-        <span className="performance-chart__key">Portfolio</span>
-        {hasBenchmark ? <span className="performance-chart__key performance-chart__key--benchmark">{benchmarkName || 'Benchmark'}</span> : null}
-      </figcaption>
-      <ResponsiveContainer width="100%" height={280}>
-        <LineChart data={data} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke="var(--wc-rule)" />
-          <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} minTickGap={56} tick={tick} tickLine={false} axisLine={{ stroke: 'var(--wc-rule-strong)' }} />
-          <YAxis domain={['auto', 'auto']} width={56} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 1 })} tick={tick} tickLine={false} axisLine={false} />
-          <Tooltip
-            isAnimationActive={false}
-            cursor={{ stroke: 'var(--wc-rule-strong)' }}
-            labelFormatter={(d) => formatDate(d)}
-            formatter={(_value, name, item) => [
-              formatQty(name === 'Portfolio' ? item.payload.exact.portfolio_index : item.payload.exact.benchmark_index, { maxDecimals: 2, minDecimals: 2 }),
-              name,
-            ]}
-            contentStyle={{ border: '1px solid var(--wc-rule-strong)', borderRadius: 0, background: 'var(--wc-surface)', fontSize: 13, padding: '6px 10px' }}
-          />
-          {hasBenchmark ? (
-            <Line type="linear" dataKey="benchmark" name={benchmarkName || 'Benchmark'} stroke="var(--wc-muted)" strokeWidth={1.25} dot={false} connectNulls isAnimationActive={false} />
-          ) : null}
-          <Line type="linear" dataKey="portfolio" name="Portfolio" stroke="var(--wc-green)" strokeWidth={1.75} dot={false} activeDot={{ r: 3 }} isAnimationActive={false} />
-        </LineChart>
-      </ResponsiveContainer>
-    </figure>
+    <ChartFrame
+      height={height}
+      loading={loading}
+      empty={!loading && data.length < 2 ? 'A chart appears once the period has two or more days.' : undefined}
+      label={first ? `Portfolio${hasBenchmark ? ' and benchmark' : ''} index from ${formatDate(first)} to ${formatDate(last)}, starting at 100` : 'Portfolio index'}
+      legend={[{ label: 'Portfolio', color: t.series(0) }, ...(hasBenchmark ? [{ label: benchmark, color: t.neutral, dashed: true }] : [])]}
+    >
+      <LineChart data={data} margin={t.margin}>
+        <CartesianGrid {...t.grid} />
+        <XAxis dataKey="date" {...t.xAxis} tickFormatter={long ? monthYear : dayMonth} minTickGap={56} />
+        <YAxis {...t.yAxis} domain={['auto', 'auto']} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 1 })} />
+        <ChartHover
+          {...t.tooltip}
+          content={
+            <ChartTooltip
+              labelFormatter={(d) => formatDate(d)}
+              valueFormatter={(_value, name, item) => formatQty(name === 'Portfolio' ? item.payload.exact.portfolio_index : item.payload.exact.benchmark_index, { maxDecimals: 2, minDecimals: 2 })}
+            />
+          }
+        />
+        {hasBenchmark ? <Line dataKey="benchmark" name={benchmark} {...t.benchmark} type="linear" connectNulls /> : null}
+        <Line dataKey="portfolio" name="Portfolio" {...t.line(0)} type="linear" strokeWidth={2} />
+      </LineChart>
+    </ChartFrame>
   );
 }

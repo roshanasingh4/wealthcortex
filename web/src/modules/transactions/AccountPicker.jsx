@@ -34,10 +34,11 @@ export function AccountPicker({ value, onChange, selected, placeholder = 'Accoun
       resolve={resolveAccount}
       labelOf={accountLabel}
       renderOption={(a) => (
-        <>
-          <span className="transactions-picker__code">{a.code}</span> {a.name}
-          {a.status && a.status !== 'active' ? <span className="muted"> · {humanize(a.status)}</span> : null}
-        </>
+        <span className="transactions-picker__row">
+          <span className="transactions-picker__code">{a.code}</span>
+          <span className="transactions-picker__name">{a.name}</span>
+          {a.status && a.status !== 'active' ? <span className="transactions-picker__meta">{humanize(a.status)}</span> : null}
+        </span>
       )}
       placeholder={placeholder}
       {...rest}

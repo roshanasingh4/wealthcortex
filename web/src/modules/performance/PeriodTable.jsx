@@ -1,5 +1,6 @@
+import { ChartNoAxesColumn } from 'lucide-react';
 import { formatDate } from '../../lib/format.js';
-import { DataTable } from '../../ui';
+import { Badge, DataTable, Delta } from '../../ui';
 
 /** Label for a return method code, from the list the server sends. */
 export function methodLabel(methods, value) {
@@ -9,28 +10,43 @@ export function methodLabel(methods, value) {
 /**
  * The standard period table: one row per period with portfolio, benchmark and excess return.
  * `data` is the response of GET /performance/summary (or anything shaped like periodTable).
+ * `frame={false}` and `density` pass through for a table inside a card.
  */
-export function PeriodTable({ data, loading, error, onRetry }) {
+export function PeriodTable({ data, loading, error, onRetry, frame = true, density }) {
   const benchmark = data?.benchmark?.name;
   return (
     <DataTable
       caption="Returns by period"
       rowKey="key"
       maxHeight="none"
+      frame={frame}
+      density={density}
+      skeletonRows={6}
       columns={[
-        { key: 'label', label: 'Period' },
+        { key: 'label', label: 'Period', render: (p) => <span className="performance-period">{p.label}</span> },
         { key: 'from', label: 'From close of', format: 'date', width: 130 },
         { key: 'to', label: 'To', format: 'date', width: 120 },
         { key: 'return_pct', label: 'Portfolio', format: 'pct', signed: true },
-        { key: 'benchmark_return_pct', label: benchmark ? `Benchmark (${benchmark})` : 'Benchmark', format: 'pct', signed: true },
-        { key: 'excess_return_pct', label: 'Excess', format: 'pct', signed: true },
-        { key: 'basis', label: 'Basis', render: (p) => (!p.available ? 'Not available' : p.annualized ? 'Annualized' : 'Period return') },
+        { key: 'benchmark_return_pct', label: benchmark ? `Benchmark (${benchmark})` : 'Benchmark', format: 'pct', className: 'performance-benchmark' },
+        {
+          key: 'excess_return_pct',
+          label: 'Excess',
+          align: 'right',
+          width: 120,
+          render: (p) => (p.excess_return_pct === null || p.excess_return_pct === undefined ? <span className="subtle">—</span> : <Delta value={p.excess_return_pct} />),
+        },
+        {
+          key: 'basis',
+          label: 'Basis',
+          width: 140,
+          render: (p) => (!p.available ? <Badge variant="outline">Not available</Badge> : p.annualized ? <Badge tone="info">Annualized</Badge> : <Badge>Period return</Badge>),
+        },
       ]}
       rows={data?.periods}
       loading={loading}
       error={error}
       onRetry={onRetry}
-      empty={{ title: 'No periods to show', description: 'Pick a coverage with accounts that have an inception date.' }}
+      empty={{ icon: ChartNoAxesColumn, title: 'No periods to show', description: 'Pick a coverage with accounts that have an inception date.' }}
     />
   );
 }

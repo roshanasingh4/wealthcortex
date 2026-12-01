@@ -1,74 +1,229 @@
-.portfolio-note {
-  margin-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
-  max-width: 90ch;
+/* Portfolio. Every colour, size and space is a token from ui/tokens.css. */
+
+/* A metric row that is followed by a filter bar, not by a stack with its own gap */
+.portfolio-metrics {
+  margin-bottom: var(--space-4);
 }
 
-/* Allocation: one stacked bar, then the figures as a table */
-.portfolio-allocation {
-  max-width: 720px;
-}
-
-.portfolio-allocation__bar {
+/* ---------- Holdings ---------- */
+.portfolio-holdings {
   display: flex;
-  height: 14px;
-  gap: 1px;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-ink);
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
-.portfolio-allocation__bar span {
-  flex-basis: 0;
-  min-width: 2px;
+.portfolio-holdings__metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1340px) {
+  .portfolio-holdings__metrics {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .portfolio-holdings__metrics > * {
+    grid-column: span 2;
+  }
+
+  .portfolio-holdings__metrics > :nth-child(-n + 2) {
+    grid-column: span 3;
+  }
+}
+
+@media (max-width: 720px) {
+  .portfolio-holdings__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .portfolio-holdings__metrics > *,
+  .portfolio-holdings__metrics > :nth-child(-n + 2) {
+    grid-column: span 1;
+  }
+
+  .portfolio-holdings__metrics > :first-child {
+    grid-column: span 2;
+  }
+}
+
+.portfolio-holdings__count {
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+}
+
+.portfolio-holdings__viewdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.portfolio-holdings__code,
+.portfolio-holdings__pricedate {
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+.portfolio-holdings__code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+}
+
+.portfolio-holdings__price {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.portfolio-viewoptions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.portfolio-note {
+  margin: var(--space-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+/* ---------- Allocation card: the bar, then the legend in two columns of figures ---------- */
+.portfolio-allocation__figure {
+  margin: 0;
 }
 
 .portfolio-allocation__legend {
+  display: block;
   width: 100%;
-  margin-top: var(--wc-2);
-  border-collapse: collapse;
-  font-size: var(--wc-text-sm);
+  margin-top: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.portfolio-allocation__legend tbody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: var(--space-8);
+}
+
+.portfolio-allocation__legend tbody tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 72px;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 32px;
+  border-bottom: 1px solid var(--border);
 }
 
 .portfolio-allocation__legend th,
 .portfolio-allocation__legend td {
-  padding: 5px var(--wc-2) 5px 0;
-  text-align: left;
+  padding: 0;
   font-weight: 400;
-  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+  white-space: nowrap;
 }
 
-.portfolio-allocation__legend thead th {
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-  font-weight: 560;
+.portfolio-allocation__legend tbody th {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-block: 6px;
+  white-space: normal;
 }
 
 .portfolio-allocation__legend .num {
   text-align: right;
-  padding-right: 0;
+}
+
+.portfolio-allocation__legend td:nth-child(2) {
+  color: var(--text-secondary);
+}
+
+.portfolio-allocation__legend td:last-child {
+  font-weight: 500;
+}
+
+@media (min-width: 900px) {
+  .portfolio-allocation__legend tbody {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .portfolio-allocation__swatch {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: var(--wc-2);
-  border: 1px solid var(--wc-ink);
+  margin-right: var(--space-2);
 }
 
-/* Value over time */
-.portfolio-chart {
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  padding: var(--wc-4) var(--wc-4) var(--wc-2);
+/* ---------- Position dialog ---------- */
+.portfolio-position {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
-.portfolio-chart figcaption {
-  padding-top: var(--wc-1);
-  font-size: var(--wc-text-xs);
+.portfolio-position:focus {
+  outline: none;
 }
 
-.portfolio-presets {
+.portfolio-position > section {
+  margin: 0;
+}
+
+/* ---------- Accounts overview ---------- */
+.portfolio-search {
+  width: 280px;
+}
+
+.portfolio-share {
   display: inline-flex;
-  gap: var(--wc-1);
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.portfolio-share__bar {
+  flex: 1;
+  min-width: 48px;
+  max-width: 96px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--bg-muted);
+}
+
+.portfolio-share__bar > span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--text-tertiary);
+}
+
+.portfolio-share__figure {
+  min-width: 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Value over time ---------- */
+.portfolio-value {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+@media (max-width: 560px) {
+  .portfolio-search {
+    width: 100%;
+  }
+}
+
+/* The chart card's header holds the range tabs: on a narrow screen they drop under the title
+   instead of squeezing it into a column. The header is the card's first child. */
+.portfolio-chartcard > :first-child {
+  flex-wrap: wrap;
+  row-gap: var(--space-3);
+}
+
+.portfolio-chartcard > :first-child > :first-child {
+  flex: 1 1 240px;
 }

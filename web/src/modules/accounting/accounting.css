@@ -1,22 +1,24 @@
+/* Books of account. Every colour, size and space is a token from ui/tokens.css. */
+.accounting-book {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The as-of date sits where the period control of a ranged book is, at the same height. */
 .accounting-asof {
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+  height: var(--control-h-sm);
 }
 
-.accounting-desc {
-  margin-bottom: var(--wc-2);
-  font-size: var(--wc-text-sm);
-}
-
-/* The line under the trial balance */
+/* Trial balance: the "In balance" badge and the figure it rests on */
 .accounting-balance {
-  margin-top: var(--wc-3);
-  padding-left: var(--wc-3);
-  border-left: 3px solid var(--wc-green);
-  font-weight: 560;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
-.accounting-balance.is-out {
-  border-left-color: var(--wc-brick);
-  color: var(--wc-brick);
+.accounting-balance__detail {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
 }

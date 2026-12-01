@@ -38,11 +38,12 @@ export function SecurityPicker({ value, onChange, selected, families, placeholde
       labelOf={securityLabel}
       renderOption={(s) => (
         <span className="transactions-picker__security">
-          <span>
-            <span className="transactions-picker__code">{s.code}</span> {s.name}
+          <span className="transactions-picker__row">
+            <span className="transactions-picker__code">{s.code}</span>
+            <span className="transactions-picker__name">{s.name}</span>
           </span>
           <span className="transactions-picker__meta">
-            {s.isin || 'No ISIN'}
+            <span className="transactions-picker__isin">{s.isin || 'No ISIN'}</span>
             {' · '}
             {s.price ? `${formatQty(s.price, { minDecimals: 2 })} on ${formatDate(s.price_date)}` : 'No price'}
           </span>

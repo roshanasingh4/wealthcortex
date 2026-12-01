@@ -48,7 +48,8 @@ describe('Performance', () => {
     const year = within(table).getByText('1 year').closest('tr');
     expect(within(year).getByText('5.24%')).toHaveClass('num-pos');
     expect(within(year).getByText('10.00%')).toBeInTheDocument();
-    expect(within(year).getByText('-4.76%')).toHaveClass('num-neg');
+    // Excess is a chip: the arrow and the hidden word carry the sign.
+    expect(within(year).getByText('4.76%')).toHaveTextContent('Down 4.76%');
     expect(within(year).getByText('30 Sep 2024')).toBeInTheDocument();
     expect(within(year).getByText('Period return')).toBeInTheDocument();
     const inception = within(table).getByText('Since inception').closest('tr');

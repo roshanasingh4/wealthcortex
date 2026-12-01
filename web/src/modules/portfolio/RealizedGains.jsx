@@ -3,13 +3,16 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { formatMoney, today } from '../../lib/format.js';
-import { Button, PageHeader, Stat, StatRow, Toolbar, ToolbarSpacer } from '../../ui';
+import { CalendarClock, Download, Hourglass, Receipt, TrendingUp } from 'lucide-react';
+import { useFirmContext } from '../../lib/firm.jsx';
+import { formatMoney, formatQty, today } from '../../lib/format.js';
+import { Button, FilterBar, FilterChip, MetricCard, MetricRow, PageHeader } from '../../ui';
 import { DateRange } from '../transactions/DateRange.jsx';
 import { LedgerTable, ledgerCsv } from '../transactions/LedgerTable.jsx';
 import { SecurityPicker } from '../transactions/SecurityPicker.jsx';
 import { saveCsv } from '../transactions/lib/csv.js';
 import { fyLabel, presetRange } from '../transactions/lib/dates.js';
+import './portfolio.css';
 
 const TERM = { short: 'Short term', long: 'Long term' };
 
@@ -27,7 +30,9 @@ export function RealizedGains() {
   const navigate = useNavigate();
   const base = coverage.as_of || today();
   const [range, setRange] = useState(() => presetRange('fytd', base));
+  const firm = useFirmContext();
   const [securityId, setSecurityId] = useState(null);
+  const [security, setSecurity] = useState(null);
   const scope = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined };
   const ready = Boolean(range.from && range.to);
 
@@ -40,36 +45,70 @@ export function RealizedGains() {
   const data = query.data;
   const totals = data?.totals;
 
+  const currency = firm.base_currency || undefined;
+  const gain = (v) => <span title={formatMoney(v, { sign: true })}>{formatMoney(v, { sign: true, currency, decimals: 0 })}</span>;
+  const loading = ready && query.isPending;
+  const sales = data?.rows?.length || 0;
+
   return (
     <>
-      <PageHeader title="Realized gains" description={`Gain or loss on every lot sold by ${coverage.scope_label} in the period. The default period is ${fyLabel(base)} to date.`} />
-      <Toolbar aria-label="Realized gains filters">
+      <PageHeader title="Realized gains" description={`Gain or loss on every lot sold by ${coverage.scope_label}. Opens on ${fyLabel(base)} to date.`} />
+      {loading || (totals && sales) ? (
+        <MetricRow columns={4} className="portfolio-metrics">
+          <MetricCard label="Realized gain" icon={TrendingUp} loading={loading} value={gain(totals?.gain)} signValue={totals?.gain} hint="In this period" />
+          <MetricCard label="Short term" icon={Hourglass} loading={loading} value={gain(totals?.short_term_gain)} signValue={totals?.short_term_gain} />
+          <MetricCard label="Long term" icon={CalendarClock} loading={loading} value={gain(totals?.long_term_gain)} signValue={totals?.long_term_gain} />
+          <MetricCard label="Lots sold" icon={Receipt} loading={loading} value={formatQty(sales)} hint={securityId ? 'Of the chosen security' : 'All securities'} />
+        </MetricRow>
+      ) : null}
+      <FilterBar
+        aria-label="Realized gains filters"
+        actions={
+          <Button icon={Download} disabled={!sales} onClick={() => saveCsv(`realized-gains-${range.from}-to-${range.to}.csv`, ledgerCsv(data, { ...OPTIONS, hide: [] }))}>
+            Export CSV
+          </Button>
+        }
+      >
         <DateRange label="Sale date" value={range} today={base} onChange={setRange} />
-        <SecurityPicker aria-label="Filter by security" placeholder="Security: any" value={securityId} onChange={(id) => setSecurityId(id)} />
-        <ToolbarSpacer />
-        <Button disabled={!data?.rows?.length} onClick={() => saveCsv(`realized-gains-${range.from}-to-${range.to}.csv`, ledgerCsv(data, { ...OPTIONS, hide: [] }))}>
-          Download CSV
-        </Button>
-      </Toolbar>
-      <div className="stack">
-        {totals && data.rows.length ? (
-          <StatRow>
-            <Stat label="Realized gain" value={formatMoney(totals.gain, { sign: true })} signValue={totals.gain} />
-            <Stat label="Short term" value={formatMoney(totals.short_term_gain, { sign: true })} signValue={totals.short_term_gain} />
-            <Stat label="Long term" value={formatMoney(totals.long_term_gain, { sign: true })} signValue={totals.long_term_gain} />
-          </StatRow>
-        ) : null}
-        <LedgerTable
-          caption="Realized gains"
-          data={ready ? data : { columns: [], rows: [] }}
-          options={OPTIONS}
-          loading={ready && query.isFetching}
-          error={query.error}
-          onRetry={query.refetch}
-          onRowClick={(row) => navigate(`/transactions/${row.close_txn_id}`)}
-          empty={ready ? { title: 'Nothing was sold in this period', description: 'Widen the dates, clear the security filter, or change the coverage in the bar at the top.' } : { title: 'Choose a period', description: 'Give both a from and a to date.' }}
-        />
-      </div>
+        <FilterChip
+          label="Security"
+          valueLabel={securityId ? security?.code || `#${securityId}` : null}
+          onClear={() => {
+            setSecurityId(null);
+            setSecurity(null);
+          }}
+          width={340}
+        >
+          {({ close }) => (
+            <SecurityPicker
+              inline
+              aria-label="Filter by security"
+              autoFocus
+              value={securityId}
+              selected={security || undefined}
+              onChange={(id, option) => {
+                setSecurityId(id);
+                setSecurity(option);
+                if (id) close();
+              }}
+            />
+          )}
+        </FilterChip>
+      </FilterBar>
+      <LedgerTable
+        caption="Realized gains"
+        data={ready ? data : { columns: [], rows: [] }}
+        options={OPTIONS}
+        loading={ready && query.isFetching}
+        error={query.error}
+        onRetry={query.refetch}
+        onRowClick={(row) => navigate(`/transactions/${row.close_txn_id}`)}
+        empty={
+          ready
+            ? { icon: TrendingUp, title: 'Nothing was sold in this period', description: 'Widen the dates, clear the security filter, or change the coverage in the bar at the top.' }
+            : { icon: CalendarClock, title: 'Choose a period', description: 'Give both a from and a to date.' }
+        }
+      />
     </>
   );
 }

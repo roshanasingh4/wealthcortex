@@ -3,12 +3,16 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { api, errorMessage } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatMoney, formatQty, signClass, today } from '../../lib/format.js';
-import { Button, ErrorState, PageHeader, Spinner, useToast } from '../../ui';
+import { CheckCircle2, CircleAlert, ClipboardPaste, Plus, Save, X } from 'lucide-react';
+import { Badge, Banner, Button, DateInput, ErrorState, IconButton, PageHeader, Select, SkeletonTable, Spinner, TextInput, cx, useToast } from '../../ui';
 import { BATCH_COLUMNS, BATCH_TYPES, blankRow, isBlankRow, parsePaste, rowAmount, rowPayload } from './lib/batch.js';
 import { plainError } from './lib/payload.js';
 import './transactions.css';
 
 const START_ROWS = 8;
+
+// Column widths of the grid in px; the Check column takes what is left.
+const WIDTHS = { account: 104, type: 128, security: 136, date: 128, quantity: 84, price: 84, amount: 108, charges: 80 };
 
 function useDebounced(value, delay) {
   const [settled, setSettled] = useState(value);
@@ -141,122 +145,167 @@ export function BatchEntry() {
     },
   });
 
-  if (typesQuery.error) return <ErrorState error={typesQuery.error} onRetry={typesQuery.refetch} title="Transaction types could not be loaded" />;
-  if (typesQuery.isPending) return <Spinner label="Loading the grid" />;
+  const header = (actions) => (
+    <PageHeader
+      title="Quick batch entry"
+      description="Type or paste rows from a spreadsheet. Each row is checked against what is already posted; ready rows are saved together or not at all."
+      actions={actions}
+    />
+  );
+  if (typesQuery.error) {
+    return (
+      <>
+        {header()}
+        <ErrorState error={typesQuery.error} onRetry={typesQuery.refetch} title="Transaction types could not be loaded" />
+      </>
+    );
+  }
+  if (typesQuery.isPending) {
+    return (
+      <>
+        {header()}
+        <SkeletonTable rows={START_ROWS} columns={BATCH_COLUMNS.length + 1} label="Loading the grid" />
+      </>
+    );
+  }
 
   const statusCell = (row) => {
     const refused = saveErrors.rows[row.key];
-    if (refused) return <span className="num-neg">Refused: {refused}</span>;
+    if (refused) {
+      return (
+        <span className="transactions-batch__problem" title={`Refused: ${refused}`}>
+          <CircleAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>Refused: {refused}</span>
+        </span>
+      );
+    }
     const s = pendingEdit ? (isBlankRow(row) ? { state: 'blank' } : { state: 'checking' }) : status[row.key] || { state: 'checking' };
     if (s.state === 'blank') return null;
-    if (s.state === 'checking') return <span className="muted">Checking</span>;
-    if (s.state === 'incomplete') return <span className="muted">{s.message}</span>;
-    if (s.state === 'error') return <span className="num-neg">{s.message}</span>;
+    if (s.state === 'checking') return <Spinner label="Checking" size="sm" />;
+    if (s.state === 'incomplete') return <span className="subtle">{s.message}</span>;
+    if (s.state === 'error') {
+      return (
+        <span className="transactions-batch__problem" title={s.message}>
+          <CircleAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>{s.message}</span>
+        </span>
+      );
+    }
     return (
-      <span>
-        Ready, net cash <span className={signClass(s.net)}>{formatMoney(s.net, { sign: true })}</span>
+      <span className="transactions-batch__ready">
+        <Badge tone="positive" icon={CheckCircle2}>
+          Ready
+        </Badge>
+        <span className={cx('num', signClass(s.net))} title="Net cash effect">
+          {formatMoney(s.net, { sign: true })}
+        </span>
       </span>
     );
   };
 
+  const typeOptions = (row) => [...types.map((t) => ({ value: t.code, label: t.name })), ...(row.type && !types.some((t) => t.code === row.type) ? [{ value: row.type, label: row.type }] : [])];
+
   return (
     <>
-      <PageHeader
-        title="Quick batch entry"
-        back={{ to: '/transactions', label: 'transactions' }}
-        description="Type or paste rows copied from a spreadsheet (tab-separated, in the column order below). Each row is checked on its own against what is already posted; all ready rows are saved together or not at all."
-        actions={
-          <Button variant="primary" busy={save.isPending} disabled={!validKeys.length} onClick={() => save.mutate(validKeys)}>
-            {validKeys.length ? `Save all valid rows (${validKeys.length})` : 'Save all valid rows'}
-          </Button>
-        }
-      />
+      {header(
+        <Button variant="primary" icon={Save} busy={save.isPending} disabled={!validKeys.length} onClick={() => save.mutate(validKeys)}>
+          {validKeys.length ? `Save all valid rows (${validKeys.length})` : 'Save all valid rows'}
+        </Button>,
+      )}
       {saveErrors.general ? (
-        <p className="transactions-entry__alert" role="alert">
-          {saveErrors.general}
-        </p>
+        <Banner tone="error" title="Nothing was saved">
+          {saveErrors.general.replace(/^Nothing was saved[:.]\s*/, '')}
+        </Banner>
       ) : null}
-      <div className="wc-table-wrap transactions-batch">
-        <table className="wc-table">
-          <caption className="visually-hidden">Batch of transactions</caption>
-          <thead>
-            <tr>
-              <th scope="col" className="is-right" style={{ width: 40 }}>
-                Row
-              </th>
-              {BATCH_COLUMNS.map((c) => (
-                <th key={c.key} scope="col" className={c.numeric ? 'is-right' : undefined} style={{ width: c.width }}>
-                  {c.label}
+      <div className="transactions-batch">
+        <div className="transactions-batch__scroll">
+          <table className="transactions-batch__table">
+            <caption className="visually-hidden">Batch of transactions</caption>
+            <thead>
+              <tr>
+                <th scope="col" className="transactions-batch__rownum">
+                  <span className="visually-hidden">Row</span>
                 </th>
-              ))}
-              <th scope="col">Check</th>
-              <th scope="col" aria-label="Row actions" style={{ width: 70 }} />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, rowIndex) => (
-              <tr key={row.key}>
-                <td className="is-right muted">{rowIndex + 1}</td>
-                {BATCH_COLUMNS.map((c, columnIndex) => {
-                  const label = `${c.label}, row ${rowIndex + 1}`;
-                  const common = { 'aria-label': label, onPaste: (e) => paste(e, rowIndex, columnIndex) };
-                  if (c.key === 'type') {
-                    return (
-                      <td key={c.key}>
-                        <select className="wc-input wc-select" value={row.type} onChange={(e) => setCell(row.key, 'type', e.target.value)} {...common}>
-                          <option value="" />
-                          {types.map((t) => (
-                            <option key={t.code} value={t.code}>
-                              {t.name}
-                            </option>
-                          ))}
-                          {row.type && !types.some((t) => t.code === row.type) ? <option value={row.type}>{row.type}</option> : null}
-                        </select>
-                      </td>
-                    );
-                  }
-                  if (c.key === 'date') {
-                    return (
-                      <td key={c.key}>
-                        <input type="date" className="wc-input" value={/^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : ''} onChange={(e) => setCell(row.key, 'date', e.target.value)} onFocus={() => !row.date && !isBlankRow(row) && setCell(row.key, 'date', defaultDate)} {...common} />
-                      </td>
-                    );
-                  }
-                  const hint = c.key === 'amount' && !row.amount ? rowAmount(row) : '';
-                  return (
-                    <td key={c.key}>
-                      <input
-                        type="text"
-                        inputMode={c.numeric ? 'decimal' : undefined}
-                        autoComplete="off"
-                        spellCheck={false}
-                        className={['wc-input', c.numeric && 'wc-input--num'].filter(Boolean).join(' ')}
-                        placeholder={hint ? formatQty(hint, { minDecimals: 2 }) : undefined}
-                        value={row[c.key]}
-                        onChange={(e) => setCell(row.key, c.key, c.numeric ? e.target.value.replace(/[^\d.]/g, '') : e.target.value)}
-                        {...common}
-                      />
-                    </td>
-                  );
-                })}
-                <td className="transactions-batch__status">{statusCell(row)}</td>
-                <td className="is-right">
-                  {!isBlankRow(row) ? (
-                    <Button variant="quiet" size="sm" aria-label={`Clear row ${rowIndex + 1}`} onClick={() => setRows((list) => list.map((r) => (r.key === row.key ? blankRow() : r)))}>
-                      Clear
-                    </Button>
-                  ) : null}
-                </td>
+                {BATCH_COLUMNS.map((c) => (
+                  <th key={c.key} scope="col" className={c.numeric ? 'is-num' : undefined} style={{ width: WIDTHS[c.key] ?? c.width }}>
+                    {c.label}
+                  </th>
+                ))}
+                <th scope="col" className="transactions-batch__checkhead">
+                  Check
+                </th>
+                <th scope="col" className="transactions-batch__clear">
+                  <span className="visually-hidden">Row actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="transactions-batch__foot">
-        <Button onClick={() => setRows((list) => [...list, ...Array.from({ length: 5 }, () => blankRow())])}>Add five rows</Button>
-        <span className="muted">
-          {filledCount ? `${filledCount} ${filledCount === 1 ? 'row' : 'rows'} filled, ${validKeys.length} ready to save.` : 'Types offered here: buy, sell, capital deposit and withdrawal, dividend and interest. Use New transaction for anything else.'}
-        </span>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => (
+                <tr key={row.key}>
+                  <td className="transactions-batch__rownum">{rowIndex + 1}</td>
+                  {BATCH_COLUMNS.map((c, columnIndex) => {
+                    const label = `${c.label}, row ${rowIndex + 1}`;
+                    const common = { 'aria-label': label, onPaste: (e) => paste(e, rowIndex, columnIndex) };
+                    if (c.key === 'type') {
+                      return (
+                        <td key={c.key} className="transactions-batch__input">
+                          <Select className="transactions-batch__cell" placeholder="" value={row.type} options={typeOptions(row)} onChange={(value) => setCell(row.key, 'type', value)} {...common} />
+                        </td>
+                      );
+                    }
+                    if (c.key === 'date') {
+                      return (
+                        <td key={c.key} className="transactions-batch__input">
+                          <DateInput
+                            className="transactions-batch__cell"
+                            value={/^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : ''}
+                            onChange={(value) => setCell(row.key, 'date', value)}
+                            onFocus={() => !row.date && !isBlankRow(row) && setCell(row.key, 'date', defaultDate)}
+                            {...common}
+                          />
+                        </td>
+                      );
+                    }
+                    const hint = c.key === 'amount' && !row.amount ? rowAmount(row) : '';
+                    return (
+                      <td key={c.key} className="transactions-batch__input">
+                        <TextInput
+                          inputMode={c.numeric ? 'decimal' : undefined}
+                          autoComplete="off"
+                          spellCheck={false}
+                          className={cx('transactions-batch__cell', c.numeric ? 'transactions-batch__cell--num' : 'transactions-batch__cell--code')}
+                          placeholder={hint ? formatQty(hint, { minDecimals: 2 }) : undefined}
+                          value={row[c.key]}
+                          onChange={(value) => setCell(row.key, c.key, c.numeric ? value.replace(/[^\d.]/g, '') : value)}
+                          {...common}
+                        />
+                      </td>
+                    );
+                  })}
+                  <td className="transactions-batch__status">{statusCell(row)}</td>
+                  <td className="transactions-batch__clear">
+                    {!isBlankRow(row) ? <IconButton icon={X} size="sm" label={`Clear row ${rowIndex + 1}`} onClick={() => setRows((list) => list.map((r) => (r.key === row.key ? blankRow() : r)))} /> : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="transactions-batch__foot">
+          <Button variant="ghost" size="sm" icon={Plus} onClick={() => setRows((list) => [...list, ...Array.from({ length: 5 }, () => blankRow())])}>
+            Add five rows
+          </Button>
+          <span className="transactions-batch__summary">
+            {filledCount ? (
+              `${filledCount} ${filledCount === 1 ? 'row' : 'rows'} filled, ${validKeys.length} ready to save`
+            ) : (
+              <>
+                <ClipboardPaste size={14} strokeWidth={1.75} aria-hidden="true" />
+                Paste tab-separated rows in the column order above. Buy, sell, capital deposit and withdrawal, dividend and interest only.
+              </>
+            )}
+          </span>
+        </div>
       </div>
     </>
   );

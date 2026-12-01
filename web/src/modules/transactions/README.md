@@ -14,8 +14,8 @@ Import from `../transactions/index.jsx` (the portfolio and accounting modules do
 | `AccountPicker` | Search-as-you-type account picker over `GET /api/clients/search` (only accounts the user may see). `value` is the account id; `onChange(id, { id, code, name })`. Optional `selected` saves the label lookup. |
 | `SecurityPicker` | Security picker over `GET /api/securities/search`; each match shows code, name, ISIN and latest price. `onChange(id, { id, code, name, isin, family, price, price_date })`. `families={['debt', 'deposit']}` limits the matches. |
 | `SearchPicker` | The combobox both are built on: pass `search(text, { signal })`, `resolve(id)`, `labelOf(option)`, `renderOption(option)`. |
-| `DateRange` | Preset, from and to. `value` / `onChange` are `{ from, to }`. Presets: this month, last month, this quarter, financial year to date, last financial year, custom. `allowAll` adds "All dates". `today` sets the date presets are worked out from. |
-| `LedgerTable` | Renders the books shape `{ columns: [{ key, label, type? }], rows, totals, groups? }` with group headings, opening and subtotal lines, totals and extra lines. See the comment above the component for `options`. |
+| `DateRange` | One compact button that names the period and opens a popover with the presets and the from and to dates. `value` / `onChange` are `{ from, to }`. Presets: this month, last month, this quarter, financial year to date, last financial year. `allowAll` adds "All dates". `today` sets the date presets are worked out from. On a list page put `DateRangePanel` (from `DateRange.jsx`) inside a `FilterChip` instead, as the transaction list does. |
+| `LedgerTable` | Renders the books shape `{ columns: [{ key, label, type? }], rows, totals, groups? }` in the same frame as `DataTable` (sticky header, totals pinned at the foot) with group headings, opening and subtotal lines, totals and extra lines. `frame={false}` and `density="compact"` are for a table inside a `Card flush`; `empty` takes `{ icon, title, description, action }`. See the comment above the component for `options`. |
 | `ledgerCsv(data, options)` | The same book as CSV text. |
 | `formatByType(value, type)` | Formats by the server's column type (`money`, `quantity`, `price`, `date`, `integer`, `percent`). |
 | `TransactionList` | The search table; `accountId` fixes it to one account. |
@@ -23,8 +23,9 @@ Import from `../transactions/index.jsx` (the portfolio and accounting modules do
 | `financialYear`, `fyLabel`, `fyStartYear`, `presetRange`, `lookbackRange`, `addDays`, `addMonths`, `daysBetween`, `RANGE_PRESETS` | Date helpers on `'YYYY-MM-DD'` strings. The Indian financial year runs 1 April to 31 March. |
 | `toCsv(columns, rows, extraLines?)`, `saveCsv(filename, text)` | Client-side CSV. |
 
-Pickers and `DateRange` work inside a `Field` and in a `Toolbar`; give them an `aria-label`
-when there is no `Field` label.
+Pickers work inside a `Field`, and inside a `FilterChip` on a list page (see the transaction
+list); give them an `aria-label` when there is no `Field` label. `DateRange` goes straight into
+a `FilterBar`.
 
 ## Notes
 

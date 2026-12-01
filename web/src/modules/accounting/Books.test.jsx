@@ -49,15 +49,20 @@ describe('Books', () => {
   it('shows the trial balance totals and says it is in balance', async () => {
     show('/accounting?book=trial-balance', { 'GET /api/accounting/trial-balance': trial({ debit: '1560216.0000', credit: '1560216.0000', difference: '0.0000' }) });
     expect(cells(await screen.findByRole('row', { name: /^Total/ }))).toEqual(['Total', '', '', '15,60,216.00', '15,60,216.00']);
-    expect(screen.getByText('In balance: debits and credits both total 15,60,216.00.')).toHaveClass('is-ok');
+    const balance = screen.getByRole('status');
+    expect(within(balance).getByText('In balance')).toBeInTheDocument();
+    expect(balance).toHaveTextContent('In balanceDebits and credits both total 15,60,216.00.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('row', { name: /^BANK/ })).toHaveTextContent('Asset');
     expect(screen.getByText(/As of 1 Dec 2026/)).toBeInTheDocument();
   });
 
   it('says by how much the trial balance is out', async () => {
     show('/accounting?book=trial-balance', { 'GET /api/accounting/trial-balance': trial({ debit: '1560216.0000', credit: '1560000.5000', difference: '215.5000' }) });
-    const line = await screen.findByText(/^Out of balance by 215\.50\./);
-    expect(line).toHaveClass('is-out');
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('Out of balance by 215.50')).toBeInTheDocument();
+    expect(alert).toHaveTextContent('Tell an administrator');
+    expect(screen.queryByText('In balance')).not.toBeInTheDocument();
   });
 
   it('lays out the balance sheet by section with the market value memo', async () => {
@@ -77,12 +82,16 @@ describe('Books', () => {
     expect(first).toMatch(/scope_kind=firm/);
     expect(first).toMatch(/from=\d{4}-04-01&to=\d{4}-\d{2}-\d{2}/);
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Period: preset' }), 'Last financial year');
+    // The period is one button; its popover holds the presets and the two dates.
+    await user.click(screen.getByRole('button', { name: /^Period: Financial year to date/ }));
+    await user.click(screen.getByRole('option', { name: 'Last financial year' }));
+    await user.click(screen.getByRole('button', { name: /^Period: Last financial year/ }));
     const from = screen.getByLabelText('Period: from').value;
     expect(from).toMatch(/-04-01$/);
     expect(screen.getByLabelText('Period: to').value).toMatch(/-03-31$/);
     await user.click(screen.getByRole('tab', { name: 'Expenses' }));
     expect(await screen.findByText('Nothing in the expenses for All clients')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Period: Last financial year/ }));
     expect(screen.getByLabelText('Period: from')).toHaveValue(from);
     expect(String(fetchMock.mock.calls.find(([u]) => String(u).includes('/accounting/expenses'))[0])).toContain(`from=${from}`);
   });
@@ -90,7 +99,7 @@ describe('Books', () => {
 
 describe('balanceLine', () => {
   it('reads the difference the server sends', () => {
-    expect(balanceLine({ debit: '100.0000', credit: '100.0000', difference: '0.0000' })).toEqual({ ok: true, text: 'In balance: debits and credits both total 100.00.' });
+    expect(balanceLine({ debit: '100.0000', credit: '100.0000', difference: '0.0000' })).toEqual({ ok: true, title: 'In balance', detail: 'Debits and credits both total 100.00.', text: 'In balance: debits and credits both total 100.00.' });
     expect(balanceLine({ debit: '90.0000', credit: '100.0000', difference: '-10.0000' })).toMatchObject({ ok: false });
     expect(balanceLine({ debit: '90.0000', credit: '100.0000', difference: '-10.0000' }).text).toContain('Out of balance by 10.00.');
     expect(balanceLine(null)).toBeNull();

@@ -68,12 +68,16 @@ const urls = (fetchMock) => fetchMock.mock.calls.map(([url]) => String(url)).fil
 describe('Holdings', () => {
   it('shows the summary strip, with invested cost and gain % worked out from the security rows', async () => {
     setup();
-    expect((await screen.findAllByText('15,88,844.00'))[0]).toHaveClass('wc-stat__value');
+    // Headline cards show whole rupees and keep the exact figure in the title.
+    const card = (label) => screen.getByText(label, { selector: 'dt' }).parentElement;
+    await screen.findByRole('table', { name: 'Holdings' });
+    expect(within(card('Net value')).getByText('15,88,844')).toHaveAttribute('title', '15,88,844.00');
     // 72,072 + 96,000 + 1,01,000 + 69,000: cash lines are left out.
-    expect(screen.getByText('3,38,072.00')).toBeInTheDocument();
-    expect(screen.getByText('+20,928.00')).toBeInTheDocument();
+    expect(within(card('Invested cost')).getByText('3,38,072')).toHaveAttribute('title', '3,38,072.00');
+    expect(within(card('Unrealized gain')).getByText('+20,928')).toHaveAttribute('title', '+20,928.00');
     // 20,928 / 3,38,072
-    expect(screen.getByText('+6.19% of cost')).toBeInTheDocument();
+    expect(within(card('Unrealized gain')).getByText('6.19%')).toHaveTextContent('Up 6.19%');
+    expect(within(card('Unrealized gain')).getByText('on cost')).toBeInTheDocument();
     expect(screen.getByText('As of 1 Dec 2026')).toBeInTheDocument();
     const count = screen.getByText('Holdings', { selector: 'dt' }).parentElement;
     expect(within(count).getByText('4')).toBeInTheDocument();
@@ -89,7 +93,7 @@ describe('Holdings', () => {
 
     const alpha = within(table).getAllByRole('row', { name: /Alpha Industries/ })[0];
     expect(cells(alpha)).toEqual(['Alpha Industries ALPHA · AC001', '300', '240.24', '72,072.00', '260.00 28 Nov 2026', '78,000.00', '+5,928.00', '+8.23%', '7.30%', '4.91%']);
-    expect(within(table).getByRole('row', { name: /Beta Finance/ })).toHaveTextContent('510.00 1 Oct 2026, stale');
+    expect(within(table).getByRole('row', { name: /Beta Finance/ })).toHaveTextContent('Stale510.00 1 Oct 2026');
     expect(within(table).getByRole('row', { name: /Sample Bond/ })).toHaveTextContent('No price, at cost');
     expect(within(table).getByRole('columnheader', { name: 'Weight of total %' })).toBeInTheDocument();
     expect(screen.getByText(/Weight in account is of that account's net value/)).toBeInTheDocument();
@@ -109,13 +113,15 @@ describe('Holdings', () => {
     expect(urls(fetchMock)[0]).toContain('group_by=asset_class');
     expect(urls(fetchMock)[0]).not.toContain('consolidate');
 
-    await user.click(screen.getByRole('checkbox', { name: 'Combine the same security across accounts' }));
+    // Grouping and combining live in the View popover of the filter bar.
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    await user.click(screen.getByRole('switch', { name: 'Combine accounts' }));
     const row = await screen.findByRole('row', { name: /2 accounts/ });
     expect(cells(row)).toEqual(['Alpha Industries ALPHA · 2 accounts', '600', '235.12', '1,41,072.00', '260.00 28 Nov 2026', '1,56,000.00', '+14,928.00', '+10.58%', '9.82%']);
     expect(urls(fetchMock).at(-1)).toContain('consolidate=true');
     expect(screen.queryByText(/Each line's weight is of its own account/)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('checkbox', { name: 'Combine the same security across accounts' }));
+    await user.click(screen.getByRole('switch', { name: 'Combine accounts' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Group holdings by' }), 'No grouping');
     await waitFor(() => expect(urls(fetchMock).at(-1)).toContain('group_by=none'));
     await waitFor(() => expect(screen.queryByRole('row', { name: /^Subtotal/ })).not.toBeInTheDocument());

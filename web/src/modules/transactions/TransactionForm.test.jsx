@@ -83,7 +83,8 @@ describe('TransactionForm', () => {
     expect(within(panel).getByText('7,62,769.00')).toBeInTheDocument();
     expect(within(panel).getByText('250.75')).toBeInTheDocument();
     expect(within(panel).getByText('Investments at cost')).toBeInTheDocument();
-    expect(within(panel).getByText('Total, debits equal credits')).toBeInTheDocument();
+    expect(within(panel).getByText('Debits equal credits')).toBeInTheDocument();
+    expect(within(panel).queryByText('Out of balance')).not.toBeInTheDocument();
 
     await waitFor(() => {
       const sent = bodies(fetchMock, 'POST', '/api/transactions/preview');

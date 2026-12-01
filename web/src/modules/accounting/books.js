@@ -8,14 +8,48 @@ const SECTIONS = { income: 'Income', expense: 'Expenses', asset: 'Assets', liabi
 const sectionLabel = (g) => SECTIONS[g.key] || humanize(g.key);
 
 /**
- * The line under the trial balance: debits and credits agree, or by how much they do not.
- * Returns { ok, text }.
+ * Whether the trial balance agrees: debits and credits total the same, or by how much they do not.
+ * Returns { ok, title, detail, text } where `text` is the two joined as one sentence.
  */
 export function balanceLine(totals) {
   if (!totals) return null;
   const difference = totals.difference ?? '0';
-  if (isZero(difference)) return { ok: true, text: `In balance: debits and credits both total ${formatMoney(totals.debit)}.` };
-  return { ok: false, text: `Out of balance by ${formatMoney(abs(difference))}. Tell an administrator; the ledger should never be out of balance.` };
+  if (isZero(difference)) {
+    const detail = `Debits and credits both total ${formatMoney(totals.debit)}.`;
+    return { ok: true, title: 'In balance', detail, text: `In balance: debits and credits both total ${formatMoney(totals.debit)}.` };
+  }
+  const title = `Out of balance by ${formatMoney(abs(difference))}`;
+  const detail = 'Tell an administrator; the ledger should never be out of balance.';
+  return { ok: false, title, detail, text: `${title}. ${detail}` };
+}
+
+/** The CSV text as tab-separated lines, which is what a spreadsheet takes from the clipboard. */
+export function csvToTsv(csv) {
+  const lines = [];
+  let cells = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < csv.length; i += 1) {
+    const ch = csv[i];
+    if (quoted) {
+      if (ch === '"' && csv[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') {
+      cells.push(cell);
+      cell = '';
+    } else if (ch === '\n') {
+      cells.push(cell);
+      lines.push(cells);
+      cells = [];
+      cell = '';
+    } else if (ch !== '\r') cell += ch;
+  }
+  if (cell || cells.length) lines.push([...cells, cell]);
+  return lines.map((line) => line.map((c) => c.replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
 }
 
 export const BOOKS = [
@@ -26,6 +60,8 @@ export const BOOKS = [
     period: 'range',
     description: 'Cash in and out of each account with a running balance.',
     options: {
+      // The group heading names the account, so the column would repeat it on every row (the CSV keeps it).
+      hide: ['account_code'],
       group: {
         opening: (g) => ({ balance: g.opening }),
         closing: (g) => ({ receipt: g.receipts, payment: g.payments, balance: g.closing }),
@@ -46,6 +82,8 @@ export const BOOKS = [
     security: true,
     description: 'Quantity and cost movements of each security. Pick one security, or leave it empty for all.',
     options: {
+      // The group heading names the account and the security.
+      hide: ['account_code', 'security_name'],
       signed: ['realized_gain'],
       group: {
         opening: (g) => ({ quantity_balance: g.opening_quantity, cost_balance: g.opening_cost }),
@@ -62,6 +100,7 @@ export const BOOKS = [
     period: 'range',
     description: 'Capital brought in and taken out by investors, with running contributed capital.',
     options: {
+      hide: ['account_code'],
       group: {
         opening: (g) => ({ balance: g.opening }),
         closing: (g) => ({ capital_in: g.capital_in, capital_out: g.capital_out, balance: g.closing }),

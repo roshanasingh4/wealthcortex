@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
+import { CalendarDays, ChartLine, RefreshCw } from 'lucide-react';
 import { formatDate } from '../../lib/format.js';
-import { Button, Checkbox, DateInput, EmptyState, ErrorState, Field, PageHeader, Select, Spinner, Tabs, Toolbar, useToast } from '../../ui';
+import { Button, Card, DateInput, EmptyState, ErrorState, Field, FilterBar, IconButton, PageHeader, Popover, SegmentedControl, Select, Skeleton, Switch, Tabs, useToast } from '../../ui';
+import { lookbackRange } from '../transactions/lib/dates.js';
 import { PerformanceChart } from './PerformanceChart.jsx';
 import { Notes, PeriodTable } from './PeriodTable.jsx';
 import { Attribution, ByAssetClass, BySecurity, Contribution, DailyAudit, Risk } from './tabs.jsx';
@@ -16,6 +18,14 @@ export const METHODS = [
   { value: 'xirr', label: 'Money-weighted (XIRR)' },
   { value: 'dietz', label: 'Dietz' },
   { value: 'simple', label: 'Simple return' },
+];
+
+const RANGES = [
+  { value: '3m', label: '3M' },
+  { value: '6m', label: '6M' },
+  { value: '1y', label: '1Y' },
+  { value: 'fytd', label: 'FYTD' },
+  { value: 'all', label: 'All' },
 ];
 
 const TABS = [
@@ -41,7 +51,7 @@ export function Performance() {
 
   const options = { method: method || undefined, before_expenses: beforeExpenses || undefined };
   const summaryParams = { ...coverage.params, ...options, chart_from: from || undefined, chart_to: to || undefined };
-  const summary = useQuery({ queryKey: ['performance', 'summary', summaryParams], queryFn: () => api.get('/performance/summary', summaryParams) });
+  const summary = useQuery({ queryKey: ['performance', 'summary', summaryParams], queryFn: () => api.get('/performance/summary', summaryParams), placeholderData: keepPreviousData });
   const data = summary.data;
 
   // The tabs cover the same period as the chart.
@@ -62,62 +72,94 @@ export function Performance() {
   });
 
   const nothing = data && !data.periods.some((p) => p.available);
+  const benchmark = data?.benchmark?.name;
+
+  // Range tabs set the same from and to as the two date fields; "All" starts at inception.
+  const inception = data?.periods.find((p) => p.key === 'si')?.from;
+  const rangeFor = (id) => (data ? lookbackRange(id, data.as_of, inception || data.chart.from) : null);
+  const activeRange = data ? RANGES.find((r) => { const x = rangeFor(r.value); return x.from === period.from && x.to === period.to; })?.value : undefined;
+  const chooseRange = (id) => {
+    const next = rangeFor(id);
+    setFrom(next.from);
+    setTo(next.to);
+  };
+
   return (
     <>
       <PageHeader
         title="Performance"
-        description={`Returns for ${coverage.scope_label}${data?.as_of ? ` as of ${formatDate(data.as_of)}` : ''}. Change the coverage and the date in the bar at the top.`}
+        description={`Returns for ${coverage.scope_label}${data?.as_of ? ` as of ${formatDate(data.as_of)}` : ''}.`}
         actions={data && !nothing && hasRole(user, 'admin', 'operations') ? (
-          <Button onClick={() => rebuild.mutate()} busy={rebuild.isPending}>Recalculate valuations</Button>
+          <Button icon={RefreshCw} onClick={() => rebuild.mutate()} busy={rebuild.isPending}>Recalculate valuations</Button>
         ) : null}
       />
-      <Toolbar className="performance-controls" aria-label="Return options">
-        <Field label="Return method" className="performance-controls__wide">
-          <Select value={method || data?.method || ''} onChange={setMethod} options={data?.methods || METHODS} />
-        </Field>
-        <div className="performance-controls__check">
-          <Checkbox checked={beforeExpenses} onChange={setBeforeExpenses} label="Before expenses" />
-        </div>
-      </Toolbar>
+      <FilterBar aria-label="Return options">
+        <Select className="performance-method" aria-label="Return method" value={method || data?.method || ''} onChange={setMethod} options={data?.methods || METHODS} />
+        <Switch checked={beforeExpenses} onChange={setBeforeExpenses} label="Before expenses" />
+      </FilterBar>
 
-      {summary.isPending ? <Spinner label="Loading performance" /> : null}
+      {summary.isPending ? (
+        <div className="performance-stack" aria-busy="true">
+          <span className="visually-hidden" role="status">Loading performance</span>
+          <Card title="Returns by period" flush>
+            <PeriodTable loading frame={false} />
+          </Card>
+          <Card title="Portfolio against benchmark">
+            <Skeleton width="100%" height={280} radius="var(--radius-md)" />
+          </Card>
+        </div>
+      ) : null}
       {summary.error ? <ErrorState error={summary.error} title="Performance could not be loaded" onRetry={summary.refetch} /> : null}
       {nothing ? (
         <EmptyState
+          icon={ChartLine}
           title={`No performance to show for ${coverage.scope_label}`}
           description={data.notes?.[0] || 'Returns appear once an account has an inception date on or before the as-of date. Pick a later date or a wider coverage in the bar at the top.'}
         />
       ) : null}
 
       {data && !nothing ? (
-        <>
-          <section className="performance-section" aria-label="Returns by period">
-            <PeriodTable data={data} loading={summary.isFetching && !data} />
-            <Notes notes={data.notes} />
-          </section>
+        <div className="performance-stack">
+          <Card title="Returns by period" description={benchmark ? `Portfolio against ${benchmark}, with the excess return` : 'Portfolio return for each standard period'} flush footer={data.notes?.length ? <Notes notes={data.notes} /> : undefined}>
+            <PeriodTable data={data} loading={summary.isFetching && !data} frame={false} />
+          </Card>
 
-          <section className="performance-section" aria-labelledby="performance-chart-title">
-            <h2 id="performance-chart-title">Portfolio against benchmark</h2>
-            <Toolbar className="performance-controls" aria-label="Period for the chart and the tabs below">
-              <Field label="From close of">
-                <DateInput value={from || data.chart.from} max={to || data.chart.to} onChange={setFrom} />
-              </Field>
-              <Field label="To">
-                <DateInput value={to || data.chart.to} min={from || data.chart.from} onChange={setTo} />
-              </Field>
-              {from || to ? (
-                <Button variant="quiet" onClick={() => { setFrom(''); setTo(''); }}>Reset period</Button>
-              ) : null}
-            </Toolbar>
-            <PerformanceChart rows={data.chart.rows} benchmarkName={data.benchmark?.name} />
-            <p className="performance-note">Both lines start at 100 on {formatDate(data.chart.from)} and are time-weighted. The same period applies to the tabs below.</p>
-          </section>
+          <Card
+            className="performance-chartcard"
+            title="Portfolio against benchmark"
+            description={`Both lines start at 100 on ${formatDate(data.chart.from)}. The period also applies to the analysis below.`}
+            actions={
+              <div className="performance-range">
+                <SegmentedControl size="sm" aria-label="Period for the chart and the analysis" value={activeRange} onChange={chooseRange} options={RANGES} />
+                <Popover
+                  align="end"
+                  width={300}
+                  label="Custom period"
+                  trigger={<IconButton icon={CalendarDays} label="Custom period" variant={from || to ? 'secondary' : 'ghost'} size="sm" />}
+                >
+                  <div className="performance-custom">
+                    <Field label="From close of">
+                      <DateInput value={from || data.chart.from} max={to || data.chart.to} onChange={setFrom} />
+                    </Field>
+                    <Field label="To">
+                      <DateInput value={to || data.chart.to} min={from || data.chart.from} onChange={setTo} />
+                    </Field>
+                    <Button variant="ghost" size="sm" disabled={!from && !to} onClick={() => { setFrom(''); setTo(''); }}>Reset period</Button>
+                  </div>
+                </Popover>
+              </div>
+            }
+          >
+            <PerformanceChart rows={data.chart.rows} benchmarkName={benchmark} />
+          </Card>
 
-          <section className="performance-section" aria-label="Analysis for the period">
+          <section className="performance-analysis" aria-label="Analysis for the period">
             <Tabs label="Performance analysis" value={tab} onChange={setTab} tabs={TABS.map(({ id, label }) => ({ id, label }))} />
-            <Panel params={tabParams} />
+            <div className="performance-panel" role="tabpanel" aria-label={TABS.find((t) => t.id === tab).label}>
+              <Panel params={tabParams} />
+            </div>
           </section>
-        </>
+        </div>
       ) : null}
     </>
   );

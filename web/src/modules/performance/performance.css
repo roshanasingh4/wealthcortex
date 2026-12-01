@@ -1,87 +1,114 @@
-.performance-controls {
-  align-items: flex-end;
-  gap: var(--wc-3);
-  margin-bottom: var(--wc-4);
+/* Performance. Every colour, size and space is a token from ui/tokens.css. */
+.performance-stack,
+.performance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
 }
 
-.performance-controls > .wc-field {
-  width: 170px;
+.performance-panel {
+  margin-top: var(--space-4);
 }
 
-.performance-controls > .performance-controls__wide {
-  width: 250px;
+/* The panels' own filter bars carry a bottom margin; the stack already spaces them. */
+.performance-panel > [role='group'] {
+  margin-bottom: 0;
 }
 
-.performance-controls__check {
-  min-height: var(--wc-control-h);
+.performance-method {
+  width: 260px;
+}
+
+.performance-search {
+  width: 280px;
+}
+
+.performance-period {
+  font-weight: 500;
+}
+
+/* The benchmark is the reference, not the result: it stays quiet beside the portfolio. */
+td.performance-benchmark {
+  color: var(--text-secondary);
+}
+
+.performance-range {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
 }
 
-.performance-section + .performance-section {
-  margin-top: var(--wc-6);
+.performance-custom {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
 }
 
-.performance-section h2 {
-  margin-bottom: var(--wc-2);
+.performance-custom > button {
+  align-self: flex-start;
 }
 
 .performance-note {
-  margin-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.performance-note li + li {
+.performance-note li + li,
+.performance-note + .performance-note {
   margin-top: 2px;
 }
 
-.performance-chart {
-  margin: 0;
-  padding: var(--wc-3) var(--wc-3) var(--wc-2) 0;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+.performance-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.performance-chart__legend {
-  display: flex;
-  gap: var(--wc-5);
-  padding: 0 0 var(--wc-2) var(--wc-4);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+/* Five measures in a row; 3 + 2, then two and one column as the page narrows. */
+.performance-riskrow {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
-.performance-chart__key {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--wc-2);
+@media (max-width: 1340px) {
+  .performance-riskrow {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .performance-riskrow > * {
+    grid-column: span 2;
+  }
+
+  .performance-riskrow > :nth-child(-n + 2) {
+    grid-column: span 3;
+  }
 }
 
-.performance-chart__key::before {
-  content: '';
-  width: 18px;
-  border-top: 2px solid var(--wc-green);
+@media (max-width: 720px) {
+  .performance-riskrow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .performance-riskrow > *,
+  .performance-riskrow > :nth-child(-n + 2) {
+    grid-column: span 1;
+  }
+
+  .performance-riskrow > :first-child {
+    grid-column: span 2;
+  }
 }
 
-.performance-chart__key--benchmark::before {
-  border-top-color: var(--wc-muted);
-}
-
-/* One horizontal bar per row of the contribution table: left of the axis is negative. */
+/* Contribution bar: drawn from a centre line, detractors to the left */
 .performance-bar {
   position: relative;
-  height: 10px;
+  height: 8px;
   min-width: 120px;
-  border-left: 1px solid transparent;
-}
-
-.performance-bar::before {
-  content: '';
-  position: absolute;
-  top: -4px;
-  bottom: -4px;
-  left: 50%;
-  border-left: 1px solid var(--wc-rule-strong);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(to right, transparent calc(50% - 0.5px), var(--border-strong) calc(50% - 0.5px), var(--border-strong) calc(50% + 0.5px), transparent calc(50% + 0.5px));
 }
 
 .performance-bar__fill {
@@ -89,55 +116,103 @@
   top: 0;
   bottom: 0;
   left: 50%;
-  background: var(--wc-green);
+  min-width: 2px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--positive);
 }
 
 .performance-bar__fill.is-negative {
-  left: auto;
   right: 50%;
-  background: var(--wc-brick);
+  left: auto;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--negative);
 }
 
+/* Attribution: benchmark weights entered per asset class */
 .performance-weights {
   display: grid;
-  grid-template-columns: minmax(140px, 1.2fr) 130px minmax(200px, 1.5fr);
-  gap: var(--wc-2) var(--wc-3);
+  grid-template-columns: minmax(140px, 1.2fr) minmax(120px, 160px) minmax(200px, 2fr);
+  gap: var(--space-2) var(--space-3);
   align-items: center;
-  max-width: 720px;
-  margin-bottom: var(--wc-3);
-  font-size: var(--wc-text-sm);
+  max-width: 760px;
+}
+
+.performance-weights__row {
+  display: contents;
 }
 
 .performance-weights__head {
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
 }
 
-.performance-inline {
-  display: flex;
-  align-items: flex-end;
+.performance-weights__name {
+  font-weight: 500;
+}
+
+/* Composite page: the row that adds a member, above the members table */
+.performance-addmember {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto;
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+/* Lines the button up with the controls, under labels of one line */
+.performance-addmember__submit {
+  margin-top: calc(var(--fs-13) * 1.4 + 6px);
+}
+
+.performance-addmember__error {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 860px) {
+  .performance-addmember {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .performance-addmember__wide {
+    grid-column: 1 / -1;
+  }
+
+  .performance-addmember__submit {
+    margin-top: 0;
+    justify-self: start;
+  }
+
+  .performance-weights {
+    grid-template-columns: 1fr 110px;
+  }
+
+  .performance-weights__head:nth-child(3) {
+    display: none;
+  }
+
+  .performance-weights__row > :last-child {
+    grid-column: 1 / -1;
+    margin-bottom: var(--space-2);
+  }
+}
+
+@media (max-width: 560px) {
+  .performance-method,
+  .performance-search {
+    width: 100%;
+  }
+}
+
+/* A card whose header holds the range tabs: on a narrow screen the tabs drop under the title
+   instead of squeezing it into a column. The header is the card's first child. */
+.performance-chartcard > :first-child {
   flex-wrap: wrap;
-  gap: var(--wc-3);
-  margin-bottom: var(--wc-3);
+  row-gap: var(--space-3);
 }
 
-.performance-inline > .wc-field {
-  width: 170px;
-}
-
-.performance-inline > .performance-inline__wide {
-  width: 280px;
-}
-
-.performance-alert {
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
-}
-
-.performance-rowactions {
-  display: inline-flex;
-  gap: var(--wc-1);
+.performance-chartcard > :first-child > :first-child {
+  flex: 1 1 240px;
 }

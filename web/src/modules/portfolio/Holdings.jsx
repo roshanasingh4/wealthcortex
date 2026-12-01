@@ -2,20 +2,22 @@ import { useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
+import { Banknote, ChartPie, Clock, Download, Layers, SlidersHorizontal, TrendingUp, Wallet } from 'lucide-react';
+import { useFirmContext } from '../../lib/firm.jsx';
 import { formatDate, formatMoney, formatPct, formatQty } from '../../lib/format.js';
-import { Button, Checkbox, ErrorState, PageHeader, Select, Spinner, Stat, StatRow, Toolbar, ToolbarSpacer } from '../../ui';
+import { Badge, Button, Delta, ErrorState, Field, FilterBar, MetricCard, MetricRow, PageHeader, Popover, Select, SkeletonTable, Switch, Tooltip } from '../../ui';
 import { LedgerTable } from '../transactions/LedgerTable.jsx';
 import { saveCsv, toCsv } from '../transactions/lib/csv.js';
 import { AllocationBar } from './AllocationBar.jsx';
 import { PositionDialog } from './PositionDialog.jsx';
-import { holdingsSummary, holdingsTotals, priceFlag } from './holdingsMath.js';
+import { STALE_AFTER_DAYS, holdingsSummary, holdingsTotals, priceFlag } from './holdingsMath.js';
 import './portfolio.css';
 
 const GROUPINGS = [
-  { value: 'asset_class', label: 'Group by asset class' },
-  { value: 'security_type', label: 'Group by security type' },
-  { value: 'sector', label: 'Group by sector' },
-  { value: 'account', label: 'Group by account' },
+  { value: 'asset_class', label: 'Asset class' },
+  { value: 'security_type', label: 'Security type' },
+  { value: 'sector', label: 'Sector' },
+  { value: 'account', label: 'Account' },
   { value: 'none', label: 'No grouping' },
 ];
 
@@ -62,7 +64,20 @@ export function HoldingsView({ scope, showAllocation = true }) {
     enabled: showAllocation,
   });
 
-  if (holdings.isPending) return <Spinner label="Loading holdings" />;
+  const firm = useFirmContext();
+
+  if (holdings.isPending) {
+    return (
+      <div className="portfolio-holdings">
+        <MetricRow columns={5} className="portfolio-holdings__metrics">
+          {['Net value', 'Invested cost', 'Unrealized gain', 'Cash', 'Holdings'].map((label) => (
+            <MetricCard key={label} label={label} loading />
+          ))}
+        </MetricRow>
+        <SkeletonTable rows={10} columns={7} label="Loading holdings" />
+      </div>
+    );
+  }
   if (holdings.error) return <ErrorState error={holdings.error} onRetry={holdings.refetch} title="Holdings could not be loaded" />;
 
   const data = holdings.data; // rows and groups arrive with gain_pct and both weights
@@ -86,22 +101,40 @@ export function HoldingsView({ scope, showAllocation = true }) {
     format: {
       security_name: (name, row) =>
         row.synthetic ? (
-          <span>
-            {name}
-            {showAccount && row.account_code ? <span className="muted"> {row.account_code}</span> : null}
+          <span className="portfolio-holdings__security">
+            <span>{name}</span>
+            {showAccount && row.account_code ? <span className="portfolio-holdings__code"> {row.account_code}</span> : null}
           </span>
         ) : (
-          <span>
-            {name} <span className="muted">{row.security_code}{showAccount && row.account_code ? ` · ${row.account_code}` : ''}{row.accounts > 1 ? ` · ${row.accounts} accounts` : ''}</span>
+          <span className="portfolio-holdings__security">
+            <span className="portfolio-holdings__name">{name}</span>{' '}
+            <span className="portfolio-holdings__code">{row.security_code}{showAccount && row.account_code ? ` · ${row.account_code}` : ''}{row.accounts > 1 ? ` · ${row.accounts} accounts` : ''}</span>
           </span>
         ),
       price: (price, row) => {
         const flag = priceFlag(row, asOf);
         if (row.synthetic) return '';
-        if (flag === 'missing') return <span className="muted">No price, at cost</span>;
+        if (flag === 'missing') {
+          return (
+            <Tooltip content="No price on record: carried at cost">
+              <Badge>No price, at cost</Badge>
+            </Tooltip>
+          );
+        }
         return (
-          <span>
-            {formatQty(price, { minDecimals: 2 })} <span className="muted">{formatDate(row.price_date)}{flag === 'stale' ? ', stale' : ''}</span>
+          <span className="portfolio-holdings__price">
+            {flag === 'stale' ? (
+              <Tooltip content={`Last priced more than ${STALE_AFTER_DAYS} days before the as-of date`}>
+                <Badge tone="warning" icon={Clock}>
+                  Stale
+                </Badge>
+              </Tooltip>
+            ) : null}
+            <span>
+              {formatQty(price, { minDecimals: 2 })}
+              {/* A price quoted on the as-of date needs no date beside it. */}
+              {row.price_date !== asOf ? <span className="portfolio-holdings__pricedate"> {formatDate(row.price_date)}</span> : null}
+            </span>
           </span>
         );
       },
@@ -116,43 +149,84 @@ export function HoldingsView({ scope, showAllocation = true }) {
 
   const exportCsv = () => saveCsv(`holdings-${asOf}.csv`, toCsv(CSV_COLUMNS, data.rows));
 
+  const currency = firm.base_currency || undefined;
+  const headline = (v, extra) => <span title={formatMoney(v, extra)}>{formatMoney(v, { currency, decimals: 0, ...extra })}</span>;
+  const securities = data.rows.filter((row) => !row.synthetic);
+  const stale = securities.filter((row) => priceFlag(row, asOf) === 'stale').length;
+  const unpriced = securities.filter((row) => priceFlag(row, asOf) === 'missing').length;
+  const groupings = oneAccount ? GROUPINGS.filter((g) => g.value !== 'account') : GROUPINGS;
+  const viewChanged = groupBy !== 'asset_class' || combine;
+
   return (
-    <div className="stack">
-      <StatRow>
-        <Stat label="Net value" value={formatMoney(figures.net_value)} hint={`As of ${formatDate(asOf)}`} />
-        <Stat label="Invested cost" value={formatMoney(figures.invested_cost)} />
-        <Stat
+    <div className="portfolio-holdings">
+      <MetricRow columns={5} className="portfolio-holdings__metrics">
+        <MetricCard label="Net value" icon={Wallet} value={headline(figures.net_value)} hint={`As of ${formatDate(asOf)}`} />
+        <MetricCard label="Invested cost" icon={Layers} value={headline(figures.invested_cost)} hint="Cash is not in cost" />
+        <MetricCard
           label="Unrealized gain"
-          value={formatMoney(figures.unrealized_gain, { sign: true })}
+          icon={TrendingUp}
+          value={headline(figures.unrealized_gain, { sign: true })}
           signValue={figures.unrealized_gain}
-          hint={figures.unrealized_gain_pct !== null ? `${formatPct(figures.unrealized_gain_pct, { sign: true })} of cost` : undefined}
+          delta={figures.unrealized_gain_pct !== null ? <Delta value={figures.unrealized_gain_pct} /> : undefined}
+          hint={figures.unrealized_gain_pct !== null ? 'on cost' : undefined}
         />
-        <Stat label="Cash" value={formatMoney(figures.cash)} />
-        <Stat label="Holdings" value={formatQty(figures.holdings)} />
-      </StatRow>
+        <MetricCard label="Cash" icon={Banknote} value={headline(figures.cash)} />
+        <MetricCard label="Holdings" icon={ChartPie} value={formatQty(figures.holdings)} hint={figures.accounts > 1 ? `Across ${formatQty(figures.accounts)} accounts` : undefined} />
+      </MetricRow>
 
       {showAllocation && summary.data?.rows?.length ? <AllocationBar rows={summary.data.rows} /> : null}
 
       <div>
-        <Toolbar aria-label="Holdings layout">
-          <Select aria-label="Group holdings by" value={groupBy} onChange={setGroupBy} options={oneAccount ? GROUPINGS.filter((g) => g.value !== 'account') : GROUPINGS} />
-          {oneAccount ? null : <Checkbox checked={combine} onChange={setCombine} label="Combine the same security across accounts" />}
-          <ToolbarSpacer />
-          <Button onClick={exportCsv} disabled={!data.rows.length}>
-            Download CSV
-          </Button>
-        </Toolbar>
+        <FilterBar
+          aria-label="Holdings view"
+          actions={
+            <>
+              <Popover
+                align="end"
+                width={300}
+                label="View options"
+                trigger={
+                  <Button icon={SlidersHorizontal}>
+                    View
+                    {viewChanged ? <span className="portfolio-holdings__viewdot" aria-hidden="true" /> : null}
+                  </Button>
+                }
+              >
+                <div className="portfolio-viewoptions">
+                  <Field label="Group by">
+                    <Select aria-label="Group holdings by" value={groupBy} onChange={setGroupBy} options={groupings} />
+                  </Field>
+                  {oneAccount ? null : <Switch checked={combine} onChange={setCombine} label="Combine accounts" description="Show a security held in several accounts as one line" />}
+                </div>
+              </Popover>
+              <Button icon={Download} onClick={exportCsv} disabled={!data.rows.length}>
+                Export CSV
+              </Button>
+            </>
+          }
+        >
+          <span className="portfolio-holdings__count">
+            {formatQty(figures.holdings)} {figures.holdings === 1 ? 'holding' : 'holdings'}
+            {groupBy !== 'none' ? `, by ${GROUPINGS.find((g) => g.value === groupBy).label.toLowerCase()}` : ''}
+          </span>
+          {stale ? (
+            <Badge tone="warning" icon={Clock}>
+              {formatQty(stale)} stale {stale === 1 ? 'price' : 'prices'}
+            </Badge>
+          ) : null}
+          {unpriced ? <Badge>{formatQty(unpriced)} carried at cost</Badge> : null}
+        </FilterBar>
         <LedgerTable
           caption="Holdings"
           data={table}
           options={options}
           loading={holdings.isFetching}
           onRowClick={(row) => !row.synthetic && setPosition(row)}
-          maxHeight="none"
-          empty={{ title: 'No holdings on this date', description: 'Pick a later as-of date in the bar at the top, or enter the first transaction.' }}
+          maxHeight="calc(100dvh - 8.5rem)"
+          empty={{ icon: ChartPie, title: 'No holdings on this date', description: 'Pick a later as-of date in the bar at the top, or enter the first transaction.' }}
         />
         {perAccountWeights ? (
-          <p className="muted portfolio-note">Weight in account is of that account's net value; weight of total and the subtotals are of the whole coverage.</p>
+          <p className="portfolio-note">Weight in account is of that account's net value; weight of total and the subtotals are of the whole coverage.</p>
         ) : null}
       </div>
 
