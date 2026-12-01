@@ -62,3 +62,22 @@
 .wc-crud__audit h2 {
   margin-bottom: var(--wc-2);
 }
+
+/* ChildTable: a child resource's rows on its parent's page. */
+.wc-crud__childhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wc-3);
+  margin-bottom: var(--wc-2);
+}
+
+.wc-crud__rowactions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-1);
+}
+
+.wc-dialog .wc-crud__notice {
+  margin-bottom: var(--wc-4);
+}

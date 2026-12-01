@@ -1,0 +1,25 @@
+// Clients: the family group → owner → account directory, the account page, client
+// lists and drawdowns. Simple masters (family groups, owners, commitments, held-away
+// assets and the rest) use the generic screens under /r/.
+//
+// Other modules add tabs to the account page through ./accountTabs.js.
+import { AccountPage } from './AccountPage.jsx';
+import { ClientDirectory } from './ClientDirectory.jsx';
+import { ClientListPage, ClientLists } from './ClientLists.jsx';
+import { DrawdownPage, Drawdowns } from './Drawdowns.jsx';
+
+export default {
+  nav: [
+    { group: 'Clients', label: 'Client directory', path: '/clients' },
+    { group: 'Clients', label: 'Client lists', path: '/clients/lists' },
+    { group: 'Clients', label: 'Drawdowns', path: '/clients/drawdowns' },
+  ],
+  routes: [
+    { path: '/clients', element: <ClientDirectory /> },
+    { path: '/clients/accounts/:id', element: <AccountPage /> },
+    { path: '/clients/lists', element: <ClientLists /> },
+    { path: '/clients/lists/:id', element: <ClientListPage /> },
+    { path: '/clients/drawdowns', element: <Drawdowns /> },
+    { path: '/clients/drawdowns/:id', element: <DrawdownPage /> },
+  ],
+};

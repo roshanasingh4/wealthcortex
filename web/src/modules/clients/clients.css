@@ -1,0 +1,129 @@
+/* Client directory tree */
+.clients-search {
+  width: 280px;
+}
+
+.clients-tree__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-2);
+}
+
+.clients-tree__name--l1 {
+  padding-left: var(--wc-6);
+}
+
+.clients-tree__name--l2 {
+  padding-left: calc(var(--wc-6) * 2);
+}
+
+.clients-tree__group {
+  font-weight: 600;
+}
+
+.clients-tree__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wc-radius);
+  background: none;
+  color: var(--wc-muted);
+  cursor: pointer;
+}
+
+button.clients-tree__toggle:hover:not(:disabled) {
+  background: var(--wc-hover);
+  color: var(--wc-ink);
+}
+
+button.clients-tree__toggle:disabled {
+  visibility: hidden;
+}
+
+.clients-tree__toggle svg {
+  transition: transform var(--wc-ease);
+}
+
+.clients-tree__toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.clients-rowactions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-1);
+}
+
+/* Shared by the client pages */
+.clients-note {
+  margin-bottom: var(--wc-3);
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.clients-alert {
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-sm);
+}
+
+.clients-tabpanel {
+  margin-top: var(--wc-5);
+}
+
+.clients-tabpanel h2,
+.clients-sectionhead {
+  margin-bottom: var(--wc-2);
+}
+
+.clients-tablefoot {
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.clients-tablefoot strong {
+  color: var(--wc-ink);
+}
+
+.clients-address {
+  display: inline-flex;
+  flex-direction: column;
+}
+
+/* Documents */
+.clients-upload {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--wc-4);
+}
+
+.clients-upload > .wc-btn {
+  margin-top: 22px; /* lines the button up with the controls under their labels */
+}
+
+.clients-upload__file {
+  display: block;
+  height: var(--wc-control-h);
+  font: inherit;
+  font-size: var(--wc-text-sm);
+}
+
+/* Client list members */
+.clients-listadd {
+  width: 360px;
+}
+
+.wc-toolbar > .clients-listadd + .wc-btn {
+  align-self: flex-end;
+}

@@ -111,7 +111,10 @@ async function send(method, path, { params, body, signal } = {}) {
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   const init = { method, headers, signal };
-  if (body !== undefined) {
+  if (typeof FormData !== 'undefined' && body instanceof FormData) {
+    // The browser sets the multipart content type and its boundary.
+    init.body = body;
+  } else if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
@@ -150,6 +153,8 @@ export const api = {
   post: (path, body, options) => request('POST', path, { ...options, body }),
   put: (path, body, options) => request('PUT', path, { ...options, body }),
   del: (path, options) => request('DELETE', path, options),
+  /** POST multipart/form-data. `form` is a FormData holding the file and any other fields. */
+  upload: (path, form, options) => request('POST', path, { ...options, body: form }),
 };
 
 /** Lookup rows for pickers: always resolves to `[{ id, label }]`. */

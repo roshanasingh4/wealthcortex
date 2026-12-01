@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatDateTime } from '../lib/format.js';
@@ -30,7 +30,7 @@ import './crud.css';
 
 const blank = (v) => v === null || v === undefined || v === '';
 
-function toFormValue(field, raw) {
+export function toFormValue(field, raw) {
   switch (field.type) {
     case 'boolean':
       return Boolean(raw);
@@ -46,14 +46,14 @@ function toFormValue(field, raw) {
   }
 }
 
-function initialValues(fields, row) {
+export function initialValues(fields, row) {
   const values = {};
   for (const field of fields) values[field.name] = toFormValue(field, row ? row[field.name] : field.default);
   return values;
 }
 
 /** Builds the request body; returns `{ body, errors }` with client-side problems by field. */
-function toPayload(fields, values) {
+export function toPayload(fields, values) {
   const body = {};
   const errors = {};
   for (const field of fields) {
@@ -91,7 +91,7 @@ function toPayload(fields, values) {
   return { body, errors };
 }
 
-function Control({ field, value, onChange, disabled, refLabel }) {
+export function ResourceControl({ field, value, onChange, disabled, refLabel }) {
   switch (field.type) {
     case 'textarea':
       return <Textarea value={value} onChange={onChange} disabled={disabled} rows={4} />;
@@ -115,8 +115,33 @@ function Control({ field, value, onChange, disabled, refLabel }) {
 }
 
 /**
+ * Values for a new row taken from the query string: `/r/owners/new?family_group_id=4`
+ * opens the form with that family group chosen. Only writable fields of the resource
+ * are read; anything else in the query string is ignored.
+ */
+export function queryDefaults(fields, searchParams) {
+  const out = {};
+  for (const field of fields) {
+    if (field.readOnly || !searchParams.has(field.name)) continue;
+    const raw = searchParams.get(field.name);
+    if (field.type === 'boolean') out[field.name] = raw === 'true' || raw === '1';
+    else if (field.type === 'ref') out[field.name] = /^\d+$/.test(raw) ? Number(raw) : null;
+    else if (field.type !== 'json') out[field.name] = raw;
+  }
+  return out;
+}
+
+/** `?return_to=/clients` sends the user back there after saving, cancelling or deleting. In-app paths only. */
+export function returnPath(searchParams, fallback) {
+  const to = searchParams.get('return_to');
+  return to && to.startsWith('/') && !to.startsWith('//') ? to : fallback;
+}
+
+/**
  * Create / edit screen for any CRUD resource, at /r/:resource/new and /r/:resource/:id.
  * Handles validation details from the server, delete, and maker-checker approval.
+ * A new row can be prefilled from the query string (see `queryDefaults`), and
+ * `return_to` names the page to go back to instead of the resource's list.
  */
 export function ResourceForm() {
   const { resource: name, id } = useParams();
@@ -126,6 +151,7 @@ export function ResourceForm() {
   const toast = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
 
   const fields = useMemo(() => (resource ? resource.fields || [] : []), [resource]);
   const rowQuery = useQuery({
@@ -145,14 +171,15 @@ export function ResourceForm() {
   const version = row ? `${row.id}:${row.updated_at || ''}:${row.approval_status || ''}` : 'new';
   useEffect(() => {
     if (!resource || (!isNew && !row)) return;
-    setValues(initialValues(fields, row));
+    setValues(isNew ? { ...initialValues(fields, null), ...queryDefaults(fields, searchParams) } : initialValues(fields, row));
     setErrors({});
     setFormError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resource, version]);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['resource', name] });
-  const listPath = `/r/${name}`;
+  const resourceListPath = `/r/${name}`;
+  const listPath = returnPath(searchParams, resourceListPath);
   const label = (resource && (resource.label || name)) || '';
   const lower = label.toLowerCase();
 
@@ -225,7 +252,8 @@ export function ResourceForm() {
   }
 
   const plural = resource.labelPlural || label;
-  const back = { to: listPath, label: plural.toLowerCase() };
+  const returning = listPath !== resourceListPath;
+  const back = returning ? { to: listPath, label: 'the previous page' } : { to: listPath, label: plural.toLowerCase() };
 
   if (!isNew && rowQuery.isPending) {
     return (
@@ -324,7 +352,7 @@ export function ResourceForm() {
             const refLabel = field.type === 'ref' && row && String(row[field.name]) === String(values[field.name]) ? row[`${field.name}_label`] ?? row[`${base}_label`] ?? row[`${base}_name`] : undefined;
             return (
               <Field key={field.name} label={field.type === 'boolean' ? null : field.label || field.name} required={Boolean(field.required) && field.type !== 'boolean' && !disabled} help={field.help} error={errors[field.name]} span={wide ? 'full' : undefined}>
-                <Control field={field} value={values[field.name]} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} />
+                <ResourceControl field={field} value={values[field.name]} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} />
               </Field>
             );
           })}
@@ -336,7 +364,7 @@ export function ResourceForm() {
               Save {lower}
             </Button>
           ) : null}
-          <Link to={listPath}>{canWrite ? 'Cancel' : `Back to ${plural.toLowerCase()}`}</Link>
+          <Link to={listPath}>{canWrite ? 'Cancel' : returning ? 'Back' : `Back to ${plural.toLowerCase()}`}</Link>
           {canWrite && !isNew ? (
             <Button variant="danger" className="wc-crud__delete" onClick={() => setAsking('delete')} disabled={save.isPending}>
               Delete {lower}

@@ -1,0 +1,123 @@
+.securities-search {
+  width: 280px;
+}
+
+.securities-foot {
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+}
+
+.securities-tabpanel {
+  margin-top: var(--wc-5);
+}
+
+.securities-tabpanel h2,
+.securities-form h2 {
+  margin-bottom: var(--wc-2);
+}
+
+.securities-note {
+  margin: var(--wc-3) 0;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.securities-alert {
+  max-width: 760px;
+  margin-bottom: var(--wc-3);
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-sm);
+}
+
+.securities-alert ul {
+  margin-top: var(--wc-1);
+  padding-left: var(--wc-4);
+  list-style: disc;
+}
+
+/* Security form */
+.securities-form {
+  max-width: 760px;
+  padding: var(--wc-5);
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+}
+
+.securities-form > section + section,
+.securities-form > section + p {
+  margin-top: var(--wc-6);
+}
+
+.securities-form__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wc-4);
+  margin-top: var(--wc-6);
+  padding-top: var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}
+
+/* A one-line add form above a table */
+.securities-inline {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--wc-3);
+  margin-bottom: var(--wc-3);
+}
+
+.securities-inline > .wc-field {
+  width: 170px;
+}
+
+.securities-inline > .securities-inline__wide {
+  width: 260px;
+}
+
+.securities-inline > .wc-btn {
+  margin-top: 22px; /* lines the button up with the controls under their labels */
+}
+
+/* Price entry grid */
+.securities-datefield {
+  width: 160px;
+}
+
+.securities-pricecell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.securities-pricecell__input {
+  width: 140px;
+  height: var(--wc-control-h-sm);
+  text-align: right;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.securities-pricecell__error {
+  max-width: 180px;
+  color: var(--wc-brick);
+  font-size: var(--wc-text-xs);
+  text-align: right;
+  white-space: normal;
+}
+
+/* Charts */
+.securities-chart {
+  margin: 0;
+  padding: var(--wc-3) var(--wc-3) var(--wc-2);
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+}
+
+.securities-chart__empty {
+  font-size: var(--wc-text-sm);
+}
