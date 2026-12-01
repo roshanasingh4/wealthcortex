@@ -128,7 +128,8 @@ describe('CorporateActionPage', () => {
     await user.click(confirm);
     expect(await screen.findByText('Corporate action reversed')).toBeInTheDocument();
     expect(body).toEqual({ reason: 'Wrong rate announced' });
-    expect(await screen.findByText(/Reversed on 3 Feb 2025: Wrong rate announced/)).toBeInTheDocument();
+    const notice = (await screen.findByText('Reversed on 3 Feb 2025')).closest('[role="status"]');
+    expect(notice).toHaveTextContent('Wrong rate announced');
   });
 
   it('lets a checker approve a draft and hides apply until then', async () => {

@@ -84,7 +84,7 @@ describe('CorporateActionForm', () => {
     renderForm();
     await user.selectOptions(field('Kind'), 'Bonus issue');
     await user.click(screen.getByRole('button', { name: 'Save corporate action' }));
-    expect((await screen.findByText('The corporate action was not saved.')).closest('p')).toHaveTextContent('Fill in the fields marked below.');
+    expect((await screen.findByText('The corporate action was not saved.')).closest('[role="alert"]')).toHaveTextContent('Fill in the fields marked below.');
     expect(screen.getAllByText('Required').length).toBe(3); // security and both sides of the ratio
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
@@ -127,6 +127,6 @@ describe('CorporateActionForm', () => {
     expect(field('Kind')).toHaveValue('dividend');
     await user.click(screen.getByRole('button', { name: 'Save corporate action' }));
     expect(await screen.findByText('Must be greater than zero')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('The corporate action was not saved.').closest('p')).toHaveTextContent('Some fields are not valid'));
+    await waitFor(() => expect(screen.getByText('The corporate action was not saved.').closest('[role="alert"]')).toHaveTextContent('Some fields are not valid'));
   });
 });

@@ -1,60 +1,95 @@
 /* Corporate action screens. Colours, sizes and spacing come from ui/tokens.css. */
 
-.wc-toolbar > .corporate-actions__security {
-  width: 260px;
+/* List */
+
+.corporate-actions-security {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
-.corporate-actions__form {
-  max-width: 860px;
-  padding: var(--wc-5);
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+.corporate-actions-security .mono {
+  color: var(--text-secondary);
 }
 
-.corporate-actions__explain {
-  max-width: 860px;
-  padding: var(--wc-3) var(--wc-4);
-  border-left: 3px solid var(--wc-green);
-  background: var(--wc-green-tint);
-  font-size: var(--wc-text-md);
-  line-height: var(--wc-leading);
-}
-
-.corporate-actions__explain-label {
-  display: block;
-  margin-bottom: var(--wc-1);
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-}
-
-.corporate-actions__actions {
-  display: flex;
+.corporate-actions-applied {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--wc-4);
-  margin-top: var(--wc-6);
-  padding-top: var(--wc-4);
-  border-top: 1px solid var(--wc-rule);
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
-.corporate-actions__notice {
-  max-width: 860px;
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+.corporate-actions-dates {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
-.corporate-actions__notice--error {
-  border-left-color: var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
+/* Form */
+
+.corporate-actions-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: var(--content-max);
 }
 
-.corporate-actions__error {
-  color: var(--wc-brick-strong);
+.corporate-actions-form__next {
+  margin-top: var(--space-4);
 }
 
-.corporate-actions__summary {
-  margin-top: var(--wc-3);
+/* A tick box beside a labelled input: on the input's line, not the label's. */
+.corporate-actions-form__check {
+  align-self: start;
+}
+
+@media (min-width: 561px) {
+  .corporate-actions-form__check {
+    padding-top: 26px;
+  }
+}
+
+/* Detail */
+
+.corporate-actions-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.corporate-actions-page__flow {
+  padding: var(--space-3) var(--space-4);
+}
+
+.corporate-actions-page__flow .corporate-actions-page__stepper {
+  margin-bottom: 0;
+}
+
+/* The approval notices bring their own wrapper; it takes no room while it is empty. */
+.corporate-actions-page__notices:not(:has(> * > *)) {
+  display: none;
+}
+
+.corporate-actions-page__notices > *,
+.corporate-actions-page .corporate-actions-banner {
+  max-width: none;
+}
+
+.corporate-actions-page__tabs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.corporate-actions-problem {
+  color: var(--negative);
+}
+
+.corporate-actions-confirm {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
 }

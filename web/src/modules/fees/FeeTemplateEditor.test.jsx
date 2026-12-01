@@ -17,7 +17,8 @@ describe('fee template editor', () => {
     await userEvent.type(within(management).getByLabelText('Rate % a year, slab 1'), '1');
 
     // 5,00,00,000 x 1% x 91 / 365 = 1,24,657.53; GST 22,438.36
-    const example = within(management).getByText(/this charges/).closest('.fees-example');
+    // the worked example sits in its own card beside the sections
+    const example = within(screen.getByRole('region', { name: 'Worked example' })).getByText(/this charges/).closest('.fees-example');
     expect(example).toHaveTextContent('On ₹5,00,00,000.00 for 91 days this charges ₹1,24,657.53 plus GST of ₹22,438.36: ₹1,47,095.89 in all.');
     expect(await within(example).findByText('Checked against the server calculation.', {}, { timeout: 3000 })).toBeInTheDocument();
     const sent = JSON.parse(fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/fees/example')).pop()[1].body);
@@ -31,7 +32,7 @@ describe('fee template editor', () => {
     expect(example).toHaveTextContent('this charges ₹74,794.52');
 
     // flat slabs: the whole 5 crore at 0.5% = 2,50,000 x 91 / 365 = 62,328.77
-    await userEvent.selectOptions(screen.getByLabelText('Slabs work'), 'flat');
+    await userEvent.click(within(management).getByRole('radio', { name: 'Flat' }));
     expect(example).toHaveTextContent('this charges ₹62,328.77');
 
     // the example value and days can be changed

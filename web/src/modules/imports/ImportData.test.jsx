@@ -39,14 +39,17 @@ describe('ImportData', () => {
   it('lists the templates with what happens after validation, and holds back one that is not available', async () => {
     mockFetch({ 'GET /api/imports/templates': [prices, transactions, corporate, holdings] });
     show();
-    const row = (await screen.findByText('Prices and NAVs')).closest('tr');
+    const row = (await screen.findByText('Prices and NAVs')).closest('.imports-template');
     expect(within(row).getByText('Posted without approval')).toBeInTheDocument();
     expect(within(row).getByRole('button', { name: 'Download sample file for Prices and NAVs' })).toBeInTheDocument();
-    expect(within(screen.getByText('Transactions').closest('tr')).getByText('Posted after a checker approves')).toBeInTheDocument();
-    expect(within(screen.getByText('Custodian holdings statement').closest('tr')).getByText('Compared in reconciliation, never posted')).toBeInTheDocument();
-    const off = screen.getByText('Corporate actions').closest('tr');
+    expect(within(screen.getByText('Transactions').closest('.imports-template')).getByText('Posted after a checker approves')).toBeInTheDocument();
+    expect(within(screen.getByText('Custodian holdings statement').closest('.imports-template')).getByText('Compared in reconciliation, never posted')).toBeInTheDocument();
+    const off = screen.getByText('Corporate actions').closest('.imports-template');
     expect(within(off).getByText(/not available/)).toBeInTheDocument();
-    expect(within(off).getByRole('button', { name: 'Use template Corporate actions' })).toBeDisabled();
+    expect(within(off).getByRole('radio', { name: 'Use template Corporate actions' })).toBeDisabled();
+    expect(within(row).getByRole('radio', { name: 'Use template Prices and NAVs' })).toBeEnabled();
+    // The file can only be chosen once a template is.
+    expect(screen.queryByLabelText('File to import')).not.toBeInTheDocument();
   });
 
   it('preselects headings that matched, warns about required fields without one, and loads the file once they are mapped', async () => {
@@ -58,24 +61,30 @@ describe('ImportData', () => {
       'POST /api/imports/batches': [201, { id: 31, valid_rows: 2, error_rows: 0 }],
     });
     show();
-    await userEvent.click(await screen.findByRole('button', { name: 'Use template Prices and NAVs' }));
+    await userEvent.click(await screen.findByRole('radio', { name: 'Use template Prices and NAVs' }));
+    expect(screen.getByRole('radio', { name: 'Use template Prices and NAVs' })).toBeChecked();
     await userEvent.upload(screen.getByLabelText('File to import'), file());
 
-    // The match the server found is already chosen.
-    expect(await screen.findByLabelText('File heading for Security code or ISIN')).toHaveValue('ISIN');
+    // The match the server found is already chosen, and says so.
+    const matched = await screen.findByLabelText('File heading for Security code or ISIN');
+    expect(matched).toHaveValue('ISIN');
+    expect(within(matched.closest('tr')).getByText('Auto-matched')).toBeInTheDocument();
     expect(screen.getByText('INE000A01010')).toBeInTheDocument(); // first value from the file
     // Required fields with no heading are highlighted and block the upload.
     const dateSelect = screen.getByLabelText('File heading for Date');
     expect(dateSelect).toHaveValue('');
     expect(dateSelect).toHaveAttribute('aria-invalid', 'true');
-    expect(dateSelect.closest('tr')).toHaveClass('is-missing');
+    expect(within(dateSelect.closest('tr')).getByText('Missing')).toBeInTheDocument();
     expect(screen.getAllByText('No heading matched this required field. Choose the heading that holds it.')).toHaveLength(2);
     expect(screen.getByRole('alert')).toHaveTextContent('2 required fields have no heading yet: Date, Close.');
-    expect(screen.getByLabelText('File heading for Source').closest('tr')).not.toHaveClass('is-missing'); // optional
+    const optional = screen.getByLabelText('File heading for Source').closest('tr'); // optional
+    expect(within(optional).queryByText('Missing')).not.toBeInTheDocument();
+    expect(within(optional).getByText('Not mapped')).toBeInTheDocument();
     const validate = screen.getByRole('button', { name: 'Validate file' });
     expect(validate).toBeDisabled();
 
     await userEvent.selectOptions(dateSelect, 'Dt');
+    expect(within(dateSelect.closest('tr')).getByText('Chosen')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('One required field has no heading yet: Close.');
     await userEvent.selectOptions(screen.getByLabelText('File heading for Close'), 'Px');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

@@ -1,129 +1,546 @@
-/* Import screens. Colours and sizes come from ui/tokens.css. */
+/* Import screens. Colours, sizes and spacing come from ui/tokens.css. */
 
-.imports-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--wc-6);
-  margin: 0 0 var(--wc-4);
-  padding: 0 0 var(--wc-3);
-  border-bottom: 1px solid var(--wc-rule);
-  list-style: none;
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+/* The flow: stepper on top, then the step. The mapping step reads like a form, so it takes the form width. */
+.imports-flow--narrow {
+  max-width: var(--content-max);
 }
 
-.imports-steps [aria-current='step'] {
-  color: var(--wc-ink);
-  font-weight: 600;
+.imports-stepper {
+  margin-bottom: var(--space-5);
 }
 
-.imports-drop {
+.stack > .imports-stepper {
+  margin-bottom: 0;
+}
+
+.imports-choose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (min-width: 1100px) {
+  .imports-choose {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+
+  .imports-choose__file {
+    position: sticky;
+    top: var(--space-2);
+  }
+}
+
+/* Templates: selectable rows */
+.imports-templates {
   display: flex;
   flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.imports-template {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-right: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  transition: background-color var(--ease);
+}
+
+.imports-template:last-child {
+  border-bottom: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.imports-template:hover {
+  background: var(--bg-subtle);
+}
+
+.imports-template.is-selected {
+  background: var(--accent-subtle);
+}
+
+.imports-template.is-off:hover {
+  background: none;
+}
+
+.imports-template__pick {
+  position: relative;
+  display: flex;
+  flex: 1;
   align-items: flex-start;
-  gap: var(--wc-3);
-  max-width: 760px;
-  padding: var(--wc-6);
-  background: var(--wc-surface);
-  border: 1px dashed var(--wc-rule-strong);
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) 0 var(--space-3) var(--space-4);
+  cursor: pointer;
+}
+
+.imports-template.is-off .imports-template__pick {
+  cursor: not-allowed;
+}
+
+/* The native radio sits invisibly on its drawn mark, so focus and scrolling land in the right place. */
+.imports-template__radio {
+  position: absolute;
+  top: calc(var(--space-3) + 2px);
+  left: var(--space-4);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.imports-template__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  color: transparent;
+  transition:
+    border-color var(--ease),
+    background-color var(--ease);
+}
+
+.imports-template__pick:hover .imports-template__mark {
+  border-color: var(--text-tertiary);
+}
+
+.imports-template__radio:checked + .imports-template__mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.imports-template__radio:focus-visible + .imports-template__mark {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.imports-template__radio:disabled + .imports-template__mark {
+  background: var(--bg-muted);
+  border-color: var(--border);
+}
+
+.imports-template__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.imports-template__name {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.imports-template.is-off .imports-template__name {
+  color: var(--text-secondary);
+}
+
+.imports-template__desc {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.imports-template__reason {
+  color: var(--warning);
+  font-size: var(--fs-12);
+}
+
+.imports-template__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.imports-template__meta svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 560px) {
+  .imports-template__samplelabel {
+    display: none;
+  }
+}
+
+/* Drop zone */
+.imports-drop {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-8) var(--space-6);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color var(--ease),
+    background-color var(--ease);
+}
+
+.imports-drop:hover {
+  border-color: var(--text-tertiary);
+}
+
+.imports-drop:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .imports-drop.is-over {
-  border-color: var(--wc-green);
-  background: var(--wc-green-tint);
+  border-color: var(--accent);
+  background: var(--accent-subtle);
 }
 
-.imports-drop__file {
-  display: block;
-  font: inherit;
-  font-size: var(--wc-text-sm);
+.imports-drop.is-idle,
+.imports-drop.is-busy {
+  cursor: default;
 }
 
-.imports-notice {
-  max-width: 760px;
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+.imports-drop.is-idle:hover {
+  border-color: var(--border-strong);
 }
 
-.imports-notice--error {
-  border-left-color: var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
+.imports-drop__input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.imports-map {
-  width: 100%;
-  max-width: 980px;
-  border-collapse: collapse;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  font-size: var(--wc-text-sm);
+.imports-drop__icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text-secondary);
 }
 
-.imports-map th,
-.imports-map td {
-  padding: var(--wc-2) var(--wc-3);
-  border-bottom: 1px solid var(--wc-rule);
+.imports-drop.is-over .imports-drop__icon {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.imports-drop__title {
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.imports-drop.is-idle .imports-drop__title {
+  color: var(--text-secondary);
+}
+
+.imports-drop__link {
+  color: var(--accent);
+}
+
+.imports-drop:hover .imports-drop__link {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.imports-drop__hint {
+  max-width: 44ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.imports-drop .imports-file {
+  align-self: stretch;
+  margin-top: var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
   text-align: left;
-  vertical-align: top;
 }
 
-.imports-map th {
-  font-size: var(--wc-text-xs);
-  font-weight: 600;
-  color: var(--wc-muted);
+/* The chosen file as a row */
+.imports-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
-.imports-map tr.is-missing td {
-  background: var(--wc-brick-tint);
+.imports-file__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--positive-subtle);
+  color: var(--positive);
 }
 
-.imports-map__warn {
-  margin: var(--wc-1) 0 0;
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-xs);
+.imports-file__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.imports-file__name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imports-file__detail {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.imports-filecard {
+  padding-block: var(--space-3);
+}
+
+/* The fields a template takes, under the drop zone */
+.imports-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding-top: var(--space-1);
+  font-size: var(--fs-12);
+}
+
+.imports-fields dt {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.imports-fields dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+/* Mapping table */
+.imports-saved {
+  width: 220px;
+}
+
+td.imports-map__pick {
+  min-width: 232px;
+  overflow: visible;
+}
+
+.imports-map__arrow {
+  color: var(--text-tertiary);
+}
+
+.imports-map__field {
+  font-weight: 500;
+}
+
+.imports-map__req {
+  color: var(--negative);
 }
 
 .imports-map__help {
   display: block;
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.imports-save {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--wc-4);
-  max-width: 980px;
+.imports-map__sample {
+  color: var(--text-secondary);
 }
 
-.imports-actions {
+.imports-map__value {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.imports-map__warn {
+  margin: var(--space-1) 0 0;
+  color: var(--negative);
+  font-size: var(--fs-12);
+}
+
+.imports-dup__force {
+  margin-top: var(--space-2);
+}
+
+/* Batch detail */
+.imports-meta {
   display: flex;
   flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.imports-meta__value {
+  color: var(--text);
+}
+
+.imports-loadhead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.imports-refusal {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+/* "Errors only": a toggle that sits with the filter chips */
+.imports-toggle {
+  display: inline-flex;
   align-items: center;
-  gap: var(--wc-2);
+  gap: 6px;
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    border-color var(--ease),
+    background-color var(--ease),
+    color var(--ease);
+}
+
+.imports-toggle:hover {
+  border-color: var(--text-tertiary);
+  background: var(--bg-subtle);
+}
+
+.imports-toggle svg {
+  color: var(--negative);
+}
+
+.imports-toggle.is-on {
+  border-style: solid;
+  border-color: var(--negative);
+  background: var(--negative-subtle);
+  color: var(--negative);
+}
+
+.imports-toggle__count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.imports-toggle.is-on .imports-toggle__count {
+  background: var(--surface);
+  color: var(--negative);
+}
+
+/* A cell whose value is wrong fills with the negative tint; its message is in the tooltip. */
+td.imports-rows__cell:has(.imports-cell--error) {
+  background: var(--negative-subtle);
+}
+
+/* The shared tooltip is one line; error messages are sentences, so let them wrap inside it. */
+.imports-tip {
+  display: block;
+  width: max-content;
+  max-width: 244px;
+  white-space: normal;
+}
+
+.imports-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  cursor: help;
+}
+
+.imports-cell__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .imports-cell--error {
-  display: block;
-  margin: calc(var(--wc-1) * -1) calc(var(--wc-2) * -1);
-  padding: var(--wc-1) var(--wc-2);
-  background: var(--wc-brick-tint);
+  color: var(--negative);
+  font-weight: 500;
+}
+
+.imports-cell--warning svg {
+  color: var(--warning);
+}
+
+td.imports-rows__problems {
+  min-width: 220px;
 }
 
 .imports-cell__message {
   display: block;
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-xs);
-  white-space: normal;
+  color: var(--negative);
+  font-size: var(--fs-12);
 }
 
 .imports-cell__note {
   display: block;
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-  white-space: normal;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+/* History */
+.imports-search {
+  width: 260px;
+  max-width: 100%;
+}
+
+.imports-filename {
+  font-weight: 500;
+}
+
+.imports-twoline {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.imports-twoline > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imports-twoline__sub {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }

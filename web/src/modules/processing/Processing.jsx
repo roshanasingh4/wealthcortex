@@ -1,15 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CalendarRange, ChevronDown, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, MoreHorizontal, Play, RotateCw, SkipForward, Sunrise, Sunset } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Dialog, ErrorState, Field, PageHeader, StatusBadge, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Badge, Banner, Button, Card, DateInput, Dialog, DropdownMenu, ErrorState, Field, IconButton, MenuItem, PageHeader, Skeleton, StatusBadge, Tooltip, cx, useToast } from '../../ui';
 import './processing.css';
 
 export const REFRESH_MS = 2000;
-const PHASES = [{ id: 'start_of_day', label: 'Start of day' }, { id: 'end_of_day', label: 'End of day' }];
+const PHASES = [{ id: 'start_of_day', label: 'Start of day', icon: Sunrise }, { id: 'end_of_day', label: 'End of day', icon: Sunset }];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DAY_STATUS = { done: 'processed', failed: 'failed', partial: 'partly run', running: 'running', not_run: 'not run' };
+const LEGEND = [['done', 'Processed'], ['failed', 'Failed'], ['partial', 'Partly run'], ['not_run', 'Not run'], ['closed', 'Weekend or holiday']];
+const STEP_STATUS = {
+  done: { label: 'Done', icon: CircleCheck },
+  failed: { label: 'Failed', icon: CircleX },
+  skipped: { label: 'Skipped', icon: CircleSlash },
+  running: { label: 'Running', icon: LoaderCircle },
+  pending: { label: 'Not run', icon: Circle },
+};
 
 const utc = (s) => new Date(`${s}T00:00:00Z`);
 function shiftDate(s, days) {
@@ -27,13 +37,16 @@ export function formatStepDuration(ms) {
   return `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
 }
 
-// Ochre is kept for approvals: a step that has not run, or is running, is neutral.
+/** The state of one step as an icon with its name: a tick, a spinner, a cross, a slash or an empty circle. */
 export function StepStatus({ status }) {
-  if (status === 'done') return <StatusBadge status="done" tone="good" label="Done" />;
-  if (status === 'failed') return <StatusBadge status="failed" />;
-  if (status === 'skipped') return <StatusBadge status="skipped" tone="neutral" label="Skipped" />;
-  if (status === 'running') return <StatusBadge status="running" tone="neutral" label="Running" />;
-  return <StatusBadge status="pending" tone="neutral" label="Not run" />;
+  const key = STEP_STATUS[status] ? status : 'pending';
+  const { label, icon: Icon } = STEP_STATUS[key];
+  return (
+    <span className={`processing-status processing-status--${key}`} title={label}>
+      <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+      <span className="visually-hidden">{label}</span>
+    </span>
+  );
 }
 
 /** The lines behind a step's one-line summary: warnings first, then the items that had a problem. */
@@ -57,26 +70,50 @@ export function detailLines(summary) {
   return lines;
 }
 
-function Summary({ step }) {
+const Spinning = (props) => <LoaderCircle {...props} className="processing-spin" />;
+
+/** One step of the checklist: status, label, summary, duration, and the controls to expand and run it. */
+function Step({ step, canRun, busy, running, onRun }) {
   const [open, setOpen] = useState(false);
   const lines = detailLines(step.summary);
   const text = step.summary?.text;
-  if (!text && !step.error) return <span className="muted">{step.status === 'running' ? 'Working' : '—'}</span>;
+  const verb = step.status === 'pending' ? 'Run step' : 'Rerun step';
   return (
-    <div>
-      {text ? <span>{text}</span> : null}
-      {step.error ? <span className="processing__error">{step.error}</span> : null}
-      {lines.length ? (
-        <>
-          {' '}
-          <Button variant="quiet" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? 'Hide the list' : `Show the list (${lines.length})`}
-          </Button>
-          {open ? <ul className="processing__details">{lines.map((line) => <li key={line}>{line}</li>)}</ul> : null}
-        </>
+    <li className={cx('processing-step', `processing-step--${step.status}`)}>
+      <StepStatus status={step.status} />
+      <span className="processing-step__label">{step.label}</span>
+      <div className="processing-step__summary">
+        {text ? <span>{text}</span> : null}
+        {!text && !step.error && step.status === 'running' ? <span>Working</span> : null}
+        {lines.length ? (
+          <button type="button" className="processing-step__toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {lines.length} {lines.length === 1 ? 'detail' : 'details'}
+            <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ) : null}
+        {step.error ? <span className="processing-step__error">{step.error}</span> : null}
+      </div>
+      <span className="processing-step__duration">{formatStepDuration(step.duration_ms)}</span>
+      {canRun ? (
+        <span className="processing-step__run">
+          <Tooltip content={verb} side="left">
+            <IconButton size="sm" tooltip={false} icon={running ? Spinning : step.status === 'pending' ? Play : RotateCw} label={`${verb}: ${step.label}`}
+              disabled={busy} aria-busy={running || undefined} onClick={onRun} />
+          </Tooltip>
+        </span>
       ) : null}
-    </div>
+      {open && lines.length ? <ul className="processing-step__details">{lines.map((line) => <li key={line}>{line}</li>)}</ul> : null}
+    </li>
   );
+}
+
+function DayBadge({ data, running }) {
+  if (running) return <StatusBadge status="running" />;
+  if (data.status === 'done') return <StatusBadge status="done" label="Processed" />;
+  if (data.status === 'failed') return <StatusBadge status="failed" />;
+  if (data.status === 'partial') return <StatusBadge status="partial" label="Partly run" />;
+  if (!data.is_business_day) return <Badge>{data.holiday ? 'Holiday' : 'Weekend'}</Badge>;
+  return <StatusBadge status="not_started" label="Not started" />;
 }
 
 /**
@@ -155,9 +192,20 @@ export function Processing() {
     refetchInterval: busy ? REFRESH_MS : false,
   });
 
+  // Keep the chosen day in view when the strip is wider than the screen.
+  const stripRef = useRef(null);
+  const days = calendar.data?.days;
+  useEffect(() => {
+    const strip = stripRef.current;
+    const chosen = strip?.querySelector('[aria-current="date"]');
+    if (chosen) strip.scrollLeft = chosen.offsetLeft - strip.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
+  }, [date, days]);
+
   const data = status.data;
   const steps = data?.steps || [];
-  const done = steps.filter((s) => ['done', 'skipped'].includes(s.status)).length;
+  const finished = (list) => list.filter((s) => ['done', 'skipped'].includes(s.status)).length;
+  const done = finished(steps);
+  const running = Boolean(data?.running || busy);
   const openRange = () => {
     setRange({ from: data?.next_date || date, to: date > (data?.next_date || '') ? date : data?.next_date || date });
     setRangeOpen(true);
@@ -170,98 +218,122 @@ export function Processing() {
         description={data?.processing_date ? `Processed up to ${formatDate(data.processing_date)}. Each step can be run again safely.` : 'Each step can be run again safely.'}
         actions={canRun ? (
           <>
-            <Button onClick={openRange} disabled={busy || !date}>Run from … to …</Button>
-            <Button variant="primary" onClick={() => runDay.mutate(date)} busy={runDay.isPending} disabled={!date || (busy && !runDay.isPending)}>Run day</Button>
+            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} variant="secondary" label="More ways to run" disabled={busy || !date} />}>
+              <MenuItem icon={CalendarRange} onSelect={openRange}>Run a range of days…</MenuItem>
+            </DropdownMenu>
+            <Button variant="primary" icon={Play} onClick={() => runDay.mutate(date)} busy={runDay.isPending} disabled={!date || (busy && !runDay.isPending)}>Run day</Button>
           </>
         ) : null}
       />
-      <div className="stack-lg">
-        <Toolbar>
-          <DateInput aria-label="Business date" value={date} onChange={(value) => setPicked(value)} />
-          {data?.next_date && date !== data.next_date ? <Button variant="quiet" onClick={() => setPicked('')}>Go to the next day to process</Button> : null}
-          <ToolbarSpacer />
-          {data ? <span className="muted" role="status">{data.running || busy ? 'Running. This page refreshes every 2 seconds.' : `${done} of ${steps.length} steps finished`}</span> : null}
-        </Toolbar>
+      <div className="processing">
+        <Card className="processing-day">
+          <div className="processing-day__head">
+            <div className="processing-day__titles">
+              <div className="processing-day__titleline">
+                {date ? <h2 className="processing-day__date">{WEEKDAY_NAMES[utc(date).getUTCDay()]}, {formatDate(date)}</h2> : <Skeleton width={220} height={20} />}
+                {data ? <DayBadge data={data} running={running} /> : null}
+              </div>
+              {data ? (
+                <p className="processing-day__note" role="status">{running ? 'Running. This page refreshes every 2 seconds.' : `${done} of ${steps.length} steps finished`}</p>
+              ) : <Skeleton width={150} height={12} />}
+            </div>
+            <div className="processing-day__controls">
+              {data?.next_date && date !== data.next_date ? <Button variant="ghost" icon={SkipForward} onClick={() => setPicked('')}>Go to the next day to process</Button> : null}
+              <span className="processing-day__picker"><DateInput aria-label="Business date" value={date} onChange={(value) => setPicked(value)} /></span>
+            </div>
+          </div>
+          {steps.length ? (
+            <div className="processing-day__bar" aria-hidden="true">
+              {steps.map((s) => <span key={s.step} className={`processing-day__seg processing-day__seg--${s.status}`} />)}
+            </div>
+          ) : null}
 
-        {calendar.data ? (
-          <nav aria-label="Recent days">
-            <ol className="processing__calendar">
-              {calendar.data.days.map((day) => {
-                const closed = !day.business_day;
-                const label = `${formatDate(day.date)}, ${closed ? day.holiday || 'weekend' : DAY_STATUS[day.status] || day.status}`;
-                return (
-                  <li key={day.date}>
-                    <button
-                      type="button"
-                      className={['processing__day', `processing__day--${closed && day.status === 'not_run' ? 'closed' : day.status}`, day.date === date && 'is-selected'].filter(Boolean).join(' ')}
-                      aria-label={label}
-                      aria-current={day.date === date ? 'date' : undefined}
-                      title={label}
-                      onClick={() => setPicked(day.date)}
-                    >
-                      <span className="processing__day-name">{WEEKDAYS[utc(day.date).getUTCDay()]}</span>
-                      <span>{Number(day.date.slice(8))}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-            <p className="muted processing__legend">A green edge is a day fully processed, brick a day that stopped on a failure. Greyed days are weekends and holidays.</p>
-          </nav>
-        ) : null}
+          {calendar.data ? (
+            <div className="processing-days">
+              <nav aria-label="Recent days" ref={stripRef}>
+                <ol className="processing-days__list">
+                  {calendar.data.days.map((day) => {
+                    const closed = !day.business_day;
+                    const label = `${formatDate(day.date)}, ${closed ? day.holiday || 'weekend' : DAY_STATUS[day.status] || day.status}`;
+                    const first = Number(day.date.slice(8)) === 1;
+                    return (
+                      <li key={day.date} className={first ? 'processing-days__month' : undefined}>
+                        <Tooltip content={label} side="top">
+                          <button
+                            type="button"
+                            className={cx('processing-daybtn', `processing-daybtn--${closed && day.status === 'not_run' ? 'closed' : day.status}`, closed && 'is-closed', day.date === date && 'is-selected')}
+                            aria-label={label}
+                            aria-current={day.date === date ? 'date' : undefined}
+                            onClick={() => setPicked(day.date)}
+                          >
+                            <span className="processing-daybtn__name">{WEEKDAYS[utc(day.date).getUTCDay()].slice(0, 2)}</span>
+                            <span className="processing-daybtn__num">{Number(day.date.slice(8))}</span>
+                            <span className="processing-dot" />
+                          </button>
+                        </Tooltip>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </nav>
+              <ul className="processing-legend" aria-label="What the dots mean">
+                {LEGEND.map(([key, label]) => (
+                  <li key={key} className={`processing-daybtn--${key}`}><span className="processing-dot" aria-hidden="true" />{label}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </Card>
 
-        {failure ? (
-          <p className="processing__notice processing__notice--error" role="alert">
-            <strong>{failure.title}.</strong> {failure.message}
-          </p>
-        ) : null}
+        {failure ? <Banner className="processing-banner" tone="error" title={`${failure.title}.`}>{failure.message}</Banner> : null}
         {data && !data.is_business_day ? (
-          <p className="processing__notice">{formatDate(data.date)} is {data.holiday ? `a holiday (${data.holiday})` : 'a weekend'}. It is skipped when a range is run; run it by hand only if you mean to.</p>
+          <Banner className="processing-banner" tone="neutral">{formatDate(data.date)} is {data.holiday ? `a holiday (${data.holiday})` : 'a weekend'}. It is skipped when a range is run; run it by hand only if you mean to.</Banner>
         ) : null}
 
-        {status.error ? <ErrorState error={status.error} onRetry={status.refetch} /> : PHASES.map((phase) => (
-          <section key={phase.id} aria-label={phase.label}>
-            <h2 className="processing__phase">{phase.label}</h2>
-            <DataTable
-              maxHeight="none"
-              columns={[
-                { key: 'label', label: 'Step' },
-                { key: 'status', label: 'Status', width: 120, render: (step) => <StepStatus status={step.status} /> },
-                { key: 'duration_ms', label: 'Duration', align: 'right', width: 110, render: (step) => <span className="num">{formatStepDuration(step.duration_ms)}</span> },
-                { key: 'summary', label: 'Summary', render: (step) => <Summary step={step} /> },
-                ...(canRun ? [{
-                  key: 'actions', label: '', align: 'right', width: 110,
-                  render: (step) => (
-                    <Button size="sm" disabled={busy} busy={runStep.isPending && runStep.variables?.step === step.step}
-                      aria-label={`${step.status === 'pending' ? 'Run step' : 'Rerun step'}: ${step.label}`}
-                      onClick={() => runStep.mutate({ date, step: step.step, label: step.label })}>
-                      {step.status === 'pending' ? 'Run step' : 'Rerun step'}
-                    </Button>
-                  ),
-                }] : []),
-              ]}
-              rows={steps.filter((s) => s.phase === phase.id)}
-              rowKey="step"
-              loading={status.isPending}
-            />
-          </section>
-        ))}
+        {status.error ? <ErrorState error={status.error} onRetry={status.refetch} /> : PHASES.map((phase) => {
+          const list = steps.filter((s) => s.phase === phase.id);
+          return (
+            <Card key={phase.id} title={phase.label} icon={phase.icon} flush className="processing-phase"
+              actions={list.length ? <span className="processing-phase__count">{finished(list)} of {list.length}</span> : null}>
+              {status.isPending ? (
+                <ul className="processing-steps" aria-hidden="true">
+                  {[62, 44, 70, 52, 58].map((width) => (
+                    <li key={width} className="processing-step">
+                      <Skeleton circle width={16} />
+                      <Skeleton width={`${width}%`} height={12} />
+                      <Skeleton width="40%" height={12} />
+                      <Skeleton width={36} height={12} style={{ justifySelf: 'end' }} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <ul className="processing-steps">
+                  {list.map((step) => (
+                    <Step key={step.step} step={step} canRun={canRun} busy={busy}
+                      running={runStep.isPending && runStep.variables?.step === step.step}
+                      onRun={() => runStep.mutate({ date, step: step.step, label: step.label })} />
+                  ))}
+                </ul>
+              )}
+            </Card>
+          );
+        })}
       </div>
 
       <Dialog
         open={rangeOpen}
         onClose={() => setRangeOpen(false)}
         title="Run a range of days"
-        size="sm"
+        description="Every business day in the range is run in order. Weekends and holidays are skipped, and the run stops at the first day that fails."
+        size="md"
         footer={
           <>
-            <Button onClick={() => setRangeOpen(false)} disabled={runRange.isPending}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setRangeOpen(false)} disabled={runRange.isPending}>Cancel</Button>
             <Button variant="primary" busy={runRange.isPending} disabled={!range.from || !range.to || range.from > range.to} onClick={() => runRange.mutate(range)}>Run these days</Button>
           </>
         }
       >
-        <p>Every business day in the range is run in order. Weekends and holidays are skipped, and the run stops at the first day that fails.</p>
-        <div className="processing__range">
+        <div className="processing-range">
           <Field label="From"><DateInput value={range.from} max={range.to || undefined} onChange={(from) => setRange((r) => ({ ...r, from }))} /></Field>
           <Field label="To"><DateInput value={range.to} min={range.from || undefined} onChange={(to) => setRange((r) => ({ ...r, to }))} /></Field>
         </div>

@@ -121,30 +121,34 @@ describe('Processing', () => {
     expect(await screen.findByText('2 Apr 2025 processed')).toBeInTheDocument();
     expect(posts(fetchMock, '/processing/run')).toEqual([{ date: '2025-04-02' }]);
 
-    const valued = (await screen.findByText('42 accounts valued')).closest('tr');
+    const valued = (await screen.findByText('42 accounts valued')).closest('li');
     expect(within(valued).getByText('Done')).toBeInTheDocument();
     expect(within(valued).getByText('3 min 05 s')).toBeInTheDocument();
-    expect(within(screen.getByText('Accrue income').closest('tr')).getByText('42 s')).toBeInTheDocument();
-    const performance = screen.getByText('Compute performance').closest('tr');
+    expect(within(screen.getByText('Accrue income').closest('li')).getByText('42 s')).toBeInTheDocument();
+    const performance = screen.getByText('Compute performance').closest('li');
     expect(within(performance).getByText('Skipped')).toBeInTheDocument();
     expect(within(performance).getByText(/performance module is not installed/)).toBeInTheDocument();
     expect(screen.getByText('12 of 12 steps finished')).toBeInTheDocument();
-    expect(within(screen.getByText('Accrue management fees').closest('tr')).getByText('1,254.79 accrued for 12 accounts')).toBeInTheDocument();
-    expect(within(screen.getByText('Review investment constraints').closest('tr')).getByText(/1 breach opened/)).toBeInTheDocument();
-    const plans = screen.getByText('Create orders for systematic plans').closest('tr');
-    await user.click(within(plans).getByRole('button', { name: 'Show the list (1)' }));
+    expect(within(screen.getByText('Accrue management fees').closest('li')).getByText('1,254.79 accrued for 12 accounts')).toBeInTheDocument();
+    expect(within(screen.getByText('Review investment constraints').closest('li')).getByText(/1 breach opened/)).toBeInTheDocument();
+    const plans = screen.getByText('Create orders for systematic plans').closest('li');
+    await user.click(within(plans).getByRole('button', { name: '1 detail' }));
     expect(within(plans).getByText('Systematic plan 9: The account is closed')).toBeInTheDocument();
     // The page stays on the day it ran, and offers the way to the next one.
     expect(screen.getByLabelText('Business date')).toHaveValue('2025-04-02');
     expect(screen.getByRole('button', { name: 'Go to the next day to process' })).toBeInTheDocument();
 
     // "3 prices missing" expands to the securities.
-    const prices = screen.getByText('3 prices missing').closest('tr');
+    const prices = screen.getByText('3 prices missing').closest('li');
     expect(within(prices).queryByText(/Quartz Unlisted/)).not.toBeInTheDocument();
-    await user.click(within(prices).getByRole('button', { name: 'Show the list (3)' }));
+    const toggle = within(prices).getByRole('button', { name: '3 details' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(within(prices).getByText('QUARTZ Quartz Unlisted: no price at all')).toBeInTheDocument();
     expect(within(prices).getByText('RIVER River Logistics: last price 20 Mar 2025')).toBeInTheDocument();
-    await user.click(within(prices).getByRole('button', { name: 'Hide the list' }));
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(prices).queryByText(/Quartz Unlisted/)).not.toBeInTheDocument();
   });
 
@@ -160,13 +164,13 @@ describe('Processing', () => {
       summary: { text: '1 corporate action due, 1 account applied, 1 failed', items: [{ corporate_action_id: 7, errors: [{ account_id: 3, error: 'Account AC003 is suspended; only active accounts can transact' }] }] } };
     state.status = { status: 'failed' };
     show();
-    const row = (await screen.findByText('Apply due corporate actions')).closest('tr');
+    const row = (await screen.findByText('Apply due corporate actions')).closest('li');
     expect(within(row).getByText('Failed')).toBeInTheDocument();
     expect(within(row).getByText(/1 account could not be applied/)).toBeInTheDocument();
-    await user.click(within(row).getByRole('button', { name: 'Show the list (1)' }));
+    await user.click(within(row).getByRole('button', { name: '1 detail' }));
     expect(within(row).getByText('Corporate action 7, account 3: Account AC003 is suspended; only active accounts can transact')).toBeInTheDocument();
     // The steps after the failure did not run.
-    expect(within(screen.getByText('Accrue income').closest('tr')).getByText('Not run')).toBeInTheDocument();
+    expect(within(screen.getByText('Accrue income').closest('li')).getByText('Not run')).toBeInTheDocument();
 
     await user.click(within(row).getByRole('button', { name: 'Rerun step: Apply due corporate actions' }));
     expect(await screen.findByText('Apply due corporate actions: done')).toBeInTheDocument();
@@ -182,7 +186,8 @@ describe('Processing', () => {
     });
     show();
     await screen.findByText('Apply due corporate actions');
-    await user.click(screen.getByRole('button', { name: 'Run from … to …' }));
+    await user.click(screen.getByRole('button', { name: 'More ways to run' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Run a range of days…' }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByLabelText('From')).toHaveValue('2025-04-02');
     await user.clear(within(dialog).getByLabelText('To'));
@@ -219,7 +224,7 @@ describe('Processing', () => {
     state.steps[0] = { ...state.steps[0], status: 'running' };
     show();
     expect(await screen.findByText('Running. This page refreshes every 2 seconds.')).toBeInTheDocument();
-    expect(within(screen.getByText('Apply due corporate actions').closest('tr')).getByText('Running')).toBeInTheDocument();
+    expect(within(screen.getByText('Apply due corporate actions').closest('li')).getByText('Running')).toBeInTheDocument();
     const calls = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/processing/status')).length;
     const before = calls();
 
@@ -238,5 +243,6 @@ describe('Processing', () => {
     expect(await screen.findByText('Verify prices')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run day' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /step/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More ways to run' })).not.toBeInTheDocument();
   });
 });

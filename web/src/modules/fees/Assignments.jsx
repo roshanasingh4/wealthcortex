@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { FileStack, Layers, SearchX, UserCheck, Users } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { today } from '../../lib/format.js';
 import {
-  Button, Checkbox, DataTable, DateInput, Dialog, Field, PageHeader, RefPicker, StatusBadge, TextInput, Toolbar, ToolbarSpacer, useToast,
+  Badge, Banner, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, LinkButton, PageHeader, RefPicker, SearchInput, SegmentedControl, StatusBadge, useToast,
 } from '../../ui';
-import './fees.css';
+import './fees-templates.css';
 
 function AssignDialog({ mode, accountIds, onClose }) {
   const toast = useToast();
@@ -31,12 +32,15 @@ function AssignDialog({ mode, accountIds, onClose }) {
     },
   });
   const ready = templateId && validFrom && (byStrategy ? strategy.id : accountIds.length);
+  const failure = assign.error && !Object.keys(errors).length ? errorMessage(assign.error) : null;
   return (
     <Dialog open onClose={() => onClose(false)} title={byStrategy ? 'Assign a template to a strategy' : `Assign a template to ${accountIds.length} account${accountIds.length === 1 ? '' : 's'}`}
-      footer={<><Button onClick={() => onClose(false)}>Cancel</Button><Button variant="primary" disabled={!ready} busy={assign.isPending} onClick={() => assign.mutate()}>Assign template</Button></>}>
-      <div className="stack">
+      description={byStrategy ? 'Every account of the strategy that is not closed gets the template.' : 'The template replaces the one each account is on from the date you choose.'}
+      footer={<><Button variant="ghost" onClick={() => onClose(false)}>Cancel</Button><Button variant="primary" disabled={!ready} busy={assign.isPending} onClick={() => assign.mutate()}>Assign template</Button></>}>
+      <div className="fees-assign__form">
+        {failure ? <Banner tone="error" title="The template was not assigned.">{failure}</Banner> : null}
         {byStrategy ? (
-          <Field label="Strategy" required help="Every account of the strategy that is not closed gets the template">
+          <Field label="Strategy" required>
             <RefPicker resource="strategies" value={strategy.id} label={strategy.label ?? undefined} onChange={(id, option) => setStrategy({ id, label: option?.label ?? null })} />
           </Field>
         ) : null}
@@ -54,7 +58,7 @@ function AssignDialog({ mode, accountIds, onClose }) {
 export function Assignments() {
   const coverage = useCoverage();
   const { user } = useAuth();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const templateFilter = search.get('fee_template_id');
   const [q, setQ] = useState('');
   const [unassigned, setUnassigned] = useState(false);
@@ -67,35 +71,62 @@ export function Assignments() {
     queryFn: () => api.get('/fees/assignments/accounts', { ...scope, q, unassigned: unassigned ? 1 : undefined }),
   });
   const rows = (accounts.data?.rows ?? []).filter((r) => !templateFilter || String(r.fee_template_id) === templateFilter);
+  const templateName = templateFilter ? rows[0]?.fee_template_name ?? 'Selected template' : null;
+  const clearTemplate = () => {
+    const next = new URLSearchParams(search);
+    next.delete('fee_template_id');
+    setSearch(next, { replace: true });
+  };
+  const clearAll = () => {
+    setUnassigned(false);
+    if (templateFilter) clearTemplate();
+  };
+  const filtered = Boolean(q || unassigned || templateFilter);
+  const unbilled = rows.filter((r) => !r.fee_template_name).length;
+  const empty = unassigned && !q && !templateFilter
+    ? { icon: UserCheck, title: 'Every account has a template', description: `No account in ${coverage.scope_label} is left unbilled.` }
+    : templateFilter && !q && !unassigned
+      ? { icon: Users, title: 'No accounts on this template', description: `No account in ${coverage.scope_label} is billed on it yet.`, action: <Button onClick={clearTemplate}>Show all accounts</Button> }
+      : filtered
+        ? { icon: SearchX, title: 'No accounts match', description: 'Clear the search or remove a filter.' }
+        : { icon: Users, title: 'No accounts to show', description: 'Change the coverage in the bar at the top.' };
   return (
     <>
       <PageHeader
-        title="Assign fee templates"
+        title="Fee template assignments"
         description={`Which template each account is billed on, and from when. Showing ${coverage.scope_label}.`}
-        actions={canWrite ? (
-          <>
-            <Button onClick={() => setDialog('strategy')}>Assign by strategy</Button>
-            <Button variant="primary" disabled={!selected.length} onClick={() => setDialog('accounts')}>Assign template</Button>
-          </>
-        ) : null}
+        actions={canWrite ? <Button icon={Layers} onClick={() => setDialog('strategy')}>Assign by strategy</Button> : null}
       />
-      <Toolbar>
-        <TextInput type="search" className="fees-search" aria-label="Search accounts" placeholder="Search accounts" value={q} onChange={setQ} />
-        <Checkbox checked={unassigned} onChange={setUnassigned} label="Only accounts without a template" />
-        <ToolbarSpacer />
-        {canWrite ? <span className="muted">{selected.length ? `${selected.length} selected` : 'Tick accounts to assign a template'}</span> : null}
-      </Toolbar>
+      <FilterBar aria-label="Filters" onClear={templateFilter ? clearAll : undefined}>
+        <SearchInput className="fees-list__search" aria-label="Search accounts" placeholder="Search accounts" value={q} onChange={setQ} />
+        <SegmentedControl size="sm" aria-label="Accounts to show" value={unassigned ? 'none' : 'all'} onChange={(v) => setUnassigned(v === 'none')}
+          options={[{ value: 'all', label: 'All accounts' }, { value: 'none', label: 'Without a template' }]} />
+        {templateFilter ? (
+          <FilterChip label="Template" icon={FileStack} valueLabel={templateName} onClear={clearTemplate}>
+            <div className="fees-assign__filternote">
+              <p>Only accounts billed on this template are listed.</p>
+              <LinkButton size="sm" to={`/fees/templates/${templateFilter}`}>Open the template</LinkButton>
+            </div>
+          </FilterChip>
+        ) : null}
+      </FilterBar>
       <DataTable
+        caption="Accounts and their fee templates"
         rowKey="account_id"
         columns={[
-          { key: 'account_code', label: 'Account', width: 130 },
-          { key: 'account_name', label: 'Name' },
+          { key: 'account_code', label: 'Account', width: 130, mono: true },
+          { key: 'account_name', label: 'Name', render: (row) => <Link to={`/clients/accounts/${row.account_id}`}>{row.account_name}</Link> },
           { key: 'strategy_name', label: 'Strategy' },
           { key: 'fee_template_name', label: 'Fee template', render: (row) => (row.fee_template_name
-            ? <>{row.fee_template_name}{row.template_approval_status === 'pending' ? <> <StatusBadge status="pending" label="Template pending approval" /></> : null}</>
-            : <span className="muted">None: this account is not billed</span>) },
-          { key: 'valid_from', label: 'From', format: 'date' },
-          { key: 'assignment_count', label: 'Changes', align: 'right', render: (row) => <span className="num">{row.assignment_count}</span> },
+            ? (
+              <span className="fees-assign__template">
+                {row.fee_template_name}
+                {row.template_approval_status === 'pending' ? <StatusBadge status="pending" label="Template pending approval" /> : null}
+              </span>
+            )
+            : <Badge tone="warning">No template: not billed</Badge>) },
+          { key: 'valid_from', label: 'From', format: 'date', width: 120 },
+          { key: 'assignment_count', label: 'Changes', align: 'right', width: 96, render: (row) => <span className="num">{row.assignment_count}</span> },
         ]}
         rows={accounts.data ? rows : undefined}
         loading={accounts.isPending}
@@ -104,7 +135,15 @@ export function Assignments() {
         selectable={canWrite}
         selected={selected}
         onSelectedChange={setSelected}
-        empty={{ title: 'No accounts to show', description: unassigned ? 'Every account in this coverage has a template.' : 'Change the coverage in the bar at the top, or clear the search.' }}
+        bulkActions={canWrite ? <Button size="sm" variant="primary" icon={FileStack} onClick={() => setDialog('accounts')}>Assign template</Button> : null}
+        empty={empty}
+        footer={rows.length ? (
+          <span className="fees-list__count">
+            {rows.length === 1 ? '1 account' : `${rows.length} accounts`}
+            {unbilled ? `, ${unbilled} without a template` : ''}
+            {canWrite && !selected.length ? '. Tick accounts to assign a template.' : ''}
+          </span>
+        ) : null}
       />
       {dialog ? <AssignDialog mode={dialog} accountIds={selected.map(Number)} onClose={(done) => { setDialog(null); if (done) setSelected([]); }} /> : null}
     </>

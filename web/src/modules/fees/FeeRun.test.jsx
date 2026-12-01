@@ -44,7 +44,9 @@ describe('fee run review', () => {
     expect(within(row).getByText('576.99')).toBeInTheDocument();
     expect(within(row).getByText('3,782.47')).toBeInTheDocument();
 
+    expect(screen.getByRole('button', { name: 'AC001 Sample Account' })).toHaveAttribute('aria-expanded', 'false');
     await userEvent.click(screen.getByRole('button', { name: 'AC001 Sample Account' }));
+    expect(screen.getByRole('button', { name: 'AC001 Sample Account' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Average daily value: 12,85,714.29')).toBeInTheDocument();
     expect(screen.getByText('Slab 0 and above: 12,85,714.29 at 1% = 12,857.14 a year')).toBeInTheDocument();
     expect(screen.getByText('12,857.14 a year x 91 days / 365 = 3,205.48')).toBeInTheDocument();
@@ -80,7 +82,8 @@ describe('fee run review', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => String(url).split('/api')[1])).toEqual(['/fees/runs/3/approve', '/fees/runs/3/post']);
 
     // cancelling a posted run says what is reversed and needs a reason
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
+    await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Cancel run' }));
     dialog = screen.getByRole('dialog', { name: 'Cancel this fee run?' });
     expect(dialog).toHaveTextContent('Every transaction this run posted is reversed');
     expect(within(dialog).getByRole('button', { name: 'Cancel fee run' })).toBeDisabled();
@@ -118,7 +121,8 @@ describe('fee runs list', () => {
     await userEvent.click(screen.getByRole('button', { name: 'New fee run' }));
     const dialog = screen.getByRole('dialog', { name: 'New fee run' });
     expect(within(dialog).getByText('All clients')).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Last financial year' }));
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Last financial year' }));
+    expect(within(dialog).getByRole('radio', { name: 'Last financial year' })).toBeChecked();
     const from = within(dialog).getByLabelText(/^From/);
     expect(from.value).toMatch(/^\d{4}-04-01$/);
     await userEvent.click(within(dialog).getByLabelText('Exit load'));
@@ -160,8 +164,9 @@ describe('invoices', () => {
     expect(JSON.parse(sent[1].body)).toEqual({ amount: '1000', reason: 'Goodwill' });
     await userEvent.click(within(dialog).getAllByRole('button', { name: 'Close' }).pop());
 
-    await userEvent.selectOptions(screen.getByLabelText('Filter by status'), 'cancelled');
-    expect(await screen.findByText('No invoices match')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by status' }));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Cancelled' }));
+    expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('status=cancelled'))).toBe(true);
   });
 });

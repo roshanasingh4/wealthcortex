@@ -94,13 +94,16 @@ describe('BatchDetail', () => {
     expect(within(bad).getByText('Error')).toBeInTheDocument();
     // A warning is a note, not an error highlight.
     const warned = screen.getByText('OLD-1').closest('tr');
-    expect(within(warned).getByText(/This row will be skipped/)).toHaveClass('imports-cell__note');
+    expect(within(warned).getByText('OLD-1').closest('.imports-cell--warning')).toHaveTextContent(/This row will be skipped/);
     expect(within(warned).getByText('OLD-1').closest('.imports-cell--error')).toBeNull();
     // Narration has no heading in the file, so it has no column.
     expect(screen.queryByRole('columnheader', { name: 'Narration' })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Show rows with errors' }));
-    expect(screen.getByLabelText('Filter rows')).toHaveValue('error');
+    const errorsOnly = screen.getByRole('button', { name: /^Errors only/ });
+    expect(errorsOnly).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(errorsOnly);
+    expect(errorsOnly).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Filter rows')).toHaveTextContent('With errors');
     await vi.waitFor(() => expect(screen.queryByText('CN-1')).not.toBeInTheDocument());
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/rows?status=error'))).toBe(true);
     expect(screen.getByRole('button', { name: 'Download rows with errors' })).toBeEnabled();
@@ -160,8 +163,12 @@ describe('BatchDetail', () => {
     show(ops);
     const submit = await screen.findByRole('button', { name: 'Submit for approval' });
     expect(submit).toHaveClass('wc-btn--primary');
-    expect(screen.getByRole('button', { name: 'Validate again' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Discard batch' })).toBeInTheDocument();
+    // The next step is the only primary button; the rest is in the overflow menu.
+    expect(screen.queryByRole('button', { name: 'Validate again' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Validate again', 'Discard batch']);
+    expect(screen.getByRole('menuitem', { name: 'Discard batch' })).toHaveClass('is-danger');
+    await userEvent.keyboard('{Escape}');
     for (const name of ['Approve', 'Reject', 'Post', 'Delete posted data']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
 
     await userEvent.click(submit);
@@ -185,6 +192,7 @@ describe('BatchDetail', () => {
     show(checker);
     expect(await screen.findByText('Awaiting approval')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve' })).toHaveClass('wc-btn--primary');
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument(); // nothing else is open to a checker
     expect(screen.queryByRole('button', { name: 'Post' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Correct row/ })).not.toBeInTheDocument(); // rows are frozen
     await userEvent.click(screen.getByRole('button', { name: 'Reject' }));
@@ -225,8 +233,10 @@ describe('BatchDetail', () => {
       'POST /api/imports/batches/7/delete': [422, { error: { code: 'business_rule', message: 'This batch cannot be deleted because row 2 could not be undone. Nothing was changed.', details: [{ path: 'row 2', message: 'Only 45 held on 2024-10-05', row_no: 2 }] } }],
     });
     show(ops);
-    const del = await screen.findByRole('button', { name: 'Delete posted data' });
-    expect(del).toHaveClass('wc-btn--danger');
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+    const del = screen.getByRole('menuitem', { name: 'Delete posted data' });
+    expect(del).toHaveClass('is-danger');
     expect(screen.queryByRole('button', { name: 'Post' })).not.toBeInTheDocument();
     await userEvent.click(del);
     const dialog = screen.getByRole('dialog');
@@ -241,7 +251,7 @@ describe('BatchDetail', () => {
     mockFetch({ 'GET /api/imports/batches/7': batch(), 'GET /api/imports/batches/7/rows': page(rows) });
     show(viewer);
     expect(await screen.findByText('AC9999')).toBeInTheDocument();
-    for (const name of ['Submit for approval', 'Validate again', 'Discard batch', 'Post', 'Approve']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    for (const name of ['Submit for approval', 'More actions', 'Post', 'Approve', 'Reject']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Correct row/ })).not.toBeInTheDocument();
   });
 

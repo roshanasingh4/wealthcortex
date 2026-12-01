@@ -9,8 +9,22 @@ const STATUS_LABELS = {
   posted: 'Posted', rejected: 'Rejected', deleted: 'Deleted', failed: 'Failed',
 };
 export const statusLabel = (status) => STATUS_LABELS[status] || status;
-// Ochre is for awaiting approval only; a validated batch is neutral until someone acts on it.
-export const statusTone = (status) => ({ pending_approval: 'pending', approved: 'good', posted: 'good', rejected: 'bad', failed: 'bad' }[status] || 'neutral');
+
+/** '2.1 KB', '4.0 MB': a file's size in words. */
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The three steps of an import, as the Stepper shows them on the upload screens and on a batch under review. */
+export const FLOW_STEPS = [
+  { id: 'choose', label: 'Choose template and file' },
+  { id: 'map', label: 'Map columns' },
+  { id: 'review', label: 'Review and post' },
+];
 
 /** Lower-case letters and digits only, the same rule the server uses to compare headings. */
 export const normalizeHeading = (value) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');

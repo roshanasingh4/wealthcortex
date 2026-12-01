@@ -1,0 +1,355 @@
+/* Fee templates, the template editor and template assignments. */
+
+/* Lists */
+.fees-list__search {
+  width: 280px;
+  max-width: 100%;
+}
+
+.fees-list__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fees-list__nametext {
+  overflow: hidden;
+  max-width: 300px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.fees-list__none,
+.fees-list__count {
+  color: var(--text-secondary);
+}
+
+.fees-list__count {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-12);
+}
+
+/* Editor: form sections in one column, the worked example beside them on wide screens */
+.fees-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  max-width: var(--content-max);
+}
+
+form.fees-editor > .fees-editor__section {
+  margin-top: 0;
+}
+
+.fees-editor__notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: var(--content-max);
+}
+
+.fees-editor__notices > :empty {
+  display: none;
+}
+
+.fees-editor__notices > div:not(:empty) {
+  margin-bottom: 0;
+}
+
+.fees-editor__notices:has(> :not(:empty)) {
+  margin-bottom: var(--space-4);
+}
+
+.fees-editor__side {
+  min-width: 0;
+}
+
+.fees-editor__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.fees-editor__choice {
+  align-self: flex-start;
+  justify-self: start;
+  max-width: 100%;
+}
+
+.fees-editor__checks {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fees-editor__subhead {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.fees-editor__help {
+  max-width: 64ch;
+  margin-top: 2px;
+  margin-bottom: var(--space-3);
+  color: var(--text-secondary);
+}
+
+.fees-editor__off {
+  margin-top: calc(-1 * var(--space-4));
+  padding-left: calc(16px + var(--space-2));
+  color: var(--text-secondary);
+}
+
+.fees-editor__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .fees-editor__savehint {
+    display: none;
+  }
+}
+
+@media (min-width: 1240px) {
+  .fees-editor {
+    grid-template-columns: minmax(0, 1fr) 320px;
+    max-width: calc(var(--content-max) + 320px + var(--space-4));
+  }
+
+  .fees-editor > * {
+    grid-column: 1;
+  }
+
+  .fees-editor > .fees-editor__side {
+    grid-column: 2;
+    grid-row: 1 / span 5;
+  }
+
+  .fees-editor__example,
+  .fees-editor__side > .fees-editor__skeleton {
+    position: sticky;
+    top: var(--space-4);
+  }
+
+  .fees-editor__notices {
+    max-width: min(var(--content-max), calc(100% - 320px - var(--space-4)));
+  }
+}
+
+/* Editable slab table: a framed table whose cells hold inputs */
+.fees-slabs {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.fees-slabs__scroll {
+  overflow-x: auto;
+}
+
+.fees-slabs__table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.fees-slabs__table--classes {
+  min-width: 700px;
+}
+
+.fees-slabs__table th,
+.fees-slabs__table td {
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.fees-slabs__table th:first-child,
+.fees-slabs__table td:first-child {
+  padding-left: var(--space-3);
+}
+
+.fees-slabs__table th {
+  height: 34px;
+  padding-top: 0;
+  padding-bottom: 0;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.fees-slabs__table th.fees-slabs__num {
+  padding-right: calc(var(--space-1) + 9px);
+  text-align: right;
+}
+
+.fees-slabs__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.fees-slabs__table input {
+  width: 100%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.fees-slabs__class {
+  width: 28%;
+}
+
+.fees-slabs__table .fees-slabs__actions {
+  width: 44px;
+  padding-right: var(--space-2);
+  text-align: right;
+}
+
+.fees-slabs__table td.fees-slabs__actions {
+  padding-top: calc(var(--space-2) + 2px);
+}
+
+.fees-slabs__error {
+  margin-top: var(--space-1);
+  color: var(--negative);
+  font-size: var(--fs-12);
+  text-align: right;
+}
+
+.fees-slabs__table td.fees-slabs__empty {
+  padding: var(--space-4) var(--space-3);
+  color: var(--text-secondary);
+}
+
+.fees-slabs--empty thead {
+  display: none;
+}
+
+.fees-slabs--empty .fees-slabs__table {
+  min-width: 0;
+}
+
+.fees-slabs__foot {
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+/* Worked example */
+.fees-example {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fees-example__inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.fees-example__inputs input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.fees-example__sentence {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.fees-example__sentence strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.fees-example__parts {
+  margin: 0;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.fees-example__parts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.fees-example__parts dt {
+  color: var(--text-secondary);
+}
+
+.fees-example__parts dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.fees-example__parts > .fees-example__total {
+  border-bottom: 0;
+  font-weight: 600;
+}
+
+.fees-example__parts > .fees-example__total dt {
+  color: var(--text);
+}
+
+.fees-example__parts > .fees-example__total dd {
+  font-size: var(--fs-16);
+  letter-spacing: -0.01em;
+}
+
+.fees-example__note {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.fees-example__check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--positive);
+  font-size: var(--fs-12);
+}
+
+.fees-example__check svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.fees-example__check--differs {
+  color: var(--negative);
+}
+
+/* Assignments */
+.fees-assign__template {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fees-assign__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fees-assign__filternote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+}

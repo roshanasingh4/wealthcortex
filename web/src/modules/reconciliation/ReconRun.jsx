@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
+import { CircleCheck, Download, Equal, GitCompareArrows, MessageSquareText, MoreHorizontal, RotateCcw, RotateCw, Rows3, SearchX, TriangleAlert } from 'lucide-react';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { formatDate, formatDateTime, formatMoney, formatQty } from '../../lib/format.js';
+import { formatDate, formatDateTime, formatMoney, formatPct, formatQty } from '../../lib/format.js';
 import {
-  Button, ConfirmDialog, DataTable, Dialog, ErrorState, Field, KeyValue, PageHeader, Pagination, Select, Spinner, Stat, StatRow, StatusBadge, TextInput,
-  Textarea, Toolbar, ToolbarSpacer, useToast,
+  Banner, Button, ConfirmDialog, DataTable, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FilterChip, IconButton, MenuItem, MenuSeparator, MetricCard,
+  MetricRow, Money, Num, PageHeader, Pagination, SearchInput, Skeleton, SkeletonTable, StatusBadge, Textarea, cx, useToast,
 } from '../../ui';
-import { BREAK_STATUSES, BREAK_TYPES, breakLabel, breakTone, kindOf } from './util.js';
+import { BREAK_STATUSES, BREAK_TYPES, breakLabel, breakShort, breakTone, kindOf } from './util.js';
 import './reconciliation.css';
 
 const count = (n) => formatQty(String(n ?? 0), { maxDecimals: 0 });
@@ -66,96 +67,121 @@ export function ReconRun() {
     },
   });
 
-  if (runQuery.isPending) return <Spinner label="Loading reconciliation" />;
+  if (runQuery.isPending) {
+    return (
+      <div className="stack" role="status">
+        <span className="visually-hidden">Loading reconciliation</span>
+        <div className="reconciliation-loadhead">
+          <Skeleton width={340} height={24} />
+          <Skeleton width={420} height={14} />
+        </div>
+        <MetricRow>
+          {['Lines compared', 'Matched', 'Breaks', 'Still open'].map((label) => <MetricCard key={label} label={label} loading />)}
+        </MetricRow>
+        <SkeletonTable rows={8} columns={7} label="Loading breaks" />
+      </div>
+    );
+  }
   if (runQuery.error) return <ErrorState error={runQuery.error} onRetry={runQuery.refetch} />;
   const run = runQuery.data;
   const kind = kindOf(run.kind);
-  const figure = (v) => (kind?.unit === 'money' ? formatMoney(v) : formatQty(v));
+  const money = kind?.unit === 'money';
+  const figure = (v) => (money ? formatMoney(v) : formatQty(v));
   const openMark = (to) => {
     setNote('');
     setNoteError('');
     setMarking(to);
   };
   const n = selected.length;
+  const filtered = Boolean(status || type || q);
+  const clearFilters = () => {
+    setStatus('');
+    setType('');
+    setQ('');
+    setPage(1);
+    setSelected([]);
+  };
+  const matchedShare = Number(run.compared_count) > 0 ? formatPct(String((Number(run.matched_count) / Number(run.compared_count)) * 100), { decimals: 0 }) : null;
+  const summary = run.summary || [];
+  const markRow = (row, to) => {
+    setSelected([row.id]);
+    openMark(to);
+  };
 
   return (
     <>
       <PageHeader
         title={`${kind?.label || run.kind}, run ${run.id}`}
-        description={`${run.file_name || 'Statement'}${run.as_of ? `, as of ${formatDate(run.as_of)}` : ''}${run.period_from ? `, ${formatDate(run.period_from)} to ${formatDate(run.period_to)}` : ''}. Run ${formatDateTime(run.updated_at)} by ${run.created_by_name || 'an unknown user'}.`}
-        back={{ to: '/reconciliation', label: 'reconciliation' }}
-        status={run.open_count ? <StatusBadge status="open" tone="bad" label={`${run.open_count} open`} /> : <StatusBadge status="done" tone="good" label="Nothing open" />}
+        description={`${run.file_name || 'Statement'}${run.as_of ? ` · as of ${formatDate(run.as_of)}` : ''}${run.period_from ? ` · ${formatDate(run.period_from)} to ${formatDate(run.period_to)}` : ''} · run ${formatDateTime(run.updated_at)} by ${run.created_by_name || 'an unknown user'}`}
+        status={run.open_count ? <StatusBadge status="open" tone="negative" label={`${run.open_count} open`} /> : <StatusBadge status="done" label="Nothing open" />}
+        meta={(
+          <span className="reconciliation-meta">
+            {run.source_batch_id ? <span>Statement <Link to={`/imports/batches/${run.source_batch_id}`}>Batch {run.source_batch_id}</Link></span> : null}
+            <span>Tolerance <span className="num">{figure(run.tolerance)}</span></span>
+            <span>Ours is the books, theirs is the statement</span>
+          </span>
+        )}
         actions={(
           <>
-            <Button onClick={() => download(`/recon/runs/${run.id}/breaks.csv`, undefined, { filename: `reconciliation-${run.id}-breaks.csv` }).catch((error) => toast.error(errorMessage(error)))} disabled={!run.break_count}>Export breaks</Button>
-            {canWrite ? <Button onClick={() => setRerunning(true)} disabled={run.batch_status !== 'validated'}>Run again</Button> : null}
+            <Button icon={Download} onClick={() => download(`/recon/runs/${run.id}/breaks.csv`, undefined, { filename: `reconciliation-${run.id}-breaks.csv` }).catch((error) => toast.error(errorMessage(error)))} disabled={!run.break_count}>Export breaks</Button>
+            {canWrite ? <Button icon={RotateCw} onClick={() => setRerunning(true)} disabled={run.batch_status !== 'validated'}>Run again</Button> : null}
           </>
         )}
       />
       <div className="stack">
-        <StatRow>
-          <Stat label="Lines compared" value={count(run.compared_count)} />
-          <Stat label="Matched" value={count(run.matched_count)} />
-          <Stat label="Breaks" value={count(run.break_count)} />
-          <Stat label="Still open" value={count(run.open_count)} signValue={run.open_count ? -1 : undefined} />
-        </StatRow>
-        <KeyValue
-          columns={3}
-          items={[
-            { label: 'Statement', value: run.source_batch_id ? <Link to={`/imports/batches/${run.source_batch_id}`}>Batch {run.source_batch_id}</Link> : null },
-            { label: 'Tolerance', value: figure(run.tolerance) },
-            { label: 'Ours and theirs', value: 'Ours is the books, theirs is the statement' },
-          ]}
-        />
+        <MetricRow>
+          <MetricCard label="Lines compared" icon={Rows3} value={count(run.compared_count)} />
+          <MetricCard label="Matched" icon={Equal} value={count(run.matched_count)} hint={matchedShare ? `${matchedShare} of lines` : undefined} />
+          <MetricCard label="Breaks" icon={GitCompareArrows} value={count(run.break_count)} />
+          <MetricCard label="Still open" icon={TriangleAlert} value={count(run.open_count)} signValue={run.open_count ? -1 : undefined} hint={run.open_count ? 'To explain or resolve' : run.break_count ? 'All explained or resolved' : undefined} />
+        </MetricRow>
 
-        <section>
-          <h2 className="reconciliation-subhead">Breaks by type</h2>
-          <DataTable
-            caption="Breaks by type"
-            rowKey="break_type"
-            maxHeight="none"
-            columns={[
-              { key: 'break_type', label: 'Break', render: (s) => breakLabel(s.break_type) },
-              { key: 'total', label: 'Total', format: 'qty', width: 100 },
-              { key: 'open', label: 'Open', format: 'qty', width: 100 },
-              { key: 'explained', label: 'Explained', format: 'qty', width: 100 },
-              { key: 'resolved', label: 'Resolved', format: 'qty', width: 100 },
-            ]}
-            rows={run.summary}
-            onRowClick={(s) => reset(setType)(s.break_type)}
-            empty={{ title: 'No breaks', description: 'Everything on the statement agrees with the books.' }}
-          />
-        </section>
+        {summary.length ? (
+          <div className="reconciliation-types" role="group" aria-label="Breaks by type">
+            {summary.map((s) => {
+              const on = type === s.break_type;
+              return (
+                <button key={s.break_type} type="button" className={cx('reconciliation-type', on && 'is-on')} aria-pressed={on} onClick={() => reset(setType)(on ? '' : s.break_type)}>
+                  <span className="reconciliation-type__label">{breakLabel(s.break_type)}</span>
+                  <span className="reconciliation-type__value">{count(s.total)}</span>
+                  <span className="reconciliation-type__bar" aria-hidden="true">
+                    {[['open', s.open], ['explained', s.explained], ['resolved', s.resolved]].filter(([, v]) => Number(v) > 0).map(([key, v]) => (
+                      <span key={key} className={`reconciliation-type__part is-${key}`} style={{ flexGrow: Number(v) }} />
+                    ))}
+                  </span>
+                  <span className="reconciliation-type__foot">
+                    {count(s.open)} open · {count(s.explained)} explained · {count(s.resolved)} resolved
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <Banner tone="success" title="No breaks">Everything on the statement agrees with the books.</Banner>
+        )}
 
-        <section>
-          <h2 className="reconciliation-subhead">Breaks</h2>
-          <Toolbar>
-            <TextInput type="search" aria-label="Search breaks" placeholder="Search account, security or reference" value={q} onChange={reset(setQ)} />
-            <Select aria-label="Filter by status" placeholder="Status: any" value={status} onChange={reset(setStatus)} options={BREAK_STATUSES} />
-            <Select aria-label="Filter by break type" placeholder="Break: any" value={type} onChange={reset(setType)} options={BREAK_TYPES.filter((b) => b.value !== 'price')} />
-            <ToolbarSpacer />
-            {canWrite ? (
-              <>
-                <span className="muted" role="status">{n ? `${n} selected` : 'Select breaks to mark them'}</span>
-                <Button onClick={() => openMark('explained')} disabled={!n}>Mark explained</Button>
-                <Button onClick={() => openMark('resolved')} disabled={!n}>Mark resolved</Button>
-                <Button variant="quiet" onClick={() => openMark('open')} disabled={!n}>Reopen</Button>
-              </>
-            ) : null}
-          </Toolbar>
+        <div>
+          <FilterBar aria-label="Break filters" onClear={status || type ? clearFilters : undefined}>
+            <SearchInput className="reconciliation-search" aria-label="Search breaks" placeholder="Search account, security or reference" value={q} onChange={reset(setQ)} />
+            <FilterChip label="Status" value={status} onChange={reset(setStatus)} options={BREAK_STATUSES} />
+            <FilterChip label="Break type" value={type} onChange={reset(setType)} options={BREAK_TYPES.filter((b) => b.value !== 'price')} width={280} />
+          </FilterBar>
           <DataTable
             caption="Reconciliation breaks"
             columns={[
-              { key: 'account_code', label: 'Account', render: (b) => (b.account_code ? <span title={b.account_name}>{b.account_code}</span> : '—') },
-              ...(run.kind === 'cash' ? [] : [{ key: 'security_code', label: 'Security', render: (b) => (b.security_code ? <>{b.security_code}<span className="reconciliation-note">{b.security_name}</span></> : '—') }]),
-              ...(run.kind === 'transactions' ? [{ key: 'key', label: 'Reference' }] : []),
-              { key: 'date', label: 'Date', width: 110, render: (b) => formatDate(b.detail?.date) },
-              { key: 'break_type', label: 'Break', render: (b) => breakLabel(b.break_type) },
-              { key: 'ours', label: 'Ours', align: 'right', render: (b) => <span className="num">{figure(b.ours)}</span> },
-              { key: 'theirs', label: 'Theirs', align: 'right', render: (b) => <span className="num">{figure(b.theirs)}</span> },
-              { key: 'difference', label: 'Difference', align: 'right', signed: true, render: (b) => <span className="num">{kind?.unit === 'money' ? formatMoney(b.difference, { sign: true }) : formatQty(b.difference)}</span> },
+              { key: 'account_code', label: 'Account', mono: true, render: (b) => (b.account_code ? <span title={b.account_name}>{b.account_code}</span> : '—') },
+              ...(run.kind === 'cash' ? [] : [{
+                key: 'security_code', label: 'Security',
+                render: (b) => (b.security_code ? <span className="reconciliation-security" title={b.security_name || undefined}><span className="reconciliation-security__code">{b.security_code}</span><span className="reconciliation-security__name">{b.security_name}</span></span> : '—'),
+              }]),
+              ...(run.kind === 'transactions' ? [{ key: 'key', label: 'Reference', mono: true }] : []),
+              { key: 'date', label: 'Date', width: 100, render: (b) => formatDate(b.detail?.date) },
+              { key: 'break_type', label: 'Break', render: (b) => <span title={breakLabel(b.break_type)}>{breakShort(b.break_type)}</span> },
+              { key: 'ours', label: 'Ours', align: 'right', render: (b) => (money ? <Money value={b.ours} /> : <Num value={b.ours} />) },
+              { key: 'theirs', label: 'Theirs', align: 'right', render: (b) => (money ? <Money value={b.theirs} /> : <Num value={b.theirs} />) },
+              { key: 'difference', label: 'Difference', align: 'right', render: (b) => (money ? <Money value={b.difference} signed showPlus /> : <Num value={b.difference} signed />) },
               { key: 'status', label: 'Status', width: 120, render: (b) => <StatusBadge status={b.status} tone={breakTone(b.status)} /> },
-              { key: 'note', label: 'Note', render: (b) => (b.note ? <>{b.note}{b.resolved_by_name ? <span className="reconciliation-note">{b.resolved_by_name}, {formatDateTime(b.resolved_at)}</span> : null}</> : '—') },
+              { key: 'note', label: 'Note', wrap: true, className: 'reconciliation-notecell', render: (b) => (b.note ? <><span className="reconciliation-notetext" title={b.note}>{b.note}</span>{b.resolved_by_name ? <span className="reconciliation-note">{b.resolved_by_name}, {formatDateTime(b.resolved_at)}</span> : null}</> : '—') },
             ]}
             rows={breaks.data?.rows}
             loading={breaks.isPending}
@@ -164,23 +190,37 @@ export function ReconRun() {
             selectable={canWrite}
             selected={selected}
             onSelectedChange={setSelected}
-            empty={{
-              title: status || type || q ? 'No breaks match these filters' : 'No breaks in this run',
-              description: status || type || q ? 'Clear a filter to see the others.' : 'Everything on the statement agrees with the books.',
-            }}
+            bulkActions={canWrite ? (
+              <>
+                <Button size="sm" icon={MessageSquareText} onClick={() => openMark('explained')}>Mark explained</Button>
+                <Button size="sm" icon={CircleCheck} onClick={() => openMark('resolved')}>Mark resolved</Button>
+                <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => openMark('open')}>Reopen</Button>
+              </>
+            ) : undefined}
+            rowActions={canWrite ? (b) => (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label={`Actions for break on ${[b.account_code, b.security_code].filter(Boolean).join(' ') || `line ${b.id}`}`} size="sm" tooltip={false} />}>
+                {b.status !== 'explained' ? <MenuItem icon={MessageSquareText} onSelect={() => markRow(b, 'explained')}>Mark explained</MenuItem> : null}
+                {b.status !== 'resolved' ? <MenuItem icon={CircleCheck} onSelect={() => markRow(b, 'resolved')}>Mark resolved</MenuItem> : null}
+                {b.status !== 'open' ? <MenuSeparator /> : null}
+                {b.status !== 'open' ? <MenuItem icon={RotateCcw} onSelect={() => markRow(b, 'open')}>Reopen</MenuItem> : null}
+              </DropdownMenu>
+            ) : undefined}
+            empty={filtered
+              ? { icon: SearchX, title: 'No breaks match these filters', description: 'Clear the search box or remove a filter.', action: <Button onClick={clearFilters}>Clear filters</Button> }
+              : { icon: CircleCheck, title: 'No breaks in this run', description: 'Everything on the statement agrees with the books.' }}
+            footer={<Pagination page={page} pageSize={100} total={breaks.data?.total} onPageChange={setPage} />}
           />
-          <Pagination page={page} pageSize={100} total={breaks.data?.total} onPageChange={setPage} />
-        </section>
+        </div>
       </div>
 
       <Dialog
         open={Boolean(marking)}
         onClose={mark.isPending ? undefined : () => setMarking(null)}
         title={marking === 'open' ? `Reopen ${n} ${n === 1 ? 'break' : 'breaks'}?` : `Mark ${n} ${n === 1 ? 'break' : 'breaks'} ${marking}`}
-        size="sm"
+        size="md"
         footer={(
           <>
-            <Button onClick={() => setMarking(null)} disabled={mark.isPending}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setMarking(null)} disabled={mark.isPending}>Cancel</Button>
             <Button variant="primary" onClick={() => mark.mutate()} busy={mark.isPending} disabled={marking !== 'open' && !note.trim()}>
               {marking === 'open' ? 'Reopen' : marking === 'explained' ? 'Mark explained' : 'Mark resolved'}
             </Button>
@@ -188,7 +228,7 @@ export function ReconRun() {
         )}
       >
         <div className="stack">
-          <p>
+          <p className="reconciliation-dialogtext">
             {marking === 'explained' ? 'Explained means the difference is understood and expected to clear by itself, such as a trade still settling.' : null}
             {marking === 'resolved' ? 'Resolved means the difference has been corrected, in the books or by the custodian or bank.' : null}
             {marking === 'open' ? 'The breaks go back to open and keep their notes.' : null}

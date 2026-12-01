@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
+import { CircleCheck, ListChecks, Pencil, Undo2, Users } from 'lucide-react';
 import { useApproval } from '../../crud/useApproval.jsx';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatMoney, formatQty } from '../../lib/format.js';
-import { Button, ConfirmDialog, DataTable, ErrorState, Field, KeyValue, LinkButton, PageHeader, Spinner, Tabs, Textarea, useToast } from '../../ui';
+import { Banner, Button, Card, ConfirmDialog, DataTable, ErrorState, Field, KeyValue, LinkButton, PageHeader, Skeleton, SkeletonTable, SkeletonText, Stepper, Tabs, Textarea, useToast } from '../../ui';
 import { explain, plainNumber, termsSummary, valuesFromRow } from './kinds.js';
-import { ActionStatus, ApplicationStatus } from './status.jsx';
+import { ActionStatus, ApplicationStatus, KindBadge } from './status.jsx';
 import './corporate-actions.css';
 
 const accounts = (n) => `${n} ${n === 1 ? 'account' : 'accounts'}`;
@@ -58,7 +59,20 @@ export function CorporateActionPage() {
     onError: (error) => { setAsking(null); setFailure({ title: 'The corporate action was not reversed', message: errorMessage(error) }); },
   });
 
-  if (action.isPending) return <Spinner label="Loading corporate action" />;
+  if (action.isPending) {
+    return (
+      <>
+        <PageHeader title="Corporate action" />
+        <div className="corporate-actions-page" role="status">
+          <span className="visually-hidden">Loading corporate action</span>
+          <Card padded><Skeleton width="48%" height={22} /></Card>
+          <Card padded><SkeletonText lines={2} /></Card>
+          <Card padded><SkeletonText lines={3} /></Card>
+          <SkeletonTable rows={5} columns={6} label="Loading entitlements" />
+        </div>
+      </>
+    );
+  }
   if (action.error) return <ErrorState error={action.error} onRetry={action.refetch} />;
 
   const canWrite = hasRole(user, 'admin', 'operations');
@@ -70,41 +84,65 @@ export function CorporateActionPage() {
   const canReverse = canWrite && (row.status === 'applied' || (row.status === 'approved' && row.accounts_applied > 0));
   const isNameChange = row.kind === 'name_change';
   const names = { security: row.security_name, newSecurity: row.new_security_name };
+  const reversed = row.status === 'reversed';
+  const rejected = row.status === 'draft' && row.approval_status === 'rejected';
+  // A cash dividend issues no units and a bonus pays no cash: leave out the columns that are zero for every account.
+  const zero = (v) => ['', '0'].includes(plainNumber(v));
+  const entitled = entitlements.data?.rows || [];
+  const unused = new Set(totals && entitled.length ? [
+    ...['entitled_quantity', 'cash', 'tds', 'fraction_cash'].filter((key) => zero(totals[key])),
+    ...(entitled.every((r) => zero(r.fraction)) ? ['fraction'] : []),
+  ] : []);
+  const explainTitle = row.status === 'applied' ? 'What was applied' : reversed ? 'What was applied, then reversed' : 'What will happen';
+  const appliedNote = row.accounts_applied ? `${accounts(row.accounts_applied)}${row.accounts_failed ? `, ${row.accounts_failed} failed` : ''}` : undefined;
 
   return (
     <>
       <PageHeader
         title={`${row.kind_label}: ${row.security_name}`}
         description={termsSummary(row) || undefined}
-        back={{ to: '/corporate-actions', label: 'corporate actions' }}
         status={<ActionStatus row={row} />}
         actions={
           <>
-            {editable ? <LinkButton to={`/corporate-actions/${row.id}/edit`}>Edit</LinkButton> : null}
-            {canReverse ? <Button variant="danger" onClick={() => setAsking('reverse')}>Reverse</Button> : null}
+            {editable ? <LinkButton to={`/corporate-actions/${row.id}/edit`} icon={Pencil}>Edit</LinkButton> : null}
+            {canReverse ? <Button variant="danger" icon={Undo2} onClick={() => setAsking('reverse')}>Reverse</Button> : null}
             {approval.actions}
-            {canApply ? <Button variant="primary" onClick={() => setAsking('apply')} disabled={entitlements.isPending}>{isNameChange ? 'Apply name change' : 'Apply to all accounts'}</Button> : null}
+            {canApply ? <Button variant="primary" icon={CircleCheck} onClick={() => setAsking('apply')} disabled={entitlements.isPending}>{isNameChange ? 'Apply name change' : 'Apply to all accounts'}</Button> : null}
           </>
         }
       />
-      <div className="stack-lg">
-        <div className="stack">
-          {approval.notices}
-          {failure ? (
-            <p className="corporate-actions__notice corporate-actions__notice--error" role="alert">
-              <strong>{failure.title}.</strong> {failure.message}
-            </p>
-          ) : null}
-          {row.status === 'reversed' ? <p className="corporate-actions__notice">Reversed on {formatDate(row.reversed_at?.slice(0, 10))}: {row.reversal_reason}</p> : null}
-          <div className="corporate-actions__explain" role="note" aria-label="What will happen">
-            <span className="corporate-actions__explain-label">{row.status === 'applied' ? 'What was applied' : 'What will happen'}</span>
-            {explain(valuesFromRow(row), names)}
-          </div>
-        </div>
+      <div className="corporate-actions-page">
+        <Card className="corporate-actions-page__flow">
+          <Stepper
+            className="corporate-actions-page__stepper"
+            label="Where this corporate action stands"
+            current={row.status}
+            steps={[
+              { id: 'draft', label: 'Draft', description: row.status === 'draft' ? (rejected ? 'Rejected by the checker' : row.approval_status === 'pending' ? 'Waiting for a checker' : 'Not sent for approval') : undefined, error: rejected },
+              { id: 'approved', label: 'Approved', description: row.status === 'approved' ? (row.accounts_applied ? `Applied to ${appliedNote}` : 'Ready to apply') : undefined },
+              { id: 'applied', label: 'Applied', description: row.status === 'applied' ? appliedNote : undefined },
+              ...(reversed ? [{ id: 'reversed', label: 'Reversed', description: formatDate(row.reversed_at?.slice(0, 10)) }] : []),
+            ]}
+          />
+        </Card>
+
+        <div className="corporate-actions-page__notices">{approval.notices}</div>
+        {failure ? <Banner className="corporate-actions-banner" tone="error" title={`${failure.title}.`}>{failure.message}</Banner> : null}
+        {reversed ? (
+          <Banner className="corporate-actions-banner" tone="neutral" icon={Undo2} role="status" title={`Reversed on ${formatDate(row.reversed_at?.slice(0, 10))}`}>
+            {row.reversal_reason}
+          </Banner>
+        ) : null}
+        <Banner className="corporate-actions-banner" tone="info" title={explainTitle} aria-label={explainTitle}>
+          {explain(valuesFromRow(row), names)}
+        </Banner>
 
         <KeyValue
+          card
+          title="Terms and dates"
           columns={4}
           items={[
+            { label: 'Kind', value: <KindBadge kind={row.kind} label={row.kind_label} /> },
             { label: 'Security', value: `${row.security_code} ${row.security_name}` },
             { label: 'New security', value: row.new_security_name ? `${row.new_security_code} ${row.new_security_name}` : null, hidden: !row.new_security_id },
             { label: 'Ex-date', value: formatDate(row.ex_date), hidden: !row.ex_date },
@@ -115,24 +153,28 @@ export function CorporateActionPage() {
             { label: 'Transactions dated', value: formatDate(row.posting_date), hidden: !row.posting_date || isNameChange },
             { label: 'Tax deducted', value: `${plainNumber(row.tds_rate)}%`, hidden: !row.tds_rate },
             { label: 'Created by', value: 'Daily processing', hidden: !row.system_generated },
-            { label: 'Notes', value: row.notes, hidden: !row.notes },
+            { label: 'Notes', value: row.notes, hidden: !row.notes, span: 2 },
           ]}
         />
 
         {isNameChange ? (
-          <p className="muted">A name change has no entitlements: it updates the security master and posts no transactions.</p>
+          <Banner className="corporate-actions-banner" tone="neutral">A name change has no entitlements: it updates the security master and posts no transactions.</Banner>
         ) : (
-          <div className="stack">
+          <div className="corporate-actions-page__tabs">
             <Tabs
               value={tab}
               onChange={setTab}
               label="Corporate action detail"
               tabs={[{ id: 'entitlements', label: 'Entitlements', count: totals?.accounts }, { id: 'results', label: 'Results by account', count: results.length || undefined }]}
             />
+            {failed ? (
+              <Banner className="corporate-actions-banner" tone="error" role="status">{accounts(failed)} could not be applied. Fix the problem shown and apply again; accounts already applied are left alone.</Banner>
+            ) : null}
             {tab === 'entitlements' ? (
               <DataTable
+                caption="Entitlements"
                 columns={[
-                  { key: 'account_code', label: 'Account', width: 120 },
+                  { key: 'account_code', label: 'Account', width: 120, mono: true },
                   { key: 'account_name', label: 'Name' },
                   { key: 'holding', label: 'Holding', format: 'qty' },
                   { key: 'entitled_quantity', label: 'Entitlement', format: 'qty' },
@@ -141,35 +183,35 @@ export function CorporateActionPage() {
                   { key: 'fraction', label: 'Fraction', format: 'qty' },
                   { key: 'fraction_cash', label: 'Fraction cash', format: 'money' },
                   { key: 'application_status', label: 'Applied', width: 130, render: (r) => <ApplicationStatus status={r.application_status} /> },
-                ]}
+                ].filter((column) => !unused.has(column.key))}
                 rows={entitlements.data?.rows}
                 rowKey="account_id"
                 loading={entitlements.isPending}
                 error={entitlements.error}
                 onRetry={entitlements.refetch}
                 totals={totals ? { account_name: accounts(totals.accounts), holding: totals.holding, entitled_quantity: totals.entitled_quantity, cash: totals.cash, tds: totals.tds, fraction_cash: totals.fraction_cash } : undefined}
-                empty={{ title: 'No account held this security on the entitlement date', description: `Holders are taken at the close of ${formatDate(row.holding_date)}. Check the dates if you expected holdings.` }}
+                empty={{ icon: Users, title: 'No account held this security on the entitlement date', description: `Holders are taken at the close of ${formatDate(row.holding_date)}. Check the dates if you expected holdings.` }}
               />
             ) : (
               <DataTable
+                caption="Results by account"
                 columns={[
-                  { key: 'account_code', label: 'Account', width: 120 },
+                  { key: 'account_code', label: 'Account', width: 120, mono: true },
                   { key: 'account_name', label: 'Name' },
                   { key: 'status', label: 'Result', width: 130, render: (r) => <ApplicationStatus status={r.status} /> },
                   { key: 'entitled_quantity', label: 'Units', format: 'qty' },
                   { key: 'cash', label: 'Cash', align: 'right', render: (r) => <span className="num">{formatMoney(r.result?.cash)}</span> },
                   { key: 'transactions', label: 'Transactions', align: 'right', width: 110, render: (r) => <span className="num">{r.txn_ids?.length || 0}</span> },
-                  { key: 'error', label: 'Problem', render: (r) => (r.error ? <span className="corporate-actions__error">{r.error}</span> : '—') },
+                  { key: 'error', label: 'Problem', wrap: true, render: (r) => (r.error ? <span className="corporate-actions-problem">{r.error}</span> : '—') },
                 ]}
                 rows={results}
                 rowKey="id"
                 loading={applications.isPending}
                 error={applications.error}
                 onRetry={applications.refetch}
-                empty={{ title: 'Not applied to any account yet', description: canApply ? 'Check the entitlements, then apply to all accounts.' : 'Results appear here once the corporate action is approved and applied.' }}
+                empty={{ icon: ListChecks, title: 'Not applied to any account yet', description: canApply ? 'Check the entitlements, then apply to all accounts.' : 'Results appear here once the corporate action is approved and applied.' }}
               />
             )}
-            {failed ? <p className="corporate-actions__error" role="status">{accounts(failed)} could not be applied. Fix the problem shown and apply again; accounts already applied are left alone.</p> : null}
           </div>
         )}
       </div>
@@ -188,7 +230,7 @@ export function CorporateActionPage() {
         onCancel={() => setAsking(null)}
       >
         {!isNameChange && totals ? (
-          <div className="corporate-actions__summary">
+          <div className="corporate-actions-confirm">
             <KeyValue
               columns={2}
               items={[

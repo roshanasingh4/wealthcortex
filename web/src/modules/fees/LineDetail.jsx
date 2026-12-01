@@ -1,7 +1,13 @@
 import { formatDate, formatMoney, formatQty } from '../../lib/format.js';
 import { componentLabel, isZero, trimNumber } from './util.js';
+import './fees.css';
 
 const range = (t, unit = '') => `${formatMoney(t.from_value, { decimals: 0 })}${unit} ${t.to_value === null ? 'and above' : `to ${formatMoney(t.to_value, { decimals: 0 })}${unit}`}`;
+
+/** A headline figure: whole rupees with the rupee sign, the exact figure on hover. */
+export function Rupees({ value }) {
+  return <span title={formatMoney(value)}>{formatMoney(value, { currency: 'INR', decimals: 0 })}</span>;
+}
 
 /** The steps behind one invoice line, from the detail the server stored with it. */
 export function workingOf(line) {
@@ -41,38 +47,45 @@ export function workingOf(line) {
 /** Lines of an invoice with the working under each. */
 export function InvoiceLines({ invoice }) {
   return (
-    <table className="fees-lines">
-      <thead>
-        <tr>
-          <th scope="col">Charge</th>
-          <th scope="col" className="is-right">Basis</th>
-          <th scope="col" className="is-right">Rate %</th>
-          <th scope="col" className="is-right">Days</th>
-          <th scope="col" className="is-right">Amount</th>
-        </tr>
-      </thead>
-      <tbody>
-        {invoice.lines.map((line) => (
-          <tr key={line.id ?? `${line.component}-${line.sort_order}`}>
-            <td>
-              <strong>{componentLabel(line.component)}</strong>: {line.description}
-              <ul className="fees-working">{workingOf(line).map((step, i) => <li key={i}>{step}</li>)}</ul>
-            </td>
-            <td className="num">{formatMoney(line.basis_amount)}</td>
-            <td className="num">{line.rate_pct === null ? '' : formatQty(line.rate_pct)}</td>
-            <td className="num">{line.days ?? ''}</td>
-            <td className="num">{formatMoney(line.amount)}</td>
+    <div className="fees-lines">
+      <table>
+        <caption className="visually-hidden">Lines of invoice {invoice.number}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Charge</th>
+            <th scope="col" className="is-right">Basis</th>
+            <th scope="col" className="is-right">Rate %</th>
+            <th scope="col" className="is-right">Days</th>
+            <th scope="col" className="is-right">Amount</th>
           </tr>
-        ))}
-        <tr>
-          <td colSpan={4}>GST at {trimNumber(invoice.tax_rate_pct)}% on {formatMoney(invoice.subtotal)}</td>
-          <td className="num">{formatMoney(invoice.tax)}</td>
-        </tr>
-        <tr>
-          <td colSpan={4}><strong>Total</strong></td>
-          <td className="num"><strong>{formatMoney(invoice.total)}</strong></td>
-        </tr>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {invoice.lines.map((line) => {
+            const steps = workingOf(line);
+            return (
+              <tr key={line.id ?? `${line.component}-${line.sort_order}`}>
+                <td>
+                  <span className="fees-lines__charge">{componentLabel(line.component)}</span>
+                  <span className="fees-lines__desc">: {line.description}</span>
+                  {steps.length ? <ul className="fees-working">{steps.map((step, i) => <li key={i}>{step}</li>)}</ul> : null}
+                </td>
+                <td className="is-right">{formatMoney(line.basis_amount)}</td>
+                <td className="is-right">{line.rate_pct === null ? '' : formatQty(line.rate_pct)}</td>
+                <td className="is-right">{line.days ?? ''}</td>
+                <td className="is-right">{formatMoney(line.amount)}</td>
+              </tr>
+            );
+          })}
+          <tr className="fees-lines__tax">
+            <td colSpan={4}>GST at {trimNumber(invoice.tax_rate_pct)}% on {formatMoney(invoice.subtotal)}</td>
+            <td className="is-right">{formatMoney(invoice.tax)}</td>
+          </tr>
+          <tr className="fees-lines__total">
+            <td colSpan={4}>Total</td>
+            <td className="is-right">{formatMoney(invoice.total)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   );
 }

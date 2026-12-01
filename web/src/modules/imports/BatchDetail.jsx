@@ -1,38 +1,48 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
+import {
+  CircleAlert, CircleCheck, Download, FileSpreadsheet, GitCompareArrows, MoreHorizontal, Pencil, RotateCw, Rows3, SearchX, Send, SkipForward, Trash2, TriangleAlert,
+  Upload, X,
+} from 'lucide-react';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { useAuth } from '../../lib/auth.jsx';
 import { formatDateTime, formatQty } from '../../lib/format.js';
 import {
-  Button, ConfirmDialog, DataTable, Dialog, ErrorState, Field, FormGrid, KeyValue, PageHeader, Pagination, Select, Spinner, Stat, StatRow, StatusBadge,
-  TextInput, Textarea, Toolbar, ToolbarSpacer, useToast,
+  Banner, Button, ConfirmDialog, DataTable, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem,
+  MenuSeparator, MetricCard, MetricRow, PageHeader, Pagination, Skeleton, SkeletonTable, StatusBadge, Stepper, TextInput, Textarea, Tooltip, cx, useToast,
 } from '../../ui';
-import { ACTION_LABELS, batchActions, consequence, statusLabel, statusTone } from './util.js';
+import { ACTION_LABELS, FLOW_STEPS, batchActions, consequence, statusLabel } from './util.js';
 import './imports.css';
 
 const ROW_FILTERS = [
-  { value: 'error', label: 'Rows with errors' }, { value: 'valid', label: 'Valid rows' }, { value: 'posted', label: 'Posted rows' },
-  { value: 'skipped', label: 'Skipped rows' }, { value: 'deleted', label: 'Deleted rows' },
+  { value: 'error', label: 'With errors' }, { value: 'valid', label: 'Valid' }, { value: 'posted', label: 'Posted' },
+  { value: 'skipped', label: 'Skipped' }, { value: 'deleted', label: 'Deleted' },
 ];
-const ROW_TONES = { valid: 'neutral', error: 'bad', posted: 'good', skipped: 'neutral', deleted: 'neutral' };
+const ACTION_ICONS = { validate: RotateCw, submit: Send, approve: CircleCheck, reject: X, post: Upload, reconcile: GitCompareArrows, delete_posted: Trash2, discard: Trash2 };
 const count = (n) => formatQty(String(n ?? 0), { maxDecimals: 0 });
 
 const headingFor = (batch) => Object.fromEntries(Object.entries(batch.mapping || {}).map(([heading, key]) => [key, heading]));
 
-/** One cell of the rows table: the value from the file, highlighted with its message when it is wrong. */
+/**
+ * One cell of the rows table: the value from the file. A wrong value is tinted, with its message
+ * in a tooltip (hover or keyboard focus) and in the text screen readers hear.
+ */
 function Cell({ row, column, heading }) {
   const value = heading ? row.raw?.[heading] : '';
   const issues = (row.errors || []).filter((e) => e.path === column.key);
-  const errors = issues.filter((e) => !e.warning);
-  const notes = issues.filter((e) => e.warning);
   if (!issues.length) return value || '—';
+  const wrong = issues.some((e) => !e.warning);
+  const message = issues.map((e) => e.message).join('. ');
+  const Icon = wrong ? CircleAlert : TriangleAlert;
   return (
-    <span className={errors.length ? 'imports-cell--error' : undefined}>
-      {value || '—'}
-      {errors.map((e) => <span key={e.message} className="imports-cell__message">{e.message}</span>)}
-      {notes.map((e) => <span key={e.message} className="imports-cell__note">{e.message}</span>)}
-    </span>
+    <Tooltip content={<span className="imports-tip">{message}</span>} side="top">
+      <span className={cx('imports-cell', wrong ? 'imports-cell--error' : 'imports-cell--warning')} tabIndex={0}>
+        <Icon size={12} strokeWidth={2} aria-hidden="true" />
+        <span className="imports-cell__value">{value || '—'}</span>
+        <span className="visually-hidden">{wrong ? ' Error: ' : ' Note: '}{message}</span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -69,16 +79,17 @@ function CorrectRow({ row, batch, onClose, onSaved }) {
       open
       onClose={onClose}
       title={`Correct row ${row.row_no}`}
+      description="Type values as they would appear in the file: codes, dates such as 31/03/2025, plain numbers."
       size="lg"
       footer={(
         <>
-          <Button onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose} disabled={save.isPending}>Cancel</Button>
           <Button variant="primary" onClick={() => save.mutate()} busy={save.isPending}>Save and validate row</Button>
         </>
       )}
     >
       <div className="stack">
-        {general.length ? <p className="imports-notice imports-notice--error" role="alert">{general.map((e) => e.message).join('. ')}</p> : null}
+        {general.length ? <Banner tone="error">{general.map((e) => e.message).join('. ')}</Banner> : null}
         <FormGrid columns={2}>
           {batch.columns.map((c) => (
             <Field key={c.key} label={c.label} required={c.required} error={errorOf(c.key)} help={c.help}>
@@ -86,7 +97,6 @@ function CorrectRow({ row, batch, onClose, onSaved }) {
             </Field>
           ))}
         </FormGrid>
-        <p className="muted">Type values as they would appear in the file: codes, dates such as 31/03/2025, plain numbers.</p>
       </div>
     </Dialog>
   );
@@ -141,7 +151,21 @@ export function BatchDetail() {
     },
   });
 
-  if (batchQuery.isPending) return <Spinner label="Loading batch" />;
+  if (batchQuery.isPending) {
+    return (
+      <div className="stack" role="status">
+        <span className="visually-hidden">Loading batch</span>
+        <div className="imports-loadhead">
+          <Skeleton width={320} height={24} />
+          <Skeleton width={260} height={14} />
+        </div>
+        <MetricRow>
+          {['Rows in file', 'Valid', 'With errors', 'Posted', 'Skipped'].map((label) => <MetricCard key={label} label={label} loading />)}
+        </MetricRow>
+        <SkeletonTable rows={8} columns={6} label="Loading rows" />
+      </div>
+    );
+  }
   if (batchQuery.error) return <ErrorState error={batchQuery.error} onRetry={batchQuery.refetch} />;
 
   const actions = batchActions(batch, user);
@@ -151,20 +175,29 @@ export function BatchDetail() {
   const shown = batch.columns.filter((c) => headings[c.key]);
   const known = new Set(batch.columns.map((c) => c.key));
   const ownPending = batch.status === 'pending_approval' && batch.uploaded_by === user?.id;
+  const reviewing = batch.status === 'uploaded' || batch.status === 'validated';
 
   const run = (action) => {
     if (action === 'validate') act.mutate({ action });
     else if (action === 'reconcile') navigate(`/reconciliation?batch=${batch.id}`);
     else setAsking(action);
   };
-  const variant = (action) => (action === primary ? 'primary' : action === 'delete_posted' ? 'danger' : action === 'discard' ? 'quiet' : 'secondary');
+  // The next step is the one primary button; a checker's Reject stays beside Approve because it is
+  // the other half of the same decision. Everything else is in the overflow menu.
+  const beside = actions.filter((a) => a === 'reject');
+  const overflow = actions.filter((a) => a !== primary && a !== 'reject');
+  const pending = (action) => act.isPending && act.variables?.action === action;
+  const setRowFilter = (value) => {
+    setFilter(value);
+    setPage(1);
+  };
 
   const columns = [
-    { key: 'row_no', label: 'Row', width: 64, align: 'right' },
-    { key: 'status', label: 'Status', width: 110, render: (r) => <StatusBadge status={r.status} tone={ROW_TONES[r.status]} /> },
-    ...shown.map((c) => ({ key: c.key, label: c.label, render: (r) => <Cell row={r} column={c} heading={headings[c.key]} /> })),
+    { key: 'row_no', label: 'Row', width: 64, align: 'right', mono: true },
+    { key: 'status', label: 'Status', width: 110, format: 'status' },
+    ...shown.map((c) => ({ key: c.key, label: c.label, className: 'imports-rows__cell', render: (r) => <Cell row={r} column={c} heading={headings[c.key]} /> })),
     {
-      key: 'problems', label: 'Other problems',
+      key: 'problems', label: 'Other problems', wrap: true, className: 'imports-rows__problems',
       render: (r) => {
         const rest = (r.errors || []).filter((e) => !known.has(e.path) || !headings[e.path]);
         if (!rest.length) return '—';
@@ -175,10 +208,6 @@ export function BatchDetail() {
         ));
       },
     },
-    ...(editable ? [{
-      key: 'actions', label: '', align: 'right', width: 90,
-      render: (r) => (r.status === 'error' || r.status === 'valid' ? <Button size="sm" onClick={() => setEditing(r)} aria-label={`Correct row ${r.row_no}`}>Correct</Button> : null),
-    }] : []),
   ];
 
   const confirmTitle = {
@@ -187,71 +216,111 @@ export function BatchDetail() {
   };
   const confirmLabel = { submit: 'Submit for approval', approve: 'Approve batch', reject: 'Reject batch', post: 'Post batch', delete_posted: 'Delete posted data', discard: 'Discard batch' };
   const cancelLabel = { delete_posted: 'Keep posted data', discard: 'Keep batch', reject: 'Keep batch' };
+  const lifecycle = [
+    { label: 'Approval', value: !batch.postable ? 'Not posted' : batch.requires_approval ? 'Needed before posting' : 'Not needed' },
+    { label: 'Submitted', value: batch.submitted_at ? formatDateTime(batch.submitted_at) : null, hidden: !batch.submitted_at },
+    { label: 'Approved', value: batch.approved_at ? `${formatDateTime(batch.approved_at)} by ${batch.approved_by_name || 'a checker'}` : null, hidden: !batch.approved_at },
+    { label: 'Posted', value: batch.posted_at ? `${formatDateTime(batch.posted_at)} by ${batch.posted_by_name || 'an unknown user'}` : null, hidden: !batch.posted_at },
+    { label: 'Deleted', value: batch.deleted_at ? `${formatDateTime(batch.deleted_at)} by ${batch.deleted_by_name || 'an unknown user'}` : null, hidden: !batch.deleted_at },
+  ];
+  const errorsOnly = filter === 'error';
 
   return (
     <>
       <PageHeader
         title={`${batch.template_name}: ${batch.file_name || `batch ${batch.id}`}`}
-        description={`Batch ${batch.id}, uploaded ${formatDateTime(batch.uploaded_at)} by ${batch.uploaded_by_name || 'an unknown user'}.`}
-        back={{ to: '/imports/batches', label: 'import history' }}
-        status={<StatusBadge status={batch.status} tone={statusTone(batch.status)} label={statusLabel(batch.status)} />}
-        actions={actions.length ? (
-          <span className="imports-actions">
-            {actions.map((a) => (
-              <Button key={a} variant={variant(a)} onClick={() => run(a)} busy={act.isPending && act.variables?.action === a} disabled={(a === 'submit' || a === 'post') && !batch.valid_rows}>
-                {ACTION_LABELS[a]}
-              </Button>
-            ))}
+        description={`Batch ${batch.id} · uploaded ${formatDateTime(batch.uploaded_at)} by ${batch.uploaded_by_name || 'an unknown user'}`}
+        status={<StatusBadge status={batch.status} label={statusLabel(batch.status)} />}
+        meta={(
+          <span className="imports-meta">
+            {lifecycle.filter((item) => !item.hidden).map((item) => <span key={item.label}>{item.label} <span className="imports-meta__value">{item.value}</span></span>)}
           </span>
+        )}
+        actions={actions.length ? (
+          <>
+            {overflow.length ? (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" disabled={act.isPending} />}>
+                {overflow.filter((a) => a !== 'delete_posted' && a !== 'discard').map((a) => (
+                  <MenuItem key={a} icon={ACTION_ICONS[a]} onSelect={() => run(a)}>{ACTION_LABELS[a]}</MenuItem>
+                ))}
+                {overflow.some((a) => a !== 'delete_posted' && a !== 'discard') && overflow.some((a) => a === 'delete_posted' || a === 'discard') ? <MenuSeparator /> : null}
+                {overflow.filter((a) => a === 'delete_posted' || a === 'discard').map((a) => (
+                  <MenuItem key={a} icon={ACTION_ICONS[a]} danger onSelect={() => run(a)}>{ACTION_LABELS[a]}</MenuItem>
+                ))}
+              </DropdownMenu>
+            ) : null}
+            {beside.map((a) => (
+              <Button key={a} icon={ACTION_ICONS[a]} onClick={() => run(a)} busy={pending(a)}>{ACTION_LABELS[a]}</Button>
+            ))}
+            {primary ? (
+              <Button variant="primary" icon={ACTION_ICONS[primary]} onClick={() => run(primary)} busy={pending(primary)} disabled={(primary === 'submit' || primary === 'post') && !batch.valid_rows}>
+                {ACTION_LABELS[primary]}
+              </Button>
+            ) : null}
+          </>
         ) : null}
       />
       <div className="stack">
-        {batch.status === 'posting' ? <p className="imports-notice" role="status">This batch is being posted. The page refreshes until it finishes.</p> : null}
-        {batch.status === 'failed' ? <p className="imports-notice imports-notice--error" role="alert">Posting stopped and nothing was saved: {batch.error}. Fix the cause and post again.</p> : null}
-        {batch.status === 'rejected' ? <p className="imports-notice imports-notice--error">Rejected by {batch.rejected_by_name || 'a checker'}: {batch.rejection_reason}</p> : null}
-        {ownPending ? <p className="imports-notice">You uploaded this batch, so another checker has to approve or reject it.</p> : null}
-        {!batch.postable && batch.status === 'validated' ? <p className="imports-notice">This is a statement. It is compared with the books in Reconciliation and never posted.</p> : null}
+        {reviewing ? (
+          <Stepper
+            className="imports-stepper"
+            label="Import steps"
+            current="review"
+            steps={FLOW_STEPS.map((s) => {
+              if (s.id === 'choose') return { ...s, description: batch.template_name };
+              if (s.id === 'map') return { ...s, description: `${shown.length} of ${batch.columns.length} fields mapped` };
+              return {
+                ...s,
+                error: batch.error_rows > 0,
+                description: batch.error_rows ? `${count(batch.error_rows)} ${batch.error_rows === 1 ? 'row needs' : 'rows need'} correcting` : `${count(batch.valid_rows)} ${batch.valid_rows === 1 ? 'row' : 'rows'} ready`,
+              };
+            })}
+          />
+        ) : null}
+        {batch.status === 'posting' ? <Banner tone="info" role="status">This batch is being posted. The page refreshes until it finishes.</Banner> : null}
+        {batch.status === 'failed' ? <Banner tone="error" title="Posting stopped and nothing was saved">{batch.error}. Fix the cause and post again.</Banner> : null}
+        {batch.status === 'rejected' ? <Banner tone="error" role="note" title={`Rejected by ${batch.rejected_by_name || 'a checker'}`}>{batch.rejection_reason}</Banner> : null}
+        {ownPending ? <Banner tone="info">You uploaded this batch, so another checker has to approve or reject it.</Banner> : null}
+        {!batch.postable && batch.status === 'validated' ? <Banner tone="info">This is a statement. It is compared with the books in Reconciliation and never posted.</Banner> : null}
         {refusal ? (
-          <div className="imports-notice imports-notice--error" role="alert">
-            <strong>{refusal.message}</strong>
-            <ul>
+          <Banner tone="error" title={refusal.message} onDismiss={() => setRefusal(null)}>
+            <ul className="imports-refusal">
               {refusal.details.map((d) => <li key={d.path}>{d.path[0].toUpperCase() + d.path.slice(1)}: {d.message}</li>)}
             </ul>
-          </div>
+          </Banner>
         ) : null}
 
-        <StatRow>
-          <Stat label="Rows in file" value={count(batch.total_rows)} />
-          <Stat label="Valid" value={count(batch.valid_rows)} hint={batch.status === 'posted' ? undefined : 'Ready to post'} />
-          <Stat label="With errors" value={count(batch.error_rows)} signValue={batch.error_rows ? -1 : undefined} />
-          <Stat label="Posted" value={count(batch.posted_rows)} />
-          <Stat label="Skipped" value={count(batch.skipped_rows)} hint={batch.skipped_rows ? 'Already in the books' : undefined} />
-        </StatRow>
-
-        <KeyValue
-          columns={3}
-          items={[
-            { label: 'Template', value: batch.template_name },
-            { label: 'Approval', value: !batch.postable ? 'Not posted' : batch.requires_approval ? 'Needed before posting' : 'Not needed' },
-            { label: 'Submitted', value: batch.submitted_at ? formatDateTime(batch.submitted_at) : null, hidden: !batch.submitted_at },
-            { label: 'Approved', value: batch.approved_at ? `${formatDateTime(batch.approved_at)} by ${batch.approved_by_name || 'a checker'}` : null, hidden: !batch.approved_at },
-            { label: 'Posted', value: batch.posted_at ? `${formatDateTime(batch.posted_at)} by ${batch.posted_by_name || 'an unknown user'}` : null, hidden: !batch.posted_at },
-            { label: 'Deleted', value: batch.deleted_at ? `${formatDateTime(batch.deleted_at)} by ${batch.deleted_by_name || 'an unknown user'}` : null, hidden: !batch.deleted_at },
-          ]}
-        />
+        <MetricRow className="imports-metrics">
+          <MetricCard label="Rows in file" icon={Rows3} value={count(batch.total_rows)} />
+          <MetricCard label="Valid" icon={CircleCheck} value={count(batch.valid_rows)} hint={batch.status === 'posted' || !batch.valid_rows ? undefined : batch.postable ? 'Ready to post' : 'Ready to reconcile'} />
+          <MetricCard label="With errors" icon={CircleAlert} value={count(batch.error_rows)} signValue={batch.error_rows ? -1 : undefined} hint={batch.error_rows ? 'Left out when posting' : undefined} />
+          <MetricCard label="Posted" icon={Upload} value={count(batch.posted_rows)} />
+          <MetricCard label="Skipped" icon={SkipForward} value={count(batch.skipped_rows)} hint={batch.skipped_rows ? 'Already in the books' : undefined} />
+        </MetricRow>
 
         <div>
-          <Toolbar>
-            <Select aria-label="Filter rows" value={filter} onChange={(v) => { setFilter(v); setPage(1); }} placeholder="All rows" options={ROW_FILTERS} />
-            {batch.error_rows && filter !== 'error' ? <Button variant="quiet" size="sm" onClick={() => { setFilter('error'); setPage(1); }}>Show rows with errors</Button> : null}
-            <ToolbarSpacer />
-            <Button
-              onClick={() => download(`/imports/batches/${batch.id}/errors.csv`, undefined, { filename: `import-${batch.id}-errors.csv` }).catch((error) => toast.error(errorMessage(error)))}
-              disabled={!batch.error_rows}
-            >
-              Download rows with errors
-            </Button>
-          </Toolbar>
+          <FilterBar
+            aria-label="Row filters"
+            onClear={filter ? () => setRowFilter('') : undefined}
+            actions={(
+              <Button
+                icon={Download}
+                onClick={() => download(`/imports/batches/${batch.id}/errors.csv`, undefined, { filename: `import-${batch.id}-errors.csv` }).catch((error) => toast.error(errorMessage(error)))}
+                disabled={!batch.error_rows}
+              >
+                Download rows with errors
+              </Button>
+            )}
+          >
+            {batch.error_rows ? (
+              <button type="button" className={cx('imports-toggle', errorsOnly && 'is-on')} aria-pressed={errorsOnly} onClick={() => setRowFilter(errorsOnly ? '' : 'error')}>
+                <CircleAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+                Errors only
+                <span className="imports-toggle__count" aria-label={`${batch.error_rows} ${batch.error_rows === 1 ? 'row' : 'rows'}`}>{count(batch.error_rows)}</span>
+              </button>
+            ) : null}
+            <FilterChip label="Rows" aria-label="Filter rows" value={filter} onChange={setRowFilter} options={ROW_FILTERS} />
+          </FilterBar>
           <DataTable
             caption="Rows of this batch"
             columns={columns}
@@ -259,12 +328,12 @@ export function BatchDetail() {
             loading={rows.isPending || rows.isFetching}
             error={rows.error}
             onRetry={rows.refetch}
-            empty={{
-              title: filter === 'error' ? 'No rows with errors' : 'No rows to show',
-              description: filter ? 'Choose "All rows" to see the whole file.' : 'This batch has no rows.',
-            }}
+            rowActions={editable ? (r) => (r.status === 'error' || r.status === 'valid' ? <IconButton icon={Pencil} label={`Correct row ${r.row_no}`} size="sm" onClick={() => setEditing(r)} /> : null) : undefined}
+            empty={filter
+              ? { icon: SearchX, title: errorsOnly ? 'No rows with errors' : 'No rows match this filter', description: 'Clear the filter to see the whole file.', action: <Button onClick={() => setRowFilter('')}>Show all rows</Button> }
+              : { icon: FileSpreadsheet, title: 'No rows to show', description: 'This batch has no rows.' }}
+            footer={<Pagination page={page} pageSize={pageSize} total={rows.data?.total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />}
           />
-          <Pagination page={page} pageSize={pageSize} total={rows.data?.total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />
         </div>
       </div>
 

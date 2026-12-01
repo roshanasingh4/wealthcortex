@@ -1,16 +1,23 @@
 import { Fragment, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
+import { Ban, BookCheck, Check, ChevronRight, Download, FileText, MoreHorizontal } from 'lucide-react';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatDateTime, formatMoney } from '../../lib/format.js';
-import { Button, ConfirmDialog, ErrorState, Field, KeyValue, PageHeader, Spinner, Stat, StatRow, StatusBadge, Textarea, useToast } from '../../ui';
+import {
+  Badge, Banner, Button, ConfirmDialog, DropdownMenu, EmptyState, ErrorState, Field, IconButton, KeyValue, MenuItem, MetricCard, MetricRow, PageHeader, Skeleton,
+  SkeletonTable, StatusBadge, Stepper, Textarea, useToast,
+} from '../../ui';
 import { RunStatus } from './FeeRuns.jsx';
-import { InvoiceLines } from './LineDetail.jsx';
-import { componentLabel } from './util.js';
+import { InvoiceLines, Rupees } from './LineDetail.jsx';
+import { componentLabel, isZero } from './util.js';
 import './fees.css';
 
 export const downloadInvoice = (invoice) => download(`/fees/invoices/${invoice.id}/pdf`, undefined, { filename: `${invoice.number.replaceAll('/', '-')}.pdf` });
+
+/** The day of a timestamp, in the user's time zone: '12 Mar 2026'. */
+const dayOf = (at) => (at ? formatDateTime(at).replace(/,[^,]*$/, '') : undefined);
 
 function Warnings({ warnings }) {
   if (!warnings?.length) return null;
@@ -18,9 +25,32 @@ function Warnings({ warnings }) {
   const cash = warnings.filter((w) => w.kind === 'insufficient_cash');
   const list = (items) => <ul>{items.slice(0, 12).map((w, i) => <li key={i}>{w.account_code} {w.account_name}: {w.message}</li>)}{items.length > 12 ? <li>and {items.length - 12} more</li> : null}</ul>;
   return (
-    <div className="stack">
-      {cash.length ? <div className="fees-notice fees-notice--bad" role="alert"><strong>{cash.length} account{cash.length === 1 ? ' does' : 's do'} not hold enough cash for the invoice.</strong> Posting takes the bank balance below zero; the shortfall shows under fees due.{list(cash)}</div> : null}
-      {skipped.length ? <div className="fees-notice"><strong>{skipped.length} account{skipped.length === 1 ? ' was' : 's were'} not billed.</strong>{list(skipped)}</div> : null}
+    <>
+      {cash.length ? (
+        <Banner tone="error" className="fees-wide" title={`${cash.length} account${cash.length === 1 ? ' does' : 's do'} not hold enough cash for the invoice.`}>
+          Posting takes the bank balance below zero; the shortfall shows under fees due.
+          {list(cash)}
+        </Banner>
+      ) : null}
+      {skipped.length ? (
+        <Banner tone="warning" className="fees-wide" title={`${skipped.length} account${skipped.length === 1 ? ' was' : 's were'} not billed.`}>
+          {list(skipped)}
+        </Banner>
+      ) : null}
+    </>
+  );
+}
+
+function Loading() {
+  return (
+    <div className="fees-page" role="status">
+      <span className="visually-hidden">Loading fee run</span>
+      <div><Skeleton width={180} height={24} /></div>
+      <div><Skeleton width={420} height={14} /></div>
+      <MetricRow>
+        {['Invoices', 'Fees before tax', 'Tax', 'Total', 'Warnings'].map((label) => <MetricCard key={label} label={label} loading />)}
+      </MetricRow>
+      <SkeletonTable rows={6} columns={6} label="Loading invoices" />
     </div>
   );
 }
@@ -54,103 +84,136 @@ export function FeeRun() {
   });
   const pdf = useMutation({ mutationFn: downloadInvoice, onError: (error) => toast.error(errorMessage(error)) });
 
-  if (run.isPending) return <Spinner label="Loading fee run" />;
+  if (run.isPending) return <Loading />;
   if (run.error) return <ErrorState error={run.error} onRetry={run.refetch} />;
   const r = run.data;
   const canWrite = hasRole(user, 'admin', 'operations');
   const isMaker = String(r.created_by) === String(user?.id);
   const canApprove = r.status === 'draft' && hasRole(user, 'checker', 'admin') && !isMaker;
+  const canPost = r.status === 'approved' && canWrite;
+  const canCancel = canWrite && r.status !== 'cancelled';
   const period = `${formatDate(r.period_from)} to ${formatDate(r.period_to)}`;
   const count = `${r.invoices.length} invoice${r.invoices.length === 1 ? '' : 's'}`;
   const toggle = (invoiceId) => setOpen((list) => (list.includes(invoiceId) ? list.filter((x) => x !== invoiceId) : [...list, invoiceId]));
+  const warnings = r.warnings ?? [];
+  const short = warnings.filter((w) => w.kind === 'insufficient_cash').length;
+  const skipped = warnings.filter((w) => w.kind === 'skipped').length;
+  const warningHint = [short ? `${short} short of cash` : null, skipped ? `${skipped} not billed` : null].filter(Boolean).join(', ');
+  const who = (name, at) => (at ? `${name || 'Unknown'}, ${formatDateTime(at)}` : null);
 
   return (
     <>
       <PageHeader
         title={`Fee run ${r.id}`}
-        description={`${period} for ${r.scope_label || 'the chosen coverage'}: ${(r.components ?? []).map(componentLabel).join(', ').toLowerCase()}.`}
-        back={{ to: '/fees/runs', label: 'fee runs' }}
+        description={`${period} for ${r.scope_label || 'the chosen coverage'}`}
         status={<RunStatus status={r.status} />}
         actions={(
           <>
-            {canWrite && r.status !== 'cancelled' ? <Button variant={r.status === 'posted' ? 'danger' : 'secondary'} onClick={() => setAsking('cancel')}>Cancel run</Button> : null}
-            {canApprove ? <Button variant="primary" onClick={() => setAsking('approve')}>Approve</Button> : null}
-            {r.status === 'approved' && canWrite ? <Button variant="primary" onClick={() => setAsking('post')}>Post to ledger</Button> : null}
+            {canCancel ? (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+                <MenuItem icon={Ban} danger onSelect={() => setAsking('cancel')}>Cancel run</MenuItem>
+              </DropdownMenu>
+            ) : null}
+            {canApprove ? <Button variant="primary" icon={Check} onClick={() => setAsking('approve')}>Approve</Button> : null}
+            {canPost ? <Button variant="primary" icon={BookCheck} onClick={() => setAsking('post')}>Post to ledger</Button> : null}
           </>
         )}
       />
-      <div className="stack-lg">
-        <StatRow>
-          <Stat label="Invoices" value={String(r.invoices.length)} />
-          <Stat label="Fees before tax" value={formatMoney(r.subtotal)} />
-          <Stat label="Tax" value={formatMoney(r.tax)} />
-          <Stat label="Total" value={formatMoney(r.total)} />
-          <Stat label="Distributor share" value={formatMoney(r.distributor_share)} />
-        </StatRow>
-        {r.status === 'draft' && isMaker ? <p className="fees-notice">You created this run, so someone else with the checker role has to approve it.</p> : null}
-        <KeyValue columns={3} items={[
-          { label: 'Created', value: `${r.created_by_name || 'Unknown'}, ${formatDateTime(r.created_at)}` },
-          { label: 'Approved', value: r.approved_at ? `${r.approved_by_name || 'Unknown'}, ${formatDateTime(r.approved_at)}` : null, hidden: !r.approved_at },
-          { label: 'Posted', value: r.posted_at ? `${r.posted_by_name || 'Unknown'}, ${formatDateTime(r.posted_at)}` : null, hidden: !r.posted_at },
-          { label: 'Cancelled', value: r.cancelled_at ? `${formatDateTime(r.cancelled_at)}: ${r.cancel_reason || ''}` : null, hidden: !r.cancelled_at },
-        ]} />
+      <div className="fees-page">
+        {r.status === 'cancelled' ? (
+          <Banner tone="neutral" icon={Ban} title={`This run was cancelled${r.cancelled_at ? ` on ${formatDateTime(r.cancelled_at)}` : ''}.`}>
+            {r.cancel_reason ? `Reason: ${r.cancel_reason}` : 'No reason was given.'} Its invoices stay on record as cancelled.
+          </Banner>
+        ) : (
+          <Stepper
+            className="fees-steps"
+            label="Progress of this run"
+            current={r.status}
+            steps={[
+              { id: 'draft', label: 'Draft', description: dayOf(r.created_at) },
+              { id: 'approved', label: 'Approved', description: r.approved_at ? dayOf(r.approved_at) : 'Waiting for a checker' },
+              { id: 'posted', label: 'Posted', description: r.posted_at ? dayOf(r.posted_at) : r.status === 'approved' ? 'Ready to post' : 'After approval' },
+            ]}
+          />
+        )}
+        {r.status === 'draft' && isMaker ? <Banner tone="info">You created this run, so someone else with the checker role has to approve it.</Banner> : null}
+        <MetricRow className="fees-metrics">
+          <MetricCard label="Invoices" value={String(r.invoices.length)} />
+          <MetricCard label="Fees before tax" value={<Rupees value={r.subtotal} />} />
+          <MetricCard label="Tax" value={<Rupees value={r.tax} />} />
+          <MetricCard label="Total" value={<Rupees value={r.total} />} />
+          <MetricCard label="Warnings" value={String(warnings.length)} hint={warningHint || 'Every account was billed'} />
+        </MetricRow>
         <Warnings warnings={r.warnings} />
-        <table className="fees-review">
-          <caption className="visually-hidden">Invoices of this run</caption>
-          <thead>
-            <tr>
-              <th scope="col">Account</th>
-              <th scope="col">Invoice</th>
-              <th scope="col">Fee template</th>
-              <th scope="col" className="is-right">Fees</th>
-              <th scope="col" className="is-right">Tax</th>
-              <th scope="col" className="is-right">Total</th>
-              <th scope="col">Status</th>
-              <th scope="col"><span className="visually-hidden">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {r.invoices.map((inv) => {
-              const expanded = open.includes(inv.id);
-              return (
-                <Fragment key={inv.id}>
-                  <tr>
-                    <td>
-                      <button type="button" className="fees-review__toggle" aria-expanded={expanded} onClick={() => toggle(inv.id)}>
-                        {inv.account_code} {inv.account_name}
-                      </button>
-                      <div className="muted">{expanded ? 'Hide the working' : `Show how ${formatMoney(inv.subtotal)} was reached`}</div>
-                    </td>
-                    <td>{inv.number}</td>
-                    <td>{inv.fee_template_name}</td>
-                    <td className="num">{formatMoney(inv.subtotal)}</td>
-                    <td className="num">{formatMoney(inv.tax)}</td>
-                    <td className="num">{formatMoney(inv.total)}</td>
-                    <td><StatusBadge status={inv.status} /></td>
-                    <td><Button size="sm" onClick={() => pdf.mutate(inv)}>Download PDF</Button></td>
-                  </tr>
-                  {expanded ? (
-                    <tr className="fees-review__detail">
-                      <td colSpan={8}>
-                        <InvoiceLines invoice={inv} />
-                        {inv.detail?.notes?.length ? <ul className="fees-working">{inv.detail.notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
-                      </td>
-                    </tr>
-                  ) : null}
-                </Fragment>
-              );
-            })}
-          </tbody>
-          <tfoot>
-            <tr>
-              <td colSpan={3}>Total</td>
-              <td className="num">{formatMoney(r.subtotal)}</td>
-              <td className="num">{formatMoney(r.tax)}</td>
-              <td className="num">{formatMoney(r.total)}</td>
-              <td colSpan={2} />
-            </tr>
-          </tfoot>
-        </table>
+        <KeyValue card title="Run details" columns={2 + (r.approved_at ? 1 : 0) + (r.posted_at ? 1 : 0) + (isZero(r.distributor_share) ? 0 : 1)} items={[
+          { label: 'Charges', value: <span className="fees-badges">{(r.components ?? []).map((c) => <Badge key={c}>{componentLabel(c)}</Badge>)}</span> },
+          { label: 'Created', value: who(r.created_by_name, r.created_at) ?? (r.created_by_name || 'Unknown') },
+          { label: 'Approved', value: who(r.approved_by_name, r.approved_at), hidden: !r.approved_at },
+          { label: 'Posted', value: who(r.posted_by_name, r.posted_at), hidden: !r.posted_at },
+          { label: 'Distributor share', value: formatMoney(r.distributor_share), hidden: isZero(r.distributor_share) },
+        ]} />
+        {r.invoices.length ? (
+          <div className="fees-review">
+            <table>
+              <caption className="visually-hidden">Invoices of this run</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Account</th>
+                  <th scope="col">Invoice</th>
+                  <th scope="col">Fee template</th>
+                  <th scope="col" className="is-right">Fees</th>
+                  <th scope="col" className="is-right">Tax</th>
+                  <th scope="col" className="is-right">Total</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"><span className="visually-hidden">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {r.invoices.map((inv) => {
+                  const expanded = open.includes(inv.id);
+                  return (
+                    <Fragment key={inv.id}>
+                      <tr className={expanded ? 'fees-review__row is-open' : 'fees-review__row'} onClick={(e) => !e.target.closest('button, a') && toggle(inv.id)}>
+                        <td>
+                          <button type="button" className="fees-review__toggle" aria-expanded={expanded} title={expanded ? 'Hide the working' : 'Show how the fee was worked out'} onClick={() => toggle(inv.id)}>
+                            <ChevronRight className="fees-review__chevron" size={14} strokeWidth={2} aria-hidden="true" />
+                            <span className="fees-acct"><span className="fees-acct__code">{inv.account_code}</span> <span>{inv.account_name}</span></span>
+                          </button>
+                        </td>
+                        <td className="is-mono">{inv.number}</td>
+                        <td>{inv.fee_template_name}</td>
+                        <td className="is-right">{formatMoney(inv.subtotal)}</td>
+                        <td className="is-right">{formatMoney(inv.tax)}</td>
+                        <td className="is-right">{formatMoney(inv.total)}</td>
+                        <td><StatusBadge status={inv.status} /></td>
+                        <td><IconButton icon={Download} size="sm" label={`Download ${inv.number} as PDF`} onClick={() => pdf.mutate(inv)} /></td>
+                      </tr>
+                      {expanded ? (
+                        <tr className="fees-review__detail">
+                          <td colSpan={8}>
+                            <InvoiceLines invoice={inv} />
+                            {inv.detail?.notes?.length ? <ul className="fees-review__notes">{inv.detail.notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>Total</td>
+                  <td className="is-right">{formatMoney(r.subtotal)}</td>
+                  <td className="is-right">{formatMoney(r.tax)}</td>
+                  <td className="is-right">{formatMoney(r.total)}</td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ) : (
+          <EmptyState icon={FileText} title="This run has no invoices" description="No account in the coverage had a fee to bill for the period. See the warnings above for the accounts that were skipped." />
+        )}
       </div>
 
       <ConfirmDialog

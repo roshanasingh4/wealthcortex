@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
-import { Button, Checkbox, DateInput, ErrorState, Field, FormGrid, LinkButton, NumberInput, PageHeader, RefPicker, Select, Spinner, Textarea, TextInput, useToast } from '../../ui';
-import { explain, fieldsFor, KINDS, payloadFromValues, valuesFromRow } from './kinds.js';
+import { Banner, Button, Checkbox, DateInput, ErrorState, Field, FormActions, FormSection, LinkButton, NumberInput, PageHeader, RefPicker, Select, Skeleton, Textarea, TextInput, useToast } from '../../ui';
+import { explain, fieldsFor, kindLabel, KINDS, payloadFromValues, valuesFromRow } from './kinds.js';
 import './corporate-actions.css';
 
 /** Server field names that the form shows under another name. */
@@ -26,7 +26,7 @@ function Control({ field, value, onChange, label }) {
 
 /**
  * Create or edit a corporate action. The kind is chosen first; it decides which fields are shown and sent,
- * and the panel under the form says in plain language what applying it will do.
+ * and the banner under them says in plain language what applying it will do.
  */
 export function CorporateActionForm() {
   const { id } = useParams();
@@ -89,75 +89,88 @@ export function CorporateActionForm() {
     save.mutate(payloadFromValues(values));
   };
 
-  if (!isNew && existing.isPending) return <Spinner label="Loading corporate action" />;
+  const back = isNew ? { to: '/corporate-actions', label: 'corporate actions' } : { to: `/corporate-actions/${id}`, label: 'the corporate action' };
+  const header = (
+    <PageHeader
+      title={isNew ? 'New corporate action' : 'Edit corporate action'}
+      description="Saved as a draft. A checker approves it before it can be applied to accounts."
+      back={back}
+    />
+  );
+
+  if (!isNew && existing.isPending) {
+    return (
+      <>
+        {header}
+        <div className="corporate-actions-form" role="status">
+          <span className="visually-hidden">Loading corporate action</span>
+          {[2, 6].map((count) => (
+            <FormSection key={count} title={<Skeleton width={140} height={14} />}>
+              {Array.from({ length: count }, (_, i) => <Skeleton key={i} height={32} radius="var(--radius-md)" width="100%" />)}
+            </FormSection>
+          ))}
+        </div>
+      </>
+    );
+  }
   if (!isNew && existing.error) return <ErrorState error={existing.error} onRetry={existing.refetch} />;
   const locked = row && ['applied', 'reversed'].includes(row.status);
   const fields = fieldsFor(values.kind, values);
-  const back = isNew ? { to: '/corporate-actions', label: 'corporate actions' } : { to: `/corporate-actions/${id}`, label: 'the corporate action' };
 
   return (
     <>
-      <PageHeader
-        title={isNew ? 'New corporate action' : 'Edit corporate action'}
-        description="Saved as a draft. A checker approves it before it can be applied to accounts."
-        back={back}
-      />
-      {locked ? (
-        <p className="corporate-actions__notice corporate-actions__notice--error" role="alert">
-          This corporate action has been {row.status} and can no longer be changed.
-        </p>
-      ) : null}
-      {failure ? (
-        <p className="corporate-actions__notice corporate-actions__notice--error" role="alert">
-          <strong>The corporate action was not saved.</strong> {failure}
-        </p>
-      ) : null}
-      <form className="corporate-actions__form stack-lg" onSubmit={submit} noValidate>
-        <FormGrid columns={2}>
-          <Field label="Security" required error={errors.security_id}>
-            <RefPicker resource="securities" value={values.security_id} label={names.security || undefined} clearable={false}
-              onChange={(securityId, option) => { set('security_id', securityId); setNames((n) => ({ ...n, security: option?.label || '' })); }} />
-          </Field>
-          <Field label="Kind" required error={errors.kind}>
-            <Select value={values.kind} onChange={(kind) => set('kind', kind)} options={KINDS} placeholder="Choose a kind" />
-          </Field>
-        </FormGrid>
-
-        {values.kind ? (
-          <FormGrid columns={2}>
-            {fields.map((f) => (f.type === 'boolean' ? (
-              <Field key={f.name} error={errors[f.name]} help={f.help}>
-                <Checkbox checked={Boolean(values[f.name])} onChange={(checked) => set(f.name, checked)} label={f.label} />
-              </Field>
-            ) : (
-              <Field key={f.name} label={f.label} required={f.required} help={f.help} error={errors[f.name]}>
-                <Control field={f} value={values[f.name]} label={f.name === 'new_security_id' ? names.newSecurity || undefined : undefined}
-                  onChange={(value, option) => {
-                    set(f.name, value);
-                    if (f.name === 'new_security_id') setNames((n) => ({ ...n, newSecurity: option?.label || '' }));
-                  }} />
-              </Field>
-            )))}
-            <Field label="Notes" span="full">
-              <Textarea value={values.notes} onChange={(notes) => set('notes', notes)} rows={3} />
+      {header}
+      <div className="corporate-actions-form">
+        {locked ? <Banner tone="warning" role="alert">This corporate action has been {row.status} and can no longer be changed.</Banner> : null}
+        {failure ? <Banner tone="error" title="The corporate action was not saved.">{failure}</Banner> : null}
+        <form id="corporate-action" className="corporate-actions-form__sections" onSubmit={submit} noValidate>
+          <FormSection title="Security and kind" description="The security the event is announced on, and what kind of event it is.">
+            <Field label="Security" required error={errors.security_id}>
+              <RefPicker resource="securities" value={values.security_id} label={names.security || undefined} clearable={false}
+                onChange={(securityId, option) => { set('security_id', securityId); setNames((n) => ({ ...n, security: option?.label || '' })); }} />
             </Field>
-          </FormGrid>
-        ) : (
-          <p className="muted">Choose a kind to see the fields it needs.</p>
-        )}
+            <Field label="Kind" required error={errors.kind}>
+              <Select value={values.kind} onChange={(kind) => set('kind', kind)} options={KINDS} placeholder="Choose a kind" />
+            </Field>
+          </FormSection>
 
-        {values.kind ? (
-          <div className="corporate-actions__explain" role="note" aria-label="What will happen">
-            <span className="corporate-actions__explain-label">What will happen</span>
-            {explain(values, names)}
-          </div>
-        ) : null}
+          {values.kind ? (
+            <FormSection title={`${kindLabel(values.kind)} terms`} description="Dates and figures as announced. Only what this kind uses is saved.">
+              {fields.map((f) => (f.type === 'boolean' ? (
+                <Field key={f.name} error={errors[f.name]} help={f.help} className="corporate-actions-form__check">
+                  <Checkbox checked={Boolean(values[f.name])} onChange={(checked) => set(f.name, checked)} label={f.label} />
+                </Field>
+              ) : (
+                <Field key={f.name} label={f.label} required={f.required} help={f.help} error={errors[f.name]}>
+                  <Control field={f} value={values[f.name]} label={f.name === 'new_security_id' ? names.newSecurity || undefined : undefined}
+                    onChange={(value, option) => {
+                      set(f.name, value);
+                      if (f.name === 'new_security_id') setNames((n) => ({ ...n, newSecurity: option?.label || '' }));
+                    }} />
+                </Field>
+              )))}
+            </FormSection>
+          ) : (
+            <FormSection title="Terms" columns={0}>
+              <p className="muted">Choose a kind to see the fields it needs.</p>
+            </FormSection>
+          )}
 
-        <div className="corporate-actions__actions">
-          <Button type="submit" variant="primary" busy={save.isPending} disabled={Boolean(locked)}>Save corporate action</Button>
-          <LinkButton to={back.to}>Cancel</LinkButton>
-        </div>
-      </form>
+          {values.kind ? <Banner tone="info" title="What will happen" aria-label="What will happen" className="corporate-actions-form__next">{explain(values, names)}</Banner> : null}
+
+          {values.kind ? (
+            <FormSection title="Notes" description="Optional. Where the terms came from, or anything a checker should know." columns={1} className="corporate-actions-form__next">
+              <Field>
+                <Textarea aria-label="Notes" value={values.notes} onChange={(notes) => set('notes', notes)} rows={3} />
+              </Field>
+            </FormSection>
+          ) : null}
+        </form>
+      </div>
+      <FormActions>
+        <LinkButton to={back.to} variant="ghost">Cancel</LinkButton>
+        <Button type="submit" form="corporate-action" variant="primary" busy={save.isPending} disabled={Boolean(locked)}>Save corporate action</Button>
+      </FormActions>
     </>
   );
 }

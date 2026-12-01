@@ -1,14 +1,22 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
+import { Calculator, Plus, SearchX } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { useFirmContext } from '../../lib/firm.jsx';
 import { formatDate, today } from '../../lib/format.js';
-import { Button, Checkbox, DataTable, DateInput, Dialog, Field, FormGrid, PageHeader, StatusBadge, useToast } from '../../ui';
+import { Badge, Banner, Button, Checkbox, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, FormGrid, PageHeader, SegmentedControl, StatusBadge, useToast } from '../../ui';
 import { COMPONENTS, componentLabel, periodPresets } from './util.js';
 import './fees.css';
+
+const RUN_STATUSES = [
+  { value: 'draft', label: 'Draft' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'posted', label: 'Posted' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
 
 /** A draft run is waiting for a checker, so it carries the pending colour. */
 export function RunStatus({ status }) {
@@ -37,35 +45,35 @@ export function NewRunDialog({ onClose }) {
     onError: (error) => setFailure(error),
   });
   const toggle = (value, on) => setComponents((list) => (on ? [...list, value] : list.filter((c) => c !== value)));
+  const choose = (id) => {
+    const p = presets.find((preset) => preset.id === id);
+    if (p) setPeriod({ from: p.from, to: p.to, preset: p.id });
+  };
   return (
     <Dialog open onClose={onClose} title="New fee run" size="lg"
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={create.isPending} disabled={!period.from || !period.to || !components.length} onClick={() => { setFailure(null); create.mutate(); }}>Create draft run</Button></>}>
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" busy={create.isPending} disabled={!period.from || !period.to || !components.length} onClick={() => { setFailure(null); create.mutate(); }}>Create draft run</Button></>}>
       <div className="stack">
-        <p>Calculates fees for <strong>{coverage.scope_label}</strong> and stores draft invoices. Nothing is posted until the run is approved. Change the coverage in the bar at the top.</p>
-        <div>
-          <p className="fees-subhead">Period</p>
-          <div className="fees-presets">
-            {presets.map((p) => (
-              <Button key={p.id} size="sm" aria-pressed={period.preset === p.id} variant={period.preset === p.id ? 'secondary' : 'quiet'} onClick={() => setPeriod({ from: p.from, to: p.to, preset: p.id })}>{p.label}</Button>
-            ))}
-          </div>
-        </div>
+        <p className="muted">Calculates fees for <strong>{coverage.scope_label}</strong> and stores draft invoices. Nothing is posted until the run is approved. To bill other accounts, change the coverage in the top bar.</p>
+        {failure ? (
+          <Banner tone="error" title="The run was not created.">
+            {errorMessage(failure)}
+            {failure.details?.length ? <ul>{failure.details.slice(0, 8).map((d, i) => <li key={i}>{d.message}</li>)}</ul> : null}
+          </Banner>
+        ) : null}
+        <Field label="Period">
+          <SegmentedControl className="fees-presets" aria-label="Period" value={period.preset} onChange={choose} options={presets.map((p) => ({ value: p.id, label: p.label }))} />
+        </Field>
         <FormGrid columns={2}>
           <Field label="From" required><DateInput value={period.from} onChange={(from) => setPeriod((p) => ({ ...p, from, preset: null }))} /></Field>
           <Field label="To" required><DateInput value={period.to} onChange={(to) => setPeriod((p) => ({ ...p, to, preset: null }))} /></Field>
         </FormGrid>
-        <div>
-          <p className="fees-subhead">Charge</p>
-          <div className="fees-checks">
+        <fieldset className="fees-checks">
+          <legend>Charges</legend>
+          <div className="fees-checks__list">
             {COMPONENTS.map((c) => <Checkbox key={c.value} label={c.label} checked={components.includes(c.value)} onChange={(on) => toggle(c.value, on)} />)}
           </div>
-        </div>
-        {failure ? (
-          <div className="fees-notice fees-notice--bad" role="alert">
-            <strong>The run was not created.</strong> {errorMessage(failure)}
-            {failure.details?.length ? <ul>{failure.details.slice(0, 8).map((d, i) => <li key={i}>{d.message}</li>)}</ul> : null}
-          </div>
-        ) : null}
+          {components.length ? null : <p className="fees-checks__error" role="alert">Choose at least one charge.</p>}
+        </fieldset>
       </div>
     </Dialog>
   );
@@ -75,32 +83,42 @@ export function FeeRuns() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [creating, setCreating] = useState(false);
+  const [status, setStatus] = useState('');
   const runs = useQuery({ queryKey: ['fees', 'runs'], queryFn: () => api.get('/fees/runs') });
   const canWrite = hasRole(user, 'admin', 'operations');
+  const newRun = canWrite ? <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>New fee run</Button> : null;
+  const all = runs.data?.rows;
+  const rows = status && all ? all.filter((row) => row.status === status) : all;
   return (
     <>
       <PageHeader
         title="Fee runs"
-        description="Calculate fees for a period, review the invoices, have them approved, then post them to the ledger."
-        actions={canWrite ? <Button variant="primary" onClick={() => setCreating(true)}>New fee run</Button> : null}
+        description="Calculate fees for a period, review the invoices, get them approved, then post them to the ledger."
+        actions={newRun}
       />
+      <FilterBar aria-label="Filters" onClear={status ? () => setStatus('') : undefined}>
+        <FilterChip label="Status" value={status} onChange={setStatus} options={RUN_STATUSES} />
+      </FilterBar>
       <DataTable
+        caption="Fee runs"
         columns={[
-          { key: 'id', label: 'Run', width: 70, render: (row) => <span className="num">{row.id}</span> },
+          { key: 'id', label: 'Run', width: 72, mono: true },
           { key: 'period', label: 'Period', render: (row) => `${formatDate(row.period_from)} to ${formatDate(row.period_to)}` },
           { key: 'scope_label', label: 'Coverage' },
-          { key: 'components', label: 'Charges', render: (row) => (row.components ?? []).map(componentLabel).join(', ') },
-          { key: 'account_count', label: 'Invoices', align: 'right', render: (row) => <span className="num">{row.account_count}</span> },
+          { key: 'components', label: 'Charges', render: (row) => <span className="fees-badges">{(row.components ?? []).map((c) => <Badge key={c}>{componentLabel(c)}</Badge>)}</span> },
+          { key: 'account_count', label: 'Invoices', align: 'right' },
           { key: 'total', label: 'Total with tax', format: 'money' },
           { key: 'status', label: 'Status', render: (row) => <RunStatus status={row.status} /> },
           { key: 'created_by_name', label: 'Created by' },
         ]}
-        rows={runs.data?.rows}
+        rows={rows}
         loading={runs.isPending}
         error={runs.error}
         onRetry={runs.refetch}
         onRowClick={(row) => navigate(`/fees/runs/${row.id}`)}
-        empty={{ title: 'No fee runs yet', description: 'Choose the coverage in the bar at the top, then create a run for a period.', action: canWrite ? <Button variant="primary" onClick={() => setCreating(true)}>New fee run</Button> : null }}
+        empty={status
+          ? { icon: SearchX, title: 'No fee runs with this status', description: 'Clear the filter to see every run.', action: <Button onClick={() => setStatus('')}>Clear filter</Button> }
+          : { icon: Calculator, title: 'No fee runs yet', description: 'Choose the coverage in the top bar, then create a run for a period.', action: newRun }}
       />
       {creating ? <NewRunDialog onClose={() => setCreating(false)} /> : null}
     </>
