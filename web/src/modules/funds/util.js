@@ -1,0 +1,46 @@
+import { formatQty } from '../../lib/format.js';
+
+export const WRITE_ROLES = ['admin', 'operations'];
+export const NAV_COMPUTE_ROLES = ['admin', 'operations', 'fund_manager'];
+export const NAV_PUBLISH_ROLES = ['admin', 'checker', 'fund_manager'];
+
+export const formatNav = (v) => formatQty(v, { minDecimals: 4, maxDecimals: 4 });
+export const formatUnits = (v) => formatQty(v, { minDecimals: 4, maxDecimals: 4 });
+
+export const KIND_LABELS = {
+  subscription: 'Subscription', redemption: 'Redemption', transfer_in: 'Transfer in', transfer_out: 'Transfer out', distribution_reinvest: 'Distribution reinvested',
+};
+
+/** How a unit transaction's status reads on screen. Pending is the only ochre state. */
+export const TXN_STATUS = {
+  pending: { tone: 'pending', label: 'Pending NAV' },
+  allotted: { tone: 'good', label: 'Allotted' },
+  cancelled: { tone: 'neutral', label: 'Cancelled' },
+};
+export const NAV_STATUS = {
+  draft: { tone: 'pending', label: 'Draft, awaiting publication' },
+  published: { tone: 'good', label: 'Published' },
+  superseded: { tone: 'neutral', label: 'Superseded' },
+};
+
+/** True when a decimal string is a number greater than zero (no float arithmetic on money). */
+export const isPositive = (v) => /^\d+(\.\d+)?$/.test(String(v ?? '').trim()) && /[1-9]/.test(String(v));
+
+/** Compare two non-negative decimal strings: -1, 0 or 1. */
+export function compareDecimal(a, b) {
+  const norm = (v) => {
+    const [i, f = ''] = String(v || '0').trim().split('.');
+    return [i.replace(/^0+(?=\d)/, ''), f.replace(/0+$/, '')];
+  };
+  const [ai, af] = norm(a);
+  const [bi, bf] = norm(b);
+  if (ai.length !== bi.length) return ai.length < bi.length ? -1 : 1;
+  if (ai !== bi) return ai < bi ? -1 : 1;
+  const len = Math.max(af.length, bf.length);
+  const x = af.padEnd(len, '0');
+  const y = bf.padEnd(len, '0');
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+export const investorOptions = (rows) => (rows || []).map((r) => ({ value: String(r.id), label: `${r.code} ${r.name}` }));
+export const classOptions = (rows) => (rows || []).filter((c) => c.active).map((c) => ({ value: c.code, label: `${c.code} ${c.name}` }));

@@ -1,0 +1,123 @@
+.funds-notice {
+  padding: var(--wc-2) var(--wc-3);
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.funds-notice--pending {
+  border-color: var(--wc-ochre);
+  background: var(--wc-ochre-tint);
+}
+
+.funds-alert {
+  padding: var(--wc-2) var(--wc-3);
+  border: 1px solid var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-sm);
+}
+
+.funds-section h2 {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-lg);
+}
+
+/* Commitments drawn against undrawn: one plain bar with the figures beside it. */
+.funds-drawn__bar {
+  height: 14px;
+  border: 1px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+}
+
+.funds-drawn__fill {
+  height: 100%;
+  background: var(--wc-green);
+}
+
+.funds-drawn__figures {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--wc-4);
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.funds-chart {
+  margin: 0;
+  padding: var(--wc-3) var(--wc-3) var(--wc-2) 0;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+}
+
+.funds-row-actions {
+  display: inline-flex;
+  gap: var(--wc-2);
+}
+
+.funds-statement {
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  padding: var(--wc-5);
+}
+
+.funds-statement__head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--wc-6);
+  padding-bottom: var(--wc-3);
+  margin-bottom: var(--wc-4);
+  border-bottom: 2px solid var(--wc-ink);
+}
+
+.funds-statement__head h2 {
+  font-size: var(--wc-text-lg);
+}
+
+.funds-statement table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.funds-statement th,
+.funds-statement td {
+  padding: 6px var(--wc-2);
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+}
+
+.funds-statement th {
+  font-size: var(--wc-text-xs);
+  font-weight: 600;
+  color: var(--wc-muted);
+  border-bottom-color: var(--wc-rule-strong);
+}
+
+.funds-statement .is-right {
+  text-align: right;
+}
+
+.funds-statement tfoot td,
+.funds-statement tr.is-balance td {
+  font-weight: 600;
+  border-top: 1px solid var(--wc-ink);
+}
+
+.funds-statement h3 {
+  margin: var(--wc-5) 0 var(--wc-2);
+  font-size: var(--wc-text-md);
+}
+
+@media print {
+  .funds-noprint {
+    display: none;
+  }
+
+  .funds-statement {
+    border: 0;
+    padding: 0;
+  }
+}

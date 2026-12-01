@@ -1,0 +1,187 @@
+# funds: unitized pooled vehicles
+
+A fund is a strategy of kind `aif` (or any strategy with `ext_refs.unitized = true`) whose assets sit in **one**
+fund account (`account.service_type = 'fund_account'`), valued by the valuation module like any other account.
+Investors are accounts with `service_type = 'fund_investor'`; they hold units, not securities, and have no
+transactions of their own. This module adds the unit layer: NAV per unit, subscriptions, redemptions, transfers,
+the unit holder register, the investor capital account and distributions.
+
+Files: `calc.js` (pure decimal.js arithmetic), `service.js` (everything that reads or writes), `reports.js`
+(report registrations), `index.js` (routes and the two CRUD resources; re-exports `service.js`, and `calc.js` as
+`calc`). Migration `070_funds.sql`: `fund`, `fund_class`, `fund_nav`, `fund_unit_txn`, `fund_distribution`,
+`fund_distribution_payout`, and the parameter `funds_nav_maker_checker` (boolean, default true).
+
+```js
+import { computeNav, publishNav, subscribe, allotPending, unitRegister } from '../funds/service.js';
+```
+
+## What other modules need to know
+
+- **Cash moves only through `postTransaction`** in the fund account, `source: 'system'`:
+  a subscription posts a `DEPOSIT` on its date (`source_ref = 'fund_unit_txn:<id>'`), an allotted redemption a
+  `WITHDRAWAL` on the NAV date (same reference), a paid distribution one `WITHDRAWAL` for the net paid to
+  investors and one for the tax deducted (`source_ref = 'fund_distribution:<id>'`). Cancelling a pending
+  subscription reverses its deposit. All are capital flows, so the fund account's own time-weighted return is the
+  return of a unit before distributions.
+- **Forward pricing.** A transaction dated `d` is dealt at the NAV published for the first NAV date on or after
+  `d` (`fund_unit_txn.nav_date`). The NAV of a date is worked out for the units that existed *before* that
+  date's dealing:
+
+  ```
+  net assets(d) = accountValue(fund account, d).net_value
+                  - subscription money received (dated <= d) whose units are not yet in the units outstanding
+                  + redemption money already paid for units redeemed at the NAV of d
+  units(d)      = units of allotted transactions with nav_date < d
+  NAV(d)        = net assets(d) / units(d), rounded half up to 4 places; the unit face value while units(d) = 0
+  ```
+
+  `accountValue` already includes accrued income and deducts payables (accrued fees), so those are in the NAV.
+- **Loads stay in the fund.** Units = (amount - entry load) / NAV; redemption proceeds = units x NAV - exit load.
+  The load is not paid out to anyone, so it lifts the NAV for the remaining holders from the next NAV.
+- **Published NAVs never change.** There is no update route. `computeNav` refuses a date that has a published
+  NAV (409). A correction is a new row published through `supersedeNav` with a reason; the old row is kept with
+  status `superseded`. Nothing is re-priced: transactions already allotted keep their NAV and units.
+- **Maker-checker on publish.** Publishing and superseding need the `checker` or `fund_manager` role (or admin).
+  While `funds_nav_maker_checker` is true the user who last computed the draft (`fund_nav.created_by`) cannot
+  publish it, whatever their role.
+- **Distributions** are paid by units held on the record date (dealt at NAV dates up to it). Nothing is booked
+  between declaring and paying, so the NAV falls by the amount per unit on the payment date, when the cash
+  leaves. Paying is refused once a NAV is published on or after the payment date (it would not show the payout).
+- **Unit classes** (`fund.classes_enabled`): every unit transaction names a class, each class has its own
+  `fund_nav` row per date. The fund's net assets are split in proportion to each class's base (its last
+  published NAV x its units); a class with `expense_treatment = 'class_fee'` is then charged the difference
+  between its own fee (`base x management_fee_pct x days / 365`) and the average of such classes, so class NAVs
+  drift apart by the fee difference and still add up to the fund's net assets. `shared` classes take no
+  adjustment. This is a NAV allocation only; no fee transaction is posted by it.
+- **Investors of a fund** are the `fund_investor` accounts whose `strategy_id` is the fund's strategy, plus any
+  account holding or awaiting units. Commitments and drawdowns are read from the clients module's tables.
+
+## Calculators (`calc.js`, all hand-checked in `calc.test.js`)
+
+```js
+navPerUnit(netAssets, units, { precision = 4, faceValue = 10 })        // -> '10.8790'
+unitsAllotted(amount, entryLoad, nav, { precision = 4, rounding })     // -> '50000.0000'; rounding 'half_up' | 'down'
+unitsForAmount(amount, nav, opts)                                      // units an amount buys or redeems, no load
+redemptionProceeds(units, nav, { exitLoad?, exitLoadPct? })            // -> { gross, exit_load, proceeds } (2 dp)
+holdingValue(units, nav)                                               // units x NAV, 2 dp
+unitRollForward(openingUnits, txns, { precision })                     // -> { opening, subscribed, reinvested, transferred_in, redeemed, transferred_out, closing }
+positions(txns)                                                        // Map 'investor:class' -> { units, cost } (average cost)
+costOfUnits(heldUnits, heldCost, units)                                // cost leaving with `units`
+distributionPayout(units, amountPerUnit, tdsRatePct)                   // -> { gross, tds, net }
+allocateClasses(netAssets, [{ id, base, fee_pct, expense_treatment }], days)   // -> [{ id, net_assets }]
+investorXirr(flows, endDate, endValue)                                 // -> { rate, rate_pct }; uses xirr from performance/returns.js
+roundUnits(units, opts)   UNIT_KINDS   UNITS_IN   NAV_PRECISION   UNIT_PRECISION
+```
+
+## Service functions (`service.js`)
+
+`db` is the pool or a transaction client; functions that write open their own transaction when given the pool.
+
+```js
+getFund(db, id)                                     // fund + strategy_code/name, fund_account_code/name; 404
+listFunds(db)                                       // one line per fund with headline figures
+listClasses(db, fundId)
+fundSummary(db, fundId)
+// -> { fund, classes, nav_date, nav_per_unit (null for a class fund), navs: [...], net_assets (units x latest NAV),
+//      units_outstanding, investor_count, pending_transactions, draft_navs, commitments: { committed, called, received, undrawn, outstanding, overdue, pct_drawn } }
+
+fundNetAssets(db, fund, date, { afterDealing = false })   // the NAV basis above, with its parts and the holdings
+computeNav(db, fundId, date, user)                  // -> { fund_id, date, navs: [fund_nav row] } as drafts (one per class); 409 if published
+publishNav(db, navId, user)                         // draft -> published; 403 for the maker or a wrong role; 409 if not a draft
+supersedeNav(db, navId, { reason, nav_per_unit? }, user)   // -> the new published row; without nav_per_unit it is recomputed from the books
+listNavs(db, fundId, { status, from, to, class_id })
+navSeries(db, fundId, { from, to })                 // published NAVs in date order
+navOn(db, fundId, classId, date)                    // the published NAV in force on a date | null
+
+subscribe(db, { fund_id, investor_account_id, date, amount, class?, entry_load?, entry_load_pct?, drawdown_payment_id?, narration? }, user)
+// -> the pending unit transaction, with cash_txn_id of the DEPOSIT just posted
+redeem(db, { fund_id, investor_account_id, date, units? | amount?, class?, exit_load?, exit_load_pct?, narration? }, user)
+// -> pending. 422 when the units held, less units already waiting in pending redemptions, do not cover it. `amount` is the gross value to redeem.
+allotPending(db, fundId, date, user)
+// Everything pending and dated <= date is dealt at the NAV published for `date`: subscriptions first, then redemptions.
+// -> { date, allotted: [unit txn], skipped: [{ id, reason }] }; 422 when no NAV is published for the date
+cancelUnitTxn(db, id, { reason }, user)             // pending only
+transferUnits(db, { fund_id, from_account_id, to_account_id, date, units, class?, narration? }, user)   // -> { out, in }; no cash, cost moves at average
+subscribeFromDrawdownPayment(db, paymentId, user, { class? })
+// Subscribes what has been received on a drawdown payment (purpose 'investment') and not yet subscribed, dated its paid_date.
+// Call it after receiveDrawdownPayment; 422 when there is nothing new. The clients module is not changed.
+fundOfInvestor(db, accountId)                       // the fund of a fund_investor account's strategy | null
+listUnitTxns(db, fundId, { status, kind, investor_account_id, from, to })   getUnitTxn(db, id)
+
+fundInvestors(db, fund)                             // [{ id, code, name, residency, owner_kind, owner_name }]
+unitRegister(db, fundId, asOf)                      // -> { as_of, nav_date, rows: [{ investor_*, class_code, units, cost, nav_per_unit, value, gain, pct_of_fund }], totals }
+commitmentStatus(db, fundId, asOf?)                 // -> { rows: [{ account_*, committed, called, received, undrawn, pct_drawn, outstanding, overdue }], totals }
+investorStatement(db, fundId, accountId, from, to)
+// -> { fund, account, from, to, opening: { date, units, value }, closing, units (roll-forward), transactions, distributions, fees, totals, xirr, xirr_pct }
+investorHoldings(db, accountId)                     // what one investor account holds, per fund
+netAssetStatement(db, fundId, asOf)                 // assets by asset class and security type, liabilities, net assets, units and NAV
+
+declareDistribution(db, { fund_id, record_date, payment_date, kind: 'income' | 'capital', amount_per_unit, tds_rate?, class?, notes? }, user)
+getDistribution(db, id)                             // with payouts: a preview from the record-date register until paid, the stored rows after
+payDistribution(db, id, user)   cancelDistribution(db, id, user)   listDistributions(db, fundId)
+checkFund(db, data, { existing })                   // CRUD hook
+```
+
+The investor's XIRR dates a subscription on its own date and everything else on the NAV or payment date; a
+transfer counts as money out (in) at the NAV value of the units, and a distribution at its gross amount.
+
+## CRUD resources (hidden from the rail; the web module has its own pages)
+
+| Resource | Table | Notes |
+|---|---|---|
+| `funds` | `fund` | Writes: admin, operations. 422 unless the strategy is unitized and the account is a fund account; one fund per strategy and per account (409). Cannot be deleted |
+| `fund-classes` | `fund_class` | Filter with `?fund_id=`. Cannot be deleted once it has unit transactions |
+
+## Routes (`/api/funds/...`)
+
+| Route | Roles | Result |
+|---|---|---|
+| `GET overview` | any | `{ rows }`: `listFunds` |
+| `GET :id/summary` | any | `fundSummary` |
+| `GET :id/classes`, `GET :id/investors` | any | `{ rows }` |
+| `GET :id/commitments?as_of` | any | `commitmentStatus` |
+| `GET :id/net-assets?as_of` | any | `netAssetStatement` |
+| `POST :id/nav/compute` `{ date }` | admin, operations, fund_manager | 201 `computeNav` |
+| `GET :id/nav?status&from&to` | any | `{ rows }` newest first, with `created_by_name`, `published_by_name` |
+| `GET :id/nav-series?from&to` | any | `{ rows }` published, oldest first |
+| `POST navs/:navId/publish` | admin, checker, fund_manager | the published row |
+| `POST navs/:navId/supersede` `{ reason, nav_per_unit? }` | admin, checker, fund_manager | 201 the new row |
+| `GET :id/unit-transactions?status&kind&investor_account_id&from&to` | any | `{ rows }` |
+| `POST :id/subscribe`, `:id/redeem`, `:id/transfer` | admin, operations | 201 |
+| `POST :id/allot-pending` `{ date }` | admin, operations | `{ date, allotted, skipped }` |
+| `POST unit-transactions/:txnId/cancel` `{ reason }` | admin, operations | the cancelled row |
+| `POST drawdown-payments/:paymentId/subscribe` `{ class? }` | admin, operations | 201 the pending subscription |
+| `GET :id/register?as_of` | any | `unitRegister` (default: the processing date) |
+| `GET :id/investors/:accountId/statement?from&to` | any | `investorStatement` (default: launch date to the processing date) |
+| `GET investor-holdings/:accountId` | any | `{ rows }` |
+| `GET :id/distributions`, `POST :id/distributions` | any / admin, operations | list / 201 declared with its payout preview |
+| `GET distributions/:distId` | any | the distribution with payouts (`preview: true` until paid) |
+| `POST distributions/:distId/pay`, `.../cancel` | admin, operations | the distribution |
+
+## Reports (category "Fund", none uses coverage; each takes `fund_id`)
+
+`fund-nav-history` (`from`, `to`), `fund-unit-holder-register` (`as_of`), `fund-investor-statement`
+(`account_id`, `from`, `to`), `fund-investor-ledger` (`from`, `to`, `status`), `fund-commitment-status`
+(`as_of`), `fund-distribution-statement` (`from`, `to`), `fund-net-asset-statement` (`as_of`).
+
+## Tests
+
+```
+WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,performance,fees,reports,funds,regulatory WC_MIGRATION_PREFIXES=00,02,06,07 npx vitest run src/modules/funds
+```
+
+## Known limits
+
+- An allotted unit transaction cannot be cancelled or reversed, and a paid distribution cannot be undone here.
+- NAVs should be published in date order. Computing a NAV for a date earlier than dealings already allotted
+  gives the figures of that date, but nothing checks that later NAVs still agree.
+- `nav_frequency` is recorded only; any date can have a NAV, and dealing waits for the next published one.
+- `distribution_reinvest` is a unit transaction kind the arithmetic understands, but no route creates it:
+  distributions are paid in cash.
+- Immutability of published NAVs is enforced by the service and by having no update route, not by a database
+  trigger.
+- Fund routes do not apply `user_scope` limits: any signed-in user can read a fund's register.
+- `fundSummary.net_assets` is units x latest published NAV, so it lags the fund account's value until the next
+  NAV. `fund_nav.net_assets` and `units_outstanding` are those before that date's dealing.
+- Entry and exit loads stay in the fund; there is no posting of a load to the manager.
+- One currency.

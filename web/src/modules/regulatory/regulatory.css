@@ -1,0 +1,89 @@
+.regulatory-notice {
+  padding: var(--wc-2) var(--wc-3);
+  border: 1px solid var(--wc-rule);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.regulatory-notice--pending {
+  border-color: var(--wc-ochre);
+  background: var(--wc-ochre-tint);
+}
+
+.regulatory-alert {
+  padding: var(--wc-2) var(--wc-3);
+  border: 1px solid var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-sm);
+}
+
+.regulatory-table + .regulatory-table {
+  margin-top: var(--wc-6);
+}
+
+.regulatory-table h3 {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-md);
+}
+
+.regulatory-cell--heading,
+.regulatory-cell--subtotal {
+  font-weight: 600;
+}
+
+.regulatory-notes {
+  margin: var(--wc-4) 0 0;
+  padding-left: var(--wc-5);
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.regulatory-notes li + li {
+  margin-top: 2px;
+}
+
+.regulatory-compare table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.regulatory-compare th,
+.regulatory-compare td {
+  padding: 6px var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+}
+
+.regulatory-compare th {
+  font-size: var(--wc-text-xs);
+  font-weight: 600;
+  color: var(--wc-muted);
+  border-bottom-color: var(--wc-rule-strong);
+}
+
+.regulatory-compare .is-right {
+  text-align: right;
+}
+
+.regulatory-compare h3 {
+  margin: var(--wc-5) 0 var(--wc-2);
+  font-size: var(--wc-text-md);
+}
+
+.regulatory-statement {
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  padding: var(--wc-5);
+}
+
+.regulatory-statement > h2 {
+  padding-bottom: var(--wc-3);
+  margin-bottom: var(--wc-4);
+  border-bottom: 2px solid var(--wc-ink);
+  font-size: var(--wc-text-lg);
+}
