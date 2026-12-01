@@ -1,0 +1,212 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Route, Routes } from 'react-router-dom';
+import { Providers, mockFetch } from '../../test/helpers.jsx';
+import { ReconRun } from './ReconRun.jsx';
+import { Reconciliation } from './Reconciliation.jsx';
+
+const run = (o = {}) => ({
+  id: 5, kind: 'holdings', as_of: '2025-03-31', period_from: null, period_to: null, source_batch_id: 21, file_name: 'custody-holdings.csv', tolerance: '0.000000',
+  status: 'done', compared_count: 5, matched_count: 2, break_count: 3, open_count: 3, created_by_name: 'Test operator', created_at: '2025-04-01T08:00:00Z', updated_at: '2025-04-01T08:00:00Z',
+  batch_status: 'validated',
+  summary: [
+    { break_type: 'missing_ours', total: 1, open: 1, explained: 0, resolved: 0 },
+    { break_type: 'missing_theirs', total: 1, open: 1, explained: 0, resolved: 0 },
+    { break_type: 'quantity', total: 1, open: 1, explained: 0, resolved: 0 },
+  ],
+  ...o,
+});
+const brk = (id, o = {}) => ({
+  id, recon_run_id: 5, kind: 'holdings', account_code: 'RECA', account_name: 'Recon A', security_code: 'BETA', security_name: 'Beta Works', key: '1|2',
+  ours: '50.000000', theirs: '45.000000', difference: '5.000000', break_type: 'quantity', status: 'open', note: null, detail: { date: '2025-03-31' }, ...o,
+});
+const breaks = [
+  brk(51),
+  brk(52, { security_code: 'GAMMA', security_name: 'Gamma Mills', ours: '10.000000', theirs: null, difference: '10.000000', break_type: 'missing_theirs' }),
+  brk(53, { account_code: 'RECB', ours: null, theirs: '7.000000', difference: '-7.000000', break_type: 'missing_ours' }),
+];
+const page = (rows) => ({ rows, total: rows.length, page: 1, pageSize: 100 });
+const viewer = { id: 5, login: 'view', name: 'Test viewer', roles: ['viewer'] };
+
+const show = (route, user) => render(
+  <Providers route={route} user={user}>
+    <Routes>
+      <Route path="/reconciliation" element={<Reconciliation />} />
+      <Route path="/reconciliation/:id" element={<ReconRun />} />
+    </Routes>
+  </Providers>,
+);
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Reconciliation', () => {
+  const statements = { rows: [{ id: 21, template_code: 'custodian_holdings', file_name: 'custody-holdings.csv', valid_rows: 5, error_rows: 1 }], total: 1 };
+
+  it('starts a run from a validated statement and opens its breaks', async () => {
+    const posted = [];
+    mockFetch({
+      'GET /api/recon/runs': { rows: [], total: 0, page: 1, pageSize: 50 },
+      'GET /api/imports/batches': statements,
+      'POST /api/recon/runs': (url, init) => {
+        posted.push(JSON.parse(init.body));
+        return [201, run()];
+      },
+      'GET /api/recon/runs/5': run(),
+      'GET /api/recon/breaks': page(breaks),
+    });
+    show('/reconciliation');
+    expect(await screen.findByText('No reconciliations have been run yet')).toBeInTheDocument();
+    const start = screen.getByRole('button', { name: 'Run reconciliation' });
+    expect(start).toBeDisabled(); // nothing chosen yet
+    await userEvent.selectOptions(await screen.findByLabelText(/^Statement/), 'Batch 21: custody-holdings.csv (5 valid rows, 1 with errors)');
+    await userEvent.clear(screen.getByLabelText('Tolerance'));
+    await userEvent.type(screen.getByLabelText('Tolerance'), '0.5');
+    await userEvent.click(start);
+    expect(await screen.findByRole('heading', { name: 'Holdings against custodian, run 5' })).toBeInTheDocument();
+    expect(posted).toEqual([{ kind: 'holdings', batch_id: 21, as_of: '', tolerance: '0.5' }]);
+  });
+
+  it('uploads a statement inline, and says what to do when its headings do not match', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/recon/runs': { rows: [], total: 0, page: 1, pageSize: 50 },
+      'GET /api/imports/batches': { rows: [], total: 0 },
+      'POST /api/imports/batches': [400, { error: { code: 'validation', message: 'The file has no column for: Balance. Map a heading of the file to this field and upload it again.' } }],
+    });
+    show('/reconciliation');
+    await userEvent.selectOptions(await screen.findByLabelText(/^Compare/), 'Cash against bank');
+    expect(screen.getByRole('link', { name: 'Import data' })).toHaveAttribute('href', '/imports?template=bank_balances');
+    await userEvent.upload(screen.getByLabelText('Or upload a statement now'), new File(['Account,Date,Bal\nA,2025-03-31,1\n'], 'bank.csv', { type: 'text/csv' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Run reconciliation' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The file has no column for: Balance.');
+    const upload = fetchMock.mock.calls.find(([url, init]) => url === '/api/imports/batches' && init.method === 'POST');
+    expect(upload[1].body.get('template_code')).toBe('bank_balances');
+    expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/recon/runs' && init.method === 'POST')).toBe(false);
+  });
+
+  it('preselects the statement it was opened for, and lists earlier runs', async () => {
+    mockFetch({
+      'GET /api/recon/runs': { rows: [run(), run({ id: 4, kind: 'cash', file_name: 'bank.csv', open_count: 0, break_count: 0 })], total: 2, page: 1, pageSize: 50 },
+      'GET /api/imports/batches': { rows: [{ id: 30, template_code: 'bank_balances', file_name: 'bank-april.csv', valid_rows: 2, error_rows: 0 }], total: 1 },
+      'GET /api/imports/batches/30': { id: 30, template_code: 'bank_balances', file_name: 'bank-april.csv' },
+    });
+    show('/reconciliation?batch=30');
+    expect(await screen.findByLabelText(/^Compare/)).toHaveValue('cash');
+    await vi.waitFor(() => expect(screen.getByLabelText(/^Statement/)).toHaveValue('30'));
+    expect(screen.getByRole('button', { name: 'Run reconciliation' })).toBeEnabled();
+    const first = (await screen.findByText('custody-holdings.csv')).closest('tr');
+    expect(within(first).getByText('3 open')).toBeInTheDocument();
+    expect(within(screen.getByText('bank.csv').closest('tr')).getByText('None open')).toBeInTheDocument();
+  });
+
+  it('lets a viewer read the runs but not start one', async () => {
+    mockFetch({ 'GET /api/recon/runs': { rows: [run()], total: 1, page: 1, pageSize: 50 } });
+    show('/reconciliation', viewer);
+    expect(await screen.findByText('custody-holdings.csv')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run reconciliation' })).not.toBeInTheDocument();
+  });
+});
+
+describe('ReconRun', () => {
+  it('summarises the breaks by type and lists them with ours, theirs and the difference', async () => {
+    const fetchMock = mockFetch({ 'GET /api/recon/runs/5': run(), 'GET /api/recon/breaks': page(breaks) });
+    show('/reconciliation/5');
+    expect(await screen.findByRole('heading', { name: 'Holdings against custodian, run 5' })).toBeInTheDocument();
+    expect(screen.getByText('Lines compared').nextElementSibling).toHaveTextContent('5');
+    expect(screen.getByText('Still open').nextElementSibling).toHaveTextContent('3');
+    const summary = screen.getByRole('table', { name: 'Breaks by type' });
+    expect(within(summary).getByText('On the statement, not in the books')).toBeInTheDocument();
+    const list = screen.getByRole('table', { name: 'Reconciliation breaks' });
+    const row = (await within(list).findByText('GAMMA')).closest('tr');
+    expect(within(row).getByText('In the books, not on the statement')).toBeInTheDocument();
+    expect(within(row).getAllByText('10')).toHaveLength(2); // ours and the difference; theirs is a dash
+    expect(within(row).getByText('31 Mar 2025')).toBeInTheDocument();
+    expect(within(row).getByText('Open')).toBeInTheDocument();
+
+    // Clicking a summary line filters the list to that type.
+    await userEvent.click(within(summary).getByText('Quantity differs'));
+    expect(screen.getByLabelText('Filter by break type')).toHaveValue('quantity');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('break_type=quantity'))).toBe(true));
+  });
+
+  it('marks the selected breaks resolved with a note', async () => {
+    let current = breaks;
+    const posted = [];
+    mockFetch({
+      'GET /api/recon/runs/5': () => run(current === breaks ? {} : { open_count: 1 }),
+      'GET /api/recon/breaks': () => page(current),
+      'POST /api/recon/breaks/bulk': (url, init) => {
+        const body = JSON.parse(init.body);
+        posted.push(body);
+        current = breaks.map((b) => (body.ids.includes(b.id) ? { ...b, status: body.status, note: body.note, resolved_by_name: 'Test operator', resolved_at: '2025-04-01T09:00:00Z' } : b));
+        return { updated: body.ids.length, rows: [] };
+      },
+    });
+    show('/reconciliation/5');
+    const resolve = await screen.findByRole('button', { name: 'Mark resolved' });
+    expect(resolve).toBeDisabled();
+    expect(screen.getByText('Select breaks to mark them')).toBeInTheDocument();
+    const list = screen.getByRole('table', { name: 'Reconciliation breaks' });
+    await within(list).findByText('GAMMA');
+    await userEvent.click(within(list).getByLabelText('Select row 1'));
+    await userEvent.click(within(list).getByLabelText('Select row 2'));
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+
+    await userEvent.click(resolve);
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Mark 2 breaks resolved' })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('Resolved means the difference has been corrected');
+    const confirm = within(dialog).getByRole('button', { name: 'Mark resolved' });
+    expect(confirm).toBeDisabled(); // a note is required
+    await userEvent.type(within(dialog).getByLabelText(/Note/), 'Custodian confirmed by email');
+    await userEvent.click(confirm);
+
+    expect(await screen.findByText('2 breaks marked resolved')).toBeInTheDocument();
+    expect(posted).toEqual([{ ids: [51, 52], status: 'resolved', note: 'Custodian confirmed by email' }]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(within(list).getAllByText('Resolved')).toHaveLength(2));
+    expect(within(list).getAllByText('Custodian confirmed by email')).toHaveLength(2);
+    expect(screen.getByText('Select breaks to mark them')).toBeInTheDocument(); // selection cleared
+    await vi.waitFor(() => expect(screen.getByText('Still open').nextElementSibling).toHaveTextContent('1'));
+  });
+
+  it('marks one break explained, keeping the dialog open with the reason when the server refuses', async () => {
+    mockFetch({
+      'GET /api/recon/runs/5': run(), 'GET /api/recon/breaks': page(breaks),
+      'POST /api/recon/breaks/bulk': [404, { error: { code: 'not_found', message: 'Reconciliation break not found' } }],
+    });
+    show('/reconciliation/5');
+    const list = await screen.findByRole('table', { name: 'Reconciliation breaks' });
+    await within(list).findByText('GAMMA');
+    await userEvent.click(within(list).getByLabelText('Select row 3'));
+    await userEvent.click(screen.getByRole('button', { name: 'Mark explained' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Mark 1 break explained' })).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText(/Note/), 'In transit');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark explained' }));
+    expect(await within(dialog).findByText('Reconciliation break not found')).toBeInTheDocument();
+  });
+
+  it('gives a viewer the breaks and the export, but no way to mark or rerun', async () => {
+    mockFetch({ 'GET /api/recon/runs/5': run(), 'GET /api/recon/breaks': page(breaks) });
+    show('/reconciliation/5', viewer);
+    expect(await screen.findByText('GAMMA')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export breaks' })).toBeEnabled();
+    for (const name of ['Mark explained', 'Mark resolved', 'Reopen', 'Run again']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Select row 1')).not.toBeInTheDocument();
+  });
+
+  it('shows money for a cash run and no security column', async () => {
+    mockFetch({
+      'GET /api/recon/runs/5': run({ kind: 'cash', tolerance: '1.000000', summary: [{ break_type: 'amount', total: 1, open: 1, explained: 0, resolved: 0 }] }),
+      'GET /api/recon/breaks': page([brk(61, { kind: 'cash', security_code: null, security_name: null, ours: '4700.000000', theirs: '4700.750000', difference: '-0.750000', break_type: 'amount' })]),
+    });
+    show('/reconciliation/5');
+    const list = await screen.findByRole('table', { name: 'Reconciliation breaks' });
+    const row = (await within(list).findByText('RECB'.replace('B', 'A'))).closest('tr');
+    expect(within(row).getByText('4,700.00')).toBeInTheDocument();
+    expect(within(row).getByText('4,700.75')).toBeInTheDocument();
+    expect(within(row).getByText('-0.75')).toBeInTheDocument();
+    expect(within(list).queryByRole('columnheader', { name: 'Security' })).not.toBeInTheDocument();
+  });
+});

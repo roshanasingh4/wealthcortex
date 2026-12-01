@@ -1,0 +1,47 @@
+/* Reconciliation screens. Colours and sizes come from ui/tokens.css. */
+
+.reconciliation-start {
+  max-width: 980px;
+}
+
+.reconciliation-start__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wc-2);
+  margin-top: var(--wc-4);
+}
+
+.reconciliation-start__file {
+  display: block;
+  height: var(--wc-control-h);
+  font: inherit;
+  font-size: var(--wc-text-sm);
+}
+
+.reconciliation-notice {
+  max-width: 760px;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.reconciliation-notice--error {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.reconciliation-subhead {
+  margin: 0 0 var(--wc-2);
+  font-size: var(--wc-text-lg);
+  font-weight: 600;
+}
+
+.reconciliation-note {
+  display: block;
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  white-space: normal;
+}

@@ -1,0 +1,129 @@
+/* Import screens. Colours and sizes come from ui/tokens.css. */
+
+.imports-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-6);
+  margin: 0 0 var(--wc-4);
+  padding: 0 0 var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+  list-style: none;
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.imports-steps [aria-current='step'] {
+  color: var(--wc-ink);
+  font-weight: 600;
+}
+
+.imports-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--wc-3);
+  max-width: 760px;
+  padding: var(--wc-6);
+  background: var(--wc-surface);
+  border: 1px dashed var(--wc-rule-strong);
+}
+
+.imports-drop.is-over {
+  border-color: var(--wc-green);
+  background: var(--wc-green-tint);
+}
+
+.imports-drop__file {
+  display: block;
+  font: inherit;
+  font-size: var(--wc-text-sm);
+}
+
+.imports-notice {
+  max-width: 760px;
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.imports-notice--error {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.imports-map {
+  width: 100%;
+  max-width: 980px;
+  border-collapse: collapse;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-sm);
+}
+
+.imports-map th,
+.imports-map td {
+  padding: var(--wc-2) var(--wc-3);
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.imports-map th {
+  font-size: var(--wc-text-xs);
+  font-weight: 600;
+  color: var(--wc-muted);
+}
+
+.imports-map tr.is-missing td {
+  background: var(--wc-brick-tint);
+}
+
+.imports-map__warn {
+  margin: var(--wc-1) 0 0;
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-xs);
+}
+
+.imports-map__help {
+  display: block;
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+}
+
+.imports-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--wc-4);
+  max-width: 980px;
+}
+
+.imports-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wc-2);
+}
+
+.imports-cell--error {
+  display: block;
+  margin: calc(var(--wc-1) * -1) calc(var(--wc-2) * -1);
+  padding: var(--wc-1) var(--wc-2);
+  background: var(--wc-brick-tint);
+}
+
+.imports-cell__message {
+  display: block;
+  color: var(--wc-brick-strong);
+  font-size: var(--wc-text-xs);
+  white-space: normal;
+}
+
+.imports-cell__note {
+  display: block;
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  white-space: normal;
+}
