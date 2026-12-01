@@ -73,8 +73,9 @@ row an error (used for "this reference is already in the books; the row will be 
 - Booleans: `y/n/yes/no/true/false/1/0`.
 - Codes are resolved with one query per referenced table per batch (`lookups.js`), without
   regard to case. A security column accepts a code or an ISIN (the code wins; an ISIN shared
-  by two securities is an error). Users with `user_scope` rows get an error on accounts
-  outside their coverage.
+  by two securities is an error). Users with `user_scope` rows cannot use the import routes at
+  all (see Security); called directly, the service still marks rows for accounts outside the
+  user's coverage as errors.
 
 ## System templates
 
@@ -171,15 +172,15 @@ rejectBatch(db, batchId, reason, user)      // -> batch
 postBatch(batchId, user)                    // -> batch. Opens its own transactions and writes the job_run; do not call inside withTx
 postBatchRows(db, batchId, user)            // the posting itself, for a batch already set to 'posting'
 deleteBatch(db, batchId, user)              // -> batch + { undone }
-getBatch(db, id)                            // (pool ok) batch with names, columns, first_errors; 404
+getBatch(db, id, user?)                         // (pool ok) batch with names, columns, first_errors; 404
 listBatches(db, filters)                    // (pool ok)
-listRows(db, batchId, { status, page, pageSize })   // (pool ok)
-errorsCsv(db, batchId)                      // (pool ok) -> CSV text
+listRows(db, batchId, { status, page, pageSize }, user?)   // (pool ok) with `user`, identifiers are masked unless they load or approve batches
+errorsCsv(db, batchId, user?)               // (pool ok) -> CSV text, formula-safe; masking as listRows
 listTemplates(db)                           // (pool ok)
 requiresApproval(db, handler)               // (pool ok) -> boolean
 sampleCsv(code)                             // -> CSV text
 listMappings(db, templateCode?)  saveMapping(db, { template_code, name, mapping }, user)
-updateMapping(db, id, { name?, mapping? }, user)  deleteMapping(db, id)          // (pool ok)
+updateMapping(db, id, { name?, mapping? }, user)  deleteMapping(db, id, user)       // (pool ok)
 validateRows(ctx, rows, { single })         // the validation pass, in place
 describeError(err)                          // -> [{ path, message }] for any thrown error
 syncTemplates(db)                           // writes handler columns to import_template (run at startup)
@@ -197,6 +198,50 @@ detectDelimiter(text) readCsv(bufferOrText, { delimiter }) readXlsx(buffer, { sh
 // templates/registry.js
 registerTemplate(handler) getTemplate(code) allTemplates() col(key, label, type, extra) req(key, label, type, extra)
 ```
+
+## Security
+
+Roles (admin always passes; the guard runs before anything is read from the request):
+
+| Route | Roles |
+|---|---|
+| `GET /imports/templates`, `GET /imports/templates/:code/sample.csv` | any signed-in user |
+| `GET /imports/mappings`, `GET /imports/batches`, `/batches/:id`, `/batches/:id/rows`, `/batches/:id/errors.csv` | any role, but only users who see every client |
+| `POST /imports/inspect`, `POST /imports/batches`, `PUT /imports/rows/:id`, `POST/PUT/DELETE /imports/mappings`, `POST /batches/:id/validate`, `submit`, `post`, `delete` | operations |
+| `POST /batches/:id/approve`, `reject` | checker |
+
+- **Coverage.** Every route except the two template routes carries `requireUnrestricted`: a user whose
+  access is limited to some clients (`user_scope`) gets 403. A file holds many clients' rows next to
+  firm-wide masters, prices and statements; its validation messages say which codes, bank account numbers
+  and custody ids exist; its duplicate check names other people's files. None of that can be cut down to
+  one client.
+- **Maker-checker.** `approve` and `reject` lock the batch row, check its status, and then refuse anyone
+  who uploaded the batch or corrected one of its rows (from the audit trail: `upload` and `update_row`),
+  whatever roles they hold, unless the firm switched `allow_self_approval` on (`mayDecideOn`).
+- **Uploads.** One file of at most 10 MB (413 beyond that), held in memory; at most 8 text fields of 64 KB
+  each. The content decides the type: a workbook must be a zip, a CSV must be plain text, anything else is
+  a 400 whatever the file is called. Before a workbook reaches exceljs its zip container is checked by
+  `inspectXlsxContainer`: every entry is inflated with a hard output limit, so the 100 MB total is measured
+  on what the data really expands to, not on what the zip headers claim; more than 2,000 entries, Zip64,
+  encryption and unknown compression methods are refused, and so is a sheet with more than 50,000 rows or
+  2,000,000 cells. CSV and XLSX alike: at most 50,000 data rows, 200 columns, 2,000 characters in a cell
+  (`FILE_LIMITS` in `files.js`). What is not bounded: exceljs still builds the whole workbook (up to those
+  limits) in memory.
+- **Fields.** `mapping` and `options` must each be one flat JSON object; keys `__proto__`, `constructor`
+  and `prototype` are refused. Of `options` only `sheet`, `delimiter`, `dry_run` and `force` are kept.
+  Headings named like a built-in object property get " (column)" appended. File names are stored through
+  `safeFileName`.
+- **Exports.** `errors.csv` and the sample files are sent as attachments with `nosniff`. Every cell of
+  `errors.csv` goes through `safeRows`, so text starting with `= + - @`, tab or CR gets a leading
+  apostrophe and plain numbers (negative ones too) stay as they are.
+- **Identifiers.** Tax ids, dates of birth, bank account numbers, custody client ids and KYC references
+  in rows, `first_errors` and `errors.csv` are shown in full to operations, checkers and administrators
+  and masked for everyone else.
+- **Parsers.** Dates longer than 40 characters and numbers longer than 60 are refused before any pattern
+  runs; exponents beyond e+/-30 are refused; error messages repeat at most 60 characters of the cell.
+- **Audit.** `upload`, `update_row` (before and after of the corrected fields), `revalidate`, `submit`,
+  `approve`, `reject`, `post`, `post_failed`, `delete` on `import_batch`; `save`, `update`, `delete` on
+  `import_mapping`. Each is written in the transaction of the change, with the acting user.
 
 ## Adding a template
 

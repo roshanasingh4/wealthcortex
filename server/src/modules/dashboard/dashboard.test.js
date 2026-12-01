@@ -198,9 +198,9 @@ describe('dashboard on the three-account scenario', () => {
     expect(pick(res.top_clients.rows, 'label')).toEqual(['South Family']);
     expect(pick(res.top_holdings, 'security_code', 'market_value')).toEqual([{ security_code: 'ALPHA', market_value: '60000.0000' }]);
     expect(res.recent_activity.every((r) => r.account_code === 'ACC')).toBe(true);
-    // Asking for another family by name gives nothing rather than their figures.
-    const other = (await rm.get('/api/dashboard/summary', { scope_kind: 'family_group', scope_id: s.north.id })).body;
-    expect(other).toMatchObject({ net_value: '0.0000', accounts: 0 });
+    // Asking for another family by id answers as if that family did not exist.
+    const other = await rm.get('/api/dashboard/summary', { scope_kind: 'family_group', scope_id: s.north.id });
+    expect(other.status).toBe(404);
   });
 
   it('management reports: top holdings and capital flows by month', async () => {

@@ -144,3 +144,34 @@ WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,
 - `generate-all` runs in the request, one account after another.
 - Comparison matches tables by position, so it is meant for two filings of the same kind.
 - One currency.
+
+## Access rules
+
+Roles (admin always passes; `viewer` has no access to filings or the complaints register):
+
+| Route | Roles |
+| --- | --- |
+| `GET /regulatory/filings`, `/:id`, `/:id/export`, `/:id/compare/:otherId`, `GET /regulatory/complaints` | compliance, operations, checker, fund_manager |
+| `POST /regulatory/filings`, `PUT`/`DELETE /regulatory/filings/:id`, `POST /:id/rebuild`, `POST /regulatory/complaints/:id/resolve`, `POST /regulatory/disclosure/generate-all` | compliance, operations |
+| `POST /regulatory/filings/:id/review`, `/file` | compliance |
+
+Per-client isolation (users with access rules, see `lib/access.js`):
+
+- A filing pack is about the whole firm, so every filing route (and `buildPack`) refuses a user whose access is limited
+  to some clients with 403.
+- The complaints register and `resolveComplaint` follow the complaint's account: other clients' complaints are left
+  out or answer 404. Complaints recorded against no account stay visible, as in the generic `/complaints` list.
+- The compliance reports get `visibleAccountIds` (null for an unrestricted user): `complaintsSummary` counts only
+  those accounts' complaints and `aifFundSummary` returns no tables. The other builders already work from `accountIds`.
+- Disclosure statements are generated for the accounts of the coverage the user may see.
+- Related parties are firm reference data (`scope: false`).
+
+Review: nobody with a hand in the draft may review it: not the user who prepared or rebuilt it, and not one who
+changed its notes since the last review (`allow_self_approval` lifts this). Changing the notes of a reviewed filing
+sends it back to draft. Review and filing lock the row and check its status.
+
+Request bodies: a filing takes `kind`, `period_from`, `period_to`, `strategy_id`, `notes`; `file` takes `filed_on`;
+resolving a complaint takes `resolved_date` and `resolution`. Notes are text of at most 5000 characters.
+
+Exports: downloads are sent with `downloadHeaders` (attachment, safe file name, `nosniff`). For Excel, text cells that
+start with `=`, `+`, `-` or `@` get a leading apostrophe (`safeResult`); numeric cells are untouched.

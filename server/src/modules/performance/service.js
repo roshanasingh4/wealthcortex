@@ -11,6 +11,7 @@
 
 import { many, one, withTx } from '../../db.js';
 import { badRequest, notFound } from '../../http.js';
+import { visibility } from '../../lib/access.js';
 import { addDays, addMonths, addYears, daysBetween, eachDay, fyStart, isDate, isWeekend, monthEnd, today } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { ensureParam, getParam } from '../../lib/params.js';
@@ -915,6 +916,23 @@ async function getComposite(db, compositeId) {
   return c;
 }
 
+/** Longest period a composite is computed over in one go (day by day, for every member). */
+export const MAX_COMPOSITE_DAYS = 7320;
+
+/**
+ * 404 unless the composite exists and every one of its member accounts is inside the user's coverage (a composite
+ * mixes its members into one figure, so seeing part of it is not possible). Users who are not limited to some
+ * clients always pass. `orOwnEmpty` also lets a limited user through to an empty composite they created.
+ */
+export async function assertCompositeVisible(db, user, compositeId, { orOwnEmpty = false } = {}) {
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return;
+  const composite = await one(db, 'select id, created_by from composite where id = $1', [compositeId]);
+  const members = composite ? await many(db, 'select account_id from composite_member where composite_id = $1', [compositeId]) : [];
+  const ok = members.length ? members.every((m) => vis.accountSet.has(m.account_id)) : !!composite && orOwnEmpty && composite.created_by === user.id;
+  if (!ok) throw notFound('Composite');
+}
+
 /**
  * Daily composite rows. On each day the composite is the accounts that are members that day (entry_date to
  * exit_date inclusive): opening = their values at the previous close, flow and closing = theirs for the day.
@@ -966,6 +984,7 @@ function compositeDefaultFrom(composite, members) {
  */
 export async function compositeReturn(db, compositeId, from, to) {
   checkRange(from, to);
+  if (daysBetween(from, to) > MAX_COMPOSITE_DAYS) throw badRequest('Choose a period of at most twenty years', [{ path: 'from', message: 'Range too long' }]);
   const composite = await getComposite(db, compositeId);
   const threshold = await annualizeThreshold(db);
   const { rows } = await compositeDays(db, compositeId, from, to);
@@ -990,6 +1009,7 @@ export async function compositeMonthly(db, compositeId, from, to) {
   const memberRows = await many(db, 'select entry_date from composite_member where composite_id = $1', [compositeId]);
   const start = from ?? compositeDefaultFrom(composite, memberRows);
   if (!start || start >= to) return { composite, from: start, to, rows: [], total: null };
+  if (daysBetween(start, to) > MAX_COMPOSITE_DAYS) throw badRequest('Choose a period of at most twenty years', [{ path: 'from', message: 'Range too long' }]);
   const threshold = await annualizeThreshold(db);
   const { rows: days } = await compositeDays(db, compositeId, start, to);
   const byDate = new Map(days.map((d) => [d.date, d]));

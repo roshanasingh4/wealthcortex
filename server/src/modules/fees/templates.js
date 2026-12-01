@@ -5,7 +5,8 @@ import { insert, many, one, update } from '../../db.js';
 import { badRequest, forbidden, notFound, rule, validate } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate } from '../../lib/dates.js';
-import { mayDecideOn } from '../../lib/params.js';
+import { assertAccountVisible } from '../../lib/access.js';
+import { makersSinceApproval, mayDecideOn } from '../../lib/params.js';
 import { formatInr, D } from '../../lib/money.js';
 import { COMPONENTS } from './calc.js';
 
@@ -15,9 +16,11 @@ export const FREQUENCIES = ['monthly', 'quarterly', 'half_yearly', 'annual'];
 const TEMPLATE_FIELDS = ['name', 'description', 'valid_from', 'valuation_basis', 'rate_level', 'frequency', 'charge_at', 'slab_mode', 'min_annual', 'fixed_annual', 'tax_rate_pct', 'day_basis', 'active'];
 const TERM_FIELDS = ['hurdle_rate_pct', 'hurdle_type', 'benchmark_id', 'high_water_mark', 'hwm_reset', 'charge_frequency', 'catch_up', 'before_expenses', 'first_charge_after_months', 'partial_withdrawal'];
 
-const decimal = z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => /^\d+(\.\d+)?$/.test(v), 'Must be a number that is not negative');
+// At most 14 digits before the point and 6 after: what the numeric columns hold, so an absurd value is a 400 and not a database error.
+const NUMBER = /^\d{1,14}(\.\d{1,6})?$/;
+const decimal = z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => NUMBER.test(v), 'Must be a number that is not negative');
 const optionalDecimal = z.union([z.string(), z.number(), z.null()]).optional().transform((v) => (v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim()))
-  .refine((v) => v === null || /^\d+(\.\d+)?$/.test(v), 'Must be a number that is not negative');
+  .refine((v) => v === null || NUMBER.test(v), 'Must be a number that is not negative');
 const date = z.string().refine(isDate, 'Must be a date (YYYY-MM-DD)');
 const optionalId = z.union([z.number(), z.string(), z.null()]).optional().transform((v) => (v === null || v === undefined || v === '' ? null : Number(v)))
   .refine((v) => v === null || (Number.isInteger(v) && v > 0), 'Must be a record id');
@@ -45,8 +48,8 @@ const termsSchema = z.object({
 });
 
 const templateSchema = z.object({
-  name: z.string().trim().min(1, 'Required'),
-  description: z.string().nullable().optional(),
+  name: z.string().trim().min(1, 'Required').max(200),
+  description: z.string().max(4000).nullable().optional(),
   valid_from: date.default('1900-01-01'),
   valuation_basis: z.enum(VALUATION_BASES).default('average_daily'),
   rate_level: z.enum(['portfolio', 'asset_class']).default('portfolio'),
@@ -58,7 +61,7 @@ const templateSchema = z.object({
   tax_rate_pct: decimal.default('18'),
   day_basis: z.union([z.string(), z.number()]).transform(String).refine((v) => ['365', 'actual'].includes(v), 'Must be 365 or actual').default('365'),
   active: z.boolean().default(true),
-  slabs: z.array(slabSchema).default([]),
+  slabs: z.array(slabSchema).max(200).default([]),
   performance_terms: termsSchema.nullable().optional(),
 });
 
@@ -93,6 +96,10 @@ function parseTemplate(body) {
   }
   if (data.performance_terms?.hurdle_type === 'benchmark' && !data.performance_terms.benchmark_id) problems.push({ path: 'performance_terms.benchmark_id', message: 'Choose the benchmark the hurdle follows' });
   if (data.slabs.some((s) => s.component === 'performance') && !data.performance_terms) problems.push({ path: 'performance_terms', message: 'Performance slabs need performance terms' });
+  // Rates are percentages: more than 100 is a typing mistake (and would not fit the column).
+  if (D(data.tax_rate_pct).gt(100)) problems.push({ path: 'tax_rate_pct', message: 'Must be between 0 and 100' });
+  data.slabs.forEach((s, i) => { if (D(s.rate_pct).gt(100)) problems.push({ path: `slabs.${i}.rate_pct`, message: 'Must be between 0 and 100' }); });
+  if (data.performance_terms && D(data.performance_terms.hurdle_rate_pct).gt(100)) problems.push({ path: 'performance_terms.hurdle_rate_pct', message: 'Must be between 0 and 100' });
   if (problems.length) throw badRequest('Some fields are not valid', problems);
   return data;
 }
@@ -183,7 +190,7 @@ export async function cloneTemplate(db, id, { name, valid_from } = {}, user) {
   if (valid_from && !isDate(valid_from)) throw badRequest('valid_from must be a date', [{ path: 'valid_from', message: 'Must be a date (YYYY-MM-DD)' }]);
   const body = {
     ...Object.fromEntries(TEMPLATE_FIELDS.map((k) => [k, source[k]])),
-    name: name?.trim() || (valid_from && valid_from !== source.valid_from ? source.name : `${source.name} (copy)`),
+    name: (typeof name === 'string' ? name.trim().slice(0, 200) : '') || (valid_from && valid_from !== source.valid_from ? source.name : `${source.name} (copy)`),
     valid_from: valid_from || source.valid_from,
     slabs: source.slabs.map(({ component, asset_class_id, from_value, to_value, rate_pct, distributor_share_pct }) => ({ component, asset_class_id, from_value, to_value, rate_pct, distributor_share_pct })),
     performance_terms: source.performance_terms ? Object.fromEntries(TERM_FIELDS.map((k) => [k, source.performance_terms[k]])) : null,
@@ -191,12 +198,18 @@ export async function cloneTemplate(db, id, { name, valid_from } = {}, user) {
   return saveTemplate(db, null, body, user);
 }
 
-/** Approve or reject a pending template. The maker of the change cannot decide on it. */
-export async function decideTemplate(db, id, decision, reason, user) {
+/**
+ * Approve or reject a pending template. Nobody who created or edited it since it was last approved may decide on
+ * it: not the last editor, and not an earlier one whose slabs or terms are still part of what is being approved.
+ */
+export async function decideTemplate(db, id, decision, rawReason, user) {
+  const reason = typeof rawReason === 'string' ? rawReason.trim().slice(0, 1000) : '';
   const existing = await one(db, 'select * from fee_template where id = $1 for update', [id]);
   if (!existing) throw notFound('Fee template');
   if (existing.approval_status !== 'pending') throw rule('This fee template is not waiting for approval');
-  if (!(await mayDecideOn(db, user, existing.updated_by))) throw forbidden('You cannot approve or reject your own change');
+  const everApproved = await one(db, "select 1 as yes from audit_log where entity = 'fee_template' and entity_id = $1 and action = 'approve' limit 1", [id]);
+  const makers = [existing.updated_by, ...(everApproved ? [] : [existing.created_by]), ...(await makersSinceApproval(db, 'fee_template', id))];
+  if (!(await mayDecideOn(db, user, makers))) throw forbidden('You cannot approve or reject your own change');
   if (decision === 'rejected' && !reason) throw badRequest('Give a reason for rejecting', [{ path: 'reason', message: 'Required' }]);
   await db.query('update fee_template set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1',
     [id, decision, user.id, decision === 'rejected' ? reason : null]);
@@ -243,6 +256,7 @@ export async function assignTemplate(db, { account_ids, fee_template_id, valid_f
 export async function removeAssignment(db, id, user) {
   const row = await one(db, 'select * from account_fee_assignment where id = $1 for update', [id]);
   if (!row) throw notFound('Assignment');
+  await assertAccountVisible(db, user, row.account_id, 'Assignment');
   await db.query('delete from account_fee_assignment where id = $1', [id]);
   await syncAccountTemplate(db, [row.account_id]);
   await audit(db, user, 'account_fee_assignment', id, 'delete', row, null);

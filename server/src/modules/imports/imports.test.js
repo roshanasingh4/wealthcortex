@@ -3,7 +3,8 @@
 import ExcelJS from 'exceljs';
 import pg from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { query } from '../../db.js';
+import { query, withTx } from '../../db.js';
+import { createBatch, listRows } from './service.js';
 import { api, loginAs, makeAccount, makeSecurity, postTxn, resetDb, seedBasics } from '../../../test/helpers.js';
 import { cashBalance, holdingsAsOf } from '../valuation/service.js';
 import { csvOf, loadApproved, rowsOf, sendFile, uploadBatch } from './testkit.js';
@@ -420,13 +421,17 @@ describe('errors and corrections', () => {
     expect(res.body).toMatchObject({ status: 'validated', valid_rows: 2, error_rows: 0, first_errors: [] });
   });
 
-  it('limits a user with a restricted coverage to the accounts they cover', async () => {
+  it('refuses the import routes to a user with a restricted coverage, and the service still marks rows outside it', async () => {
     const other = await makeAccount({ name: 'Out of reach' });
     const scoped = await loginAs('operations');
     await query("insert into user_scope (user_id, scope_kind, scope_id) values ($1, 'account', $2)", [scoped.user.id, base.account.id]);
-    const up = await uploadBatch(scoped, 'opening_cash', csvOf([['Account', 'Date', 'Amount'], [acct, '2024-06-20', '10'], [other.code, '2024-06-20', '10']]), { fileName: 'scope.csv' });
-    expect(up.body).toMatchObject({ valid_rows: 1, error_rows: 1 });
-    expect(up.body.first_errors[0].errors[0].message).toBe(`Account ${other.code} is outside the accounts you cover`);
+    const file = csvOf([['Account', 'Date', 'Amount'], [acct, '2024-06-20', '10'], [other.code, '2024-06-20', '10']]);
+    expect((await uploadBatch(scoped, 'opening_cash', file, { fileName: 'scope.csv' })).status).toBe(403);
+    // Called directly (not through a route), the framework still refuses rows for accounts outside the coverage.
+    const batch = await withTx((tx) => createBatch(tx, { template_code: 'opening_cash', file_name: 'scope.csv', buffer: Buffer.from(file) }, scoped.user));
+    expect(batch).toMatchObject({ valid_rows: 1, error_rows: 1 });
+    const { rows } = await listRows(db, batch.id, { status: 'error' });
+    expect(rows[0].errors[0].message).toBe(`Account ${other.code} is outside the accounts you cover`);
   });
 });
 

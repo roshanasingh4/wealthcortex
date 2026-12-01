@@ -1,24 +1,37 @@
 import ExcelJS from 'exceljs';
+import { safeCell } from '../../../lib/safeCell.js';
 import { formatDateTime, isBlank, labelledTotals } from '../format.js';
 import { sectionTitle } from './csv.js';
 
 const NUM_FMT = { money: '#,##0.00', quantity: '#,##0.####', price: '#,##0.00##', percent: '0.00"%"', integer: '#,##0', date: 'dd mmm yyyy' };
 const NUMERIC = ['money', 'quantity', 'price', 'percent', 'integer'];
 
-/** A typed cell value: numbers for numeric columns, a Date (UTC midnight) for dates, text otherwise. */
+const PLAIN_NUMBER = /^-?(\d+(\.\d*)?|\.\d+)(e[+-]?\d{1,3})?$/i;
+/** Text for a text cell: never an object (exceljs writes { formula } objects as formulas), never a formula. */
+const text = (value) => safeCell(typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value));
+
+/**
+ * A typed cell value: real numbers for numeric columns (so negative figures stay figures), a Date (UTC midnight)
+ * for dates, and text otherwise. Whatever is not a plain number or date is written as text through safeCell.
+ */
 export function cellValue(value, type) {
   if (isBlank(value)) return null;
   if (NUMERIC.includes(type)) {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : String(value);
+    if (typeof value === 'number') return Number.isFinite(value) ? value : text(value);
+    const s = typeof value === 'string' ? value.trim() : null;
+    return s !== null && s.length <= 80 && PLAIN_NUMBER.test(s) && Number.isFinite(Number(s)) ? Number(s) : text(value);
   }
-  if (type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(String(value))) return new Date(`${String(value).slice(0, 10)}T00:00:00Z`);
-  return typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value);
+  if (type === 'date' && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) {
+    const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  if (type === 'date' && value instanceof Date && !Number.isNaN(value.getTime())) return value;
+  return text(value);
 }
 
 /** Sheet names: at most 31 characters, none of []:*?/\ and unique within the workbook. */
 export function sheetName(title, used) {
-  const base = (String(title || 'Report').replace(/[[\]:*?/\\]/g, ' ').replace(/\s+/g, ' ').trim() || 'Report').slice(0, 31);
+  const base = (String(title || 'Report').replace(/[[\]:*?/\\]/g, ' ').replace(/^[\s=+\-@']+/, '').replace(/\s+/g, ' ').trim() || 'Report').slice(0, 31);
   let name = base;
   for (let i = 2; used.has(name.toLowerCase()); i += 1) name = `${base.slice(0, 31 - String(i).length - 1)} ${i}`;
   used.add(name.toLowerCase());
@@ -38,7 +51,7 @@ export async function renderXlsx(result) {
     const ws = wb.addWorksheet(sheetName(sectionTitle(s) || result.title, used), { views: [{ state: 'frozen', ySplit: 1 }] });
     const widths = s.columns.map((c) => String(c.label).length);
     const fit = (i, v) => { if (v !== null) widths[i] = Math.max(widths[i], v instanceof Date ? 11 : typeof v === 'number' ? v.toFixed(2).length + 3 : String(v).length); };
-    const header = ws.addRow(s.columns.map((c) => c.label));
+    const header = ws.addRow(s.columns.map((c) => text(c.label)));
     header.font = { bold: true };
     header.eachCell((cell, n) => {
       cell.border = { bottom: { style: 'thin' } };
@@ -64,12 +77,12 @@ export async function renderXlsx(result) {
     ws.columns.forEach((column, i) => { column.width = Math.min(60, Math.max(8, (widths[i] ?? 8) + 2)); });
   }
   const about = wb.addWorksheet('About');
-  about.addRow(['Report', result.title]).font = { bold: true };
-  if (result.subtitle) about.addRow(['Period', result.subtitle]);
-  if (result.coverage_label) about.addRow(['Coverage', result.coverage_label]);
+  about.addRow(['Report', text(result.title)]).font = { bold: true };
+  if (result.subtitle) about.addRow(['Period', text(result.subtitle)]);
+  if (result.coverage_label) about.addRow(['Coverage', text(result.coverage_label)]);
   about.addRow(['Generated', formatDateTime(result.generated_at)]);
-  for (const [k, v] of Object.entries(result.params || {})) if (!isBlank(v)) about.addRow([`Parameter: ${k}`, String(v)]);
-  for (const n of result.notes || []) about.addRow(['Note', n]);
+  for (const [k, v] of Object.entries(result.params || {})) if (!isBlank(v)) about.addRow([`Parameter: ${k}`, text(v)]);
+  for (const n of result.notes || []) about.addRow(['Note', text(n)]);
   about.getColumn(1).width = 28;
   about.getColumn(2).width = 70;
   return Buffer.from(await wb.xlsx.writeBuffer());

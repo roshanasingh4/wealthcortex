@@ -3,10 +3,11 @@
 
 import { insert, many, one, withTx } from '../../db.js';
 import { badRequest, forbidden, HttpError, notFound, rule } from '../../http.js';
+import { assertAccountsVisible, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate, isLeapYear, today } from '../../lib/dates.js';
 import { formatInr, D, Decimal, ZERO } from '../../lib/money.js';
-import { getParam } from '../../lib/params.js';
+import { getParam, mayDecideOn } from '../../lib/params.js';
 import { ageingBucket } from '../clients/drawdowns.js';
 import { benchmarkReturn } from '../securities/prices.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
@@ -33,9 +34,10 @@ function checkPeriod(from, to) {
 }
 
 function checkComponents(components) {
+  if (components !== undefined && components !== null && !Array.isArray(components)) throw badRequest('components must be a list', [{ path: 'components', message: `Use any of ${COMPONENTS.join(', ')}` }]);
   const list = components?.length ? [...new Set(components)] : [...COMPONENTS];
   const bad = list.filter((c) => !COMPONENTS.includes(c));
-  if (bad.length) throw badRequest(`Unknown fee component: ${bad.join(', ')}`, [{ path: 'components', message: `Use any of ${COMPONENTS.join(', ')}` }]);
+  if (bad.length) throw badRequest(`Unknown fee component: ${bad.slice(0, 5).map((c) => String(c).slice(0, 40)).join(', ')}`, [{ path: 'components', message: `Use any of ${COMPONENTS.join(', ')}` }]);
   return COMPONENTS.filter((c) => list.includes(c));
 }
 
@@ -332,39 +334,65 @@ const INVOICE_SELECT = `
   from invoice i join account a on a.id = i.account_id join owner o on o.id = a.owner_id
     left join distributor d on d.id = i.distributor_id left join fee_template t on t.id = i.fee_template_id`;
 
-/** A run with its invoices (each with lines). Throws 404. */
-export async function getFeeRun(db, id) {
+/**
+ * 404 unless every account billed in the run is inside the user's coverage (a run is one record over several
+ * accounts). A user without access rules, and system work without a user, sees every run.
+ */
+async function assertRunVisible(db, id, user) {
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return;
+  const accounts = (await many(db, 'select distinct account_id from invoice where fee_run_id = $1', [id])).map((r) => r.account_id);
+  if (!accounts.length) throw notFound('Fee run');
+  await assertAccountsVisible(db, user, accounts, 'Fee run');
+}
+
+/**
+ * A run with its invoices (each with lines). Throws 404, also when `user` is given and the run bills an account
+ * outside that user's coverage.
+ */
+export async function getFeeRun(db, id, user = null) {
   const run = await one(db, `
     select r.*, m.name as created_by_name, ap.name as approved_by_name, p.name as posted_by_name
     from fee_run r left join app_user m on m.id = r.created_by left join app_user ap on ap.id = r.approved_by left join app_user p on p.id = r.posted_by
     where r.id = $1`, [id]);
   if (!run) throw notFound('Fee run');
+  await assertRunVisible(db, id, user);
   const invoices = await many(db, `${INVOICE_SELECT} where i.fee_run_id = $1 order by a.code, i.id`, [id]);
   const lines = await many(db, 'select l.* from invoice_line l join invoice i on i.id = l.invoice_id where i.fee_run_id = $1 order by l.invoice_id, l.sort_order, l.id', [id]);
   for (const inv of invoices) inv.lines = lines.filter((l) => l.invoice_id === inv.id);
   return { ...run, invoices };
 }
 
-export async function listFeeRuns(db, { status = null, page = 1, pageSize = 50 } = {}) {
-  const total = (await one(db, 'select count(*)::int as n from fee_run where ($1::text is null or status = $1)', [status])).n;
+/**
+ * Runs, newest first. `accountIds` (null = no limit) keeps only the runs whose every billed account is in the list:
+ * pass `accountFilter(await visibility(db, user))` for a user limited to some clients.
+ */
+export async function listFeeRuns(db, { status = null, page = 1, pageSize = 50, accountIds = null } = {}) {
+  const where = `where ($1::text is null or r.status = $1) and ($2::bigint[] is null or (
+    exists (select 1 from invoice i where i.fee_run_id = r.id)
+    and not exists (select 1 from invoice i where i.fee_run_id = r.id and not (i.account_id = any($2::bigint[])))))`;
+  const params = [typeof status === 'string' && status ? status : null, accountIds];
+  const total = (await one(db, `select count(*)::int as n from fee_run r ${where}`, params)).n;
   const rows = await many(db, `
     select r.*, m.name as created_by_name from fee_run r left join app_user m on m.id = r.created_by
-    where ($1::text is null or r.status = $1) order by r.id desc limit $2 offset $3`, [status, pageSize, (page - 1) * pageSize]);
+    ${where} order by r.id desc limit $3 offset $4`, [...params, pageSize, (page - 1) * pageSize]);
   return { rows, total, page, pageSize };
 }
 
-async function lockRun(db, id) {
+/** Lock the run for the rest of the transaction. 404 when it does not exist or bills an account outside the user's coverage. */
+async function lockRun(db, id, user = null) {
   const run = await one(db, 'select * from fee_run where id = $1 for update', [id]);
   if (!run) throw notFound('Fee run');
+  await assertRunVisible(db, id, user);
   return run;
 }
 
-/** draft -> approved. The user who created the run cannot approve it (403). */
+/** draft -> approved. The user who created the run cannot approve it (403), whatever roles they hold. */
 export async function approveFeeRun(db, id, user) {
   return inTx(db, async (tx) => {
-    const run = await lockRun(tx, id);
+    const run = await lockRun(tx, id, user);
     if (run.status !== 'draft') throw rule(`Only a draft run can be approved; this one is ${run.status}`);
-    if (run.created_by === user?.id) throw forbidden('You cannot approve a fee run you created');
+    if (!(await mayDecideOn(tx, user, [run.created_by]))) throw forbidden('You cannot approve a fee run you created');
     await tx.query("update fee_run set status = 'approved', approved_by = $2, approved_at = now(), updated_by = $2, updated_at = now() where id = $1", [id, user?.id ?? null]);
     await tx.query("update invoice set status = 'approved', updated_at = now(), updated_by = $2 where fee_run_id = $1 and status = 'draft'", [id, user?.id ?? null]);
     await audit(tx, user, 'fee_run', id, 'approve', run, { status: 'approved' });
@@ -392,7 +420,7 @@ async function refreshDaily(db, accountIds, from, to) {
  */
 export async function postFeeRun(db, id, user) {
   return inTx(db, async (tx) => {
-    const lockedRun = await lockRun(tx, id);
+    const lockedRun = await lockRun(tx, id, user);
     if (lockedRun.status !== 'approved') throw rule(lockedRun.status === 'draft' ? 'The run has to be approved before it is posted' : `This run is already ${lockedRun.status}`);
     const run = await getFeeRun(tx, id);
     const invoices = run.invoices.filter((i) => i.status === 'approved');
@@ -469,10 +497,10 @@ export async function postFeeRun(db, id, user) {
  */
 export async function cancelFeeRun(db, id, { reason } = {}, user) {
   return inTx(db, async (tx) => {
-    const locked = await lockRun(tx, id);
+    const locked = await lockRun(tx, id, user);
     if (locked.status === 'cancelled') throw rule('This run is already cancelled');
     const run = await getFeeRun(tx, id);
-    const why = (reason ?? '').trim() || `Fee run ${id} cancelled`;
+    const why = (typeof reason === 'string' ? reason.trim().slice(0, 1000) : '') || `Fee run ${id} cancelled`;
     if (run.status === 'posted') {
       const notes = await one(tx, 'select count(*)::int as n from credit_note c join invoice i on i.id = c.invoice_id where i.fee_run_id = $1', [id]);
       if (notes.n) throw rule('This run has credit notes against its invoices and cannot be cancelled. Issue further credit notes instead');
@@ -539,7 +567,9 @@ export async function issueCreditNote(db, invoiceId, { amount, reason, date } = 
     if (!invoice) throw notFound('Invoice');
     const details = [];
     if (amount === undefined || amount === null || !/^\d+(\.\d+)?$/.test(String(amount).trim()) || D(amount).lte(0)) details.push({ path: 'amount', message: 'Give an amount above zero' });
-    if (!reason || !String(reason).trim()) details.push({ path: 'reason', message: 'Say why the credit is given' });
+    if (typeof reason !== 'string' || !reason.trim()) details.push({ path: 'reason', message: 'Say why the credit is given' });
+    else if (reason.trim().length > 1000) details.push({ path: 'reason', message: 'At most 1000 characters' });
+    if (amount !== undefined && amount !== null && String(amount).trim().length > 20) details.push({ path: 'amount', message: 'Too large' });
     if (date && !isDate(date)) details.push({ path: 'date', message: 'Must be a date (YYYY-MM-DD)' });
     if (details.length) throw badRequest('Some fields are not valid', details);
     if (invoice.status !== 'posted') throw rule('Only a posted invoice can be credited');
@@ -656,10 +686,11 @@ export async function accrueFees(db, accountIds, from, to, user = null) {
       }
     }
     const summary = { accounts: work.length, days: daysBetween(from, to) + 1, rows: cols.account.length, total: s4(total) };
-    await insert(tx, 'job_run', {
+    const job = await insert(tx, 'job_run', {
       job: 'fee_accrual', business_date: to, params: JSON.stringify({ from, to, accounts: ids.length }), status: 'done', finished_at: new Date(),
       summary: JSON.stringify(summary), created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
+    await audit(tx, user, 'fee_accrual', job.id, 'accrue', null, { from, to, account_ids: ids.slice(0, 500), ...summary });
     return summary;
   });
 }

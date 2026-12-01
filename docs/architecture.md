@@ -52,7 +52,7 @@ export default {
 - New tables go in a new migration file. Number ranges: 001-009 foundation,
   010-019 corporate actions and processing, 020-029 fees, 030-039 imports and
   reconciliation, 040-049 models, orders and constraints, 050-059 alerts, dashboard and
-  admin, 060-069 performance and reports, 070-079 fund features.
+  admin, 060-069 performance and reports, 070-079 fund features, 080-084 integration, 085-089 security.
 - Financial rows are never deleted. Reverse them with a linked row.
 
 ### HTTP conventions

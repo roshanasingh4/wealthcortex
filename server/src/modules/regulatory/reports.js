@@ -2,6 +2,7 @@
 // the sections of a filing pack. All are internal working reports prepared to assist regulatory filing.
 
 import { badRequest } from '../../http.js';
+import { accountFilter, visibility } from '../../lib/access.js';
 import { registerReport } from '../../lib/reports.js';
 import {
   WORKING_NOTE, aifFundSummary, assetsByCategory, clientAssetsSummary, complaintsSummary, disclosureStatement, feesAndExpenses, largeHoldings, performanceByStrategy,
@@ -16,8 +17,10 @@ export const COMPLIANCE_ROLES = ['compliance', 'operations', 'checker', 'fund_ma
 function define(code, name, description, build, extra = []) {
   registerReport({
     code, name, description, category: 'Compliance', coverage: true, roles: COMPLIANCE_ROLES, params: [FROM, TO, STRATEGY, ...extra],
-    async run(db, { accountIds, params }) {
-      const s = await build(db, { ...params, accountIds, from: params.from, to: params.to, strategy_id: params.strategy_id });
+    async run(db, { accountIds, params, user }) {
+      // `visibleAccountIds` (null = no limit) is for the builders that read more than `accountIds`: complaints and funds.
+      const visibleAccountIds = accountFilter(await visibility(db, user));
+      const s = await build(db, { ...params, accountIds, visibleAccountIds, from: params.from, to: params.to, strategy_id: params.strategy_id });
       return { title: s.title, subtitle: `${params.from} to ${params.to}`, sections: s.tables, notes: [...s.notes, WORKING_NOTE] };
     },
   });

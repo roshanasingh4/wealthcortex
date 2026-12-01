@@ -146,7 +146,7 @@ describe('account children', () => {
     expect(await flags()).toEqual({ [first.id]: true, [second.id]: false, [elsewhere.id]: true });
 
     const list = await admin.get('/api/account-banks', { account_id: account.id, sort: 'id' });
-    expect(list.body.rows.map((r) => [r.account_no, r.bank_id__label])).toEqual([['000111', 'Harbour Bank'], ['000222-A', 'Orchard Bank']]);
+    expect(list.body.rows.map((r) => [r.account_no, r.bank_id__label])).toEqual([['\u2022\u20220111', 'Harbour Bank'], ['\u2022\u2022\u2022\u202222-A', 'Orchard Bank']]); // masked in lists
 
     // With nothing flagged, a single bank is still the obvious default; two are ambiguous.
     await admin.put(`/api/account-banks/${first.id}`, { is_default: false });
@@ -691,11 +691,11 @@ describe('account documents', () => {
     expect(uploaded.body).toMatchObject({ account_id: account.id, kind: 'kyc', file_name: 'kyc-form.pdf', content_type: 'application/pdf', size: 8, created_by: ops.user.id });
     expect(uploaded.body.content).toBeUndefined();
     const signature = await request(app).post(`/api/accounts/${account.id}/documents`).set('Authorization', `Bearer ${ops.token}`)
-      .attach('file', Buffer.from('signature image'), { filename: 'sign "1".png', contentType: 'image/png' });
+      .attach('file', Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('picture')]), { filename: 'sign "1".png', contentType: 'image/png' });
     expect(signature.body).toMatchObject({ kind: 'other', size: 15 });
 
     const list = await ops.get(`/api/accounts/${account.id}/documents`);
-    expect(list.body.map((d) => [d.id, d.file_name, d.size])).toEqual([[uploaded.body.id, 'kyc-form.pdf', 8], [signature.body.id, 'sign "1".png', 15]]);
+    expect(list.body.map((d) => [d.id, d.file_name, d.size])).toEqual([[uploaded.body.id, 'kyc-form.pdf', 8], [signature.body.id, 'sign _1_.png', 15]]);
     expect(list.body.every((d) => !('content' in d))).toBe(true);
 
     const download = await request(app).get(`/api/account-documents/${uploaded.body.id}/download`).set('Authorization', `Bearer ${ops.token}`).buffer(true)
@@ -718,16 +718,17 @@ describe('account documents', () => {
     expect((await ops.delete(`/api/account-documents/${uploaded.body.id}`)).status).toBe(404);
     expect((await ops.get(`/api/account-documents/${uploaded.body.id}/download`)).status).toBe(404);
     expect((await ops.get(`/api/accounts/${account.id}/documents`)).body.map((d) => d.id)).toEqual([signature.body.id]);
-    expect(await auditActions('account_document', uploaded.body.id)).toEqual(['create', 'delete']);
+    expect(await auditActions('account_document', uploaded.body.id)).toEqual(['create', 'download', 'delete']);
     const [log] = await rows("select after from audit_log where entity = 'account_document' and action = 'create' and entity_id = $1", [uploaded.body.id]);
     expect(Object.keys(log.after)).not.toContain('content');
   });
 
   it('rejects oversized, missing and unauthorised uploads', async () => {
-    const tooBig = await uploadTo(account.id, ops.token, Buffer.alloc(5 * 1024 * 1024 + 1, 1), 'big.bin', 'application/octet-stream');
+    const pdfOf = (size) => { const b = Buffer.alloc(size, 1); b.write('%PDF-1.4'); return b; };
+    const tooBig = await uploadTo(account.id, ops.token, pdfOf(5 * 1024 * 1024 + 1), 'big.pdf');
     expect(tooBig.status).toBe(400);
     expect(tooBig.body.error).toMatchObject({ code: 'validation', message: 'The file is larger than 5 MB' });
-    const justFits = await uploadTo(account.id, ops.token, Buffer.alloc(5 * 1024 * 1024, 1), 'limit.bin', 'application/octet-stream');
+    const justFits = await uploadTo(account.id, ops.token, pdfOf(5 * 1024 * 1024), 'limit.pdf');
     expect(justFits.status).toBe(201);
     expect(justFits.body.size).toBe(5 * 1024 * 1024);
 

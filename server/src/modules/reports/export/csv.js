@@ -1,4 +1,5 @@
 import { stringify } from 'csv-stringify/sync';
+import { safeRows } from '../../../lib/safeCell.js';
 import { formatDateTime, labelledTotals, plainCell } from '../format.js';
 
 export const sectionTitle = (s) => [s.group, s.title].filter(Boolean).join(' - ');
@@ -25,6 +26,8 @@ export function renderCsv(result) {
     out.push([]);
     for (const n of result.notes) out.push([n]);
   }
+  // Names, narrations and notes are typed by people (and loaded from files). Any cell a spreadsheet would run as
+  // a formula gets a leading apostrophe; plain numbers, negative ones included, are left as they are.
   // A leading BOM makes spreadsheet programs read the file as UTF-8.
-  return Buffer.from(`﻿${stringify(out)}`, 'utf8');
+  return Buffer.from(`﻿${stringify(safeRows(out))}`, 'utf8');
 }

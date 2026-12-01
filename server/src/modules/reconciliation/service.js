@@ -3,15 +3,21 @@
 import { stringify } from 'csv-stringify/sync';
 import { many, one } from '../../db.js';
 import { badRequest, notFound, rule } from '../../http.js';
+import { accountFilter, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { isDate } from '../../lib/dates.js';
 import { D } from '../../lib/money.js';
+import { safeRows } from '../../lib/safeCell.js';
 import { cashBalance, holdingsAsOf } from '../valuation/service.js';
 import { compareBalances, matchTransactions } from './match.js';
 import { TEMPLATE_FOR_KIND } from './templates.js';
 
 export const KINDS = Object.keys(TEMPLATE_FOR_KIND);
 export const BREAK_STATUSES = ['open', 'explained', 'resolved'];
+export const MAX_BULK_BREAKS = 5000;
+export const MAX_NOTE_LENGTH = 2000;
+const likeText = (q) => `%${String(q).slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
+const text = (v) => (typeof v === 'string' ? v : '');
 const f6 = (v) => (v === null || v === undefined ? null : D(v).toFixed(6));
 
 function groupBy(items, keyOf) {
@@ -162,7 +168,7 @@ async function store(db, run, result, user, carried = new Map()) {
 function cleanInput(input) {
   const details = [];
   const kind = input.kind;
-  if (!KINDS.includes(kind)) details.push({ path: 'kind', message: `Must be one of: ${KINDS.join(', ')}` });
+  if (typeof kind !== 'string' || !KINDS.includes(kind)) details.push({ path: 'kind', message: `Must be one of: ${KINDS.join(', ')}` });
   const batchId = Number(input.batchId ?? input.batch_id);
   if (!Number.isInteger(batchId) || batchId <= 0) details.push({ path: 'batch_id', message: 'Choose the statement to compare' });
   const date = (value, path) => {
@@ -176,7 +182,7 @@ function cleanInput(input) {
   if (from && to && from > to) details.push({ path: 'from', message: 'Cannot be after the end of the period' });
   let tolerance = '0';
   if (input.tolerance !== null && input.tolerance !== undefined && input.tolerance !== '') {
-    if (!/^\d+(\.\d+)?$/.test(String(input.tolerance).trim())) details.push({ path: 'tolerance', message: 'Must be zero or a positive number' });
+    if (typeof input.tolerance === 'object' || !/^\d{1,12}(\.\d{1,6})?$/.test(String(input.tolerance).trim())) details.push({ path: 'tolerance', message: 'Must be zero or a positive number' });
     else tolerance = String(input.tolerance).trim();
   }
   if (details.length) throw badRequest('The reconciliation could not be started', details);
@@ -238,11 +244,11 @@ const RUN_SELECT = `
 export async function listRuns(db, filters = {}) {
   const where = [];
   const params = [];
-  if (filters.kind) {
-    params.push(filters.kind);
+  if (text(filters.kind)) {
+    params.push(text(filters.kind));
     where.push(`r.kind = $${params.length}`);
   }
-  if (filters.batch_id) {
+  if (filters.batch_id !== undefined && filters.batch_id !== null && filters.batch_id !== '' && typeof filters.batch_id !== 'object') {
     params.push(Number(filters.batch_id) || 0);
     where.push(`r.source_batch_id = $${params.length}`);
   }
@@ -273,21 +279,27 @@ const BREAK_SELECT = `
   from recon_break k join recon_run r on r.id = k.recon_run_id
   left join account a on a.id = k.account_id left join security s on s.id = k.security_id left join app_user u on u.id = k.resolved_by`;
 
-/** Breaks with account and security names. Filters: run_id, status, break_type, account_id, kind, q. */
-export async function listBreaks(db, filters = {}) {
+/**
+ * Breaks with account and security names. Filters: run_id, status, break_type, account_id, kind, q.
+ * With `user`, a user whose access is limited to some clients gets the breaks of their own accounts only.
+ */
+export async function listBreaks(db, filters = {}, user = null) {
   const where = [];
   const params = [];
   const add = (v) => {
     params.push(v);
     return `$${params.length}`;
   };
-  if (filters.run_id) where.push(`k.recon_run_id = ${add(Number(filters.run_id) || 0)}`);
-  if (filters.status) where.push(`k.status = ${add(filters.status)}`);
-  if (filters.break_type) where.push(`k.break_type = ${add(filters.break_type)}`);
-  if (filters.account_id) where.push(`k.account_id = ${add(Number(filters.account_id) || 0)}`);
-  if (filters.kind) where.push(`r.kind = ${add(filters.kind)}`);
-  if (filters.q) {
-    const p = add(`%${filters.q}%`);
+  const vis = await visibility(db, user);
+  // A break without an account belongs to no client in particular: only users who see every client get it.
+  if (vis.restricted) where.push(`k.account_id = any(${add(accountFilter(vis))}::bigint[])`);
+  if (text(String(filters.run_id ?? ''))) where.push(`k.recon_run_id = ${add(Number(filters.run_id) || 0)}`);
+  if (text(filters.status)) where.push(`k.status = ${add(text(filters.status))}`);
+  if (text(filters.break_type)) where.push(`k.break_type = ${add(text(filters.break_type))}`);
+  if (text(String(filters.account_id ?? ''))) where.push(`k.account_id = ${add(Number(filters.account_id) || 0)}`);
+  if (text(filters.kind)) where.push(`r.kind = ${add(text(filters.kind))}`);
+  if (text(filters.q)) {
+    const p = add(likeText(filters.q));
     where.push(`(a.code ilike ${p} or a.name ilike ${p} or s.code ilike ${p} or s.name ilike ${p} or s.isin ilike ${p} or k.key ilike ${p})`);
   }
   const w = where.length ? `where ${where.join(' and ')}` : '';
@@ -304,13 +316,20 @@ export async function listBreaks(db, filters = {}) {
  * Returns the updated rows.
  */
 export async function setBreakStatus(db, ids, { status, note } = {}, user) {
-  const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const given = Array.isArray(ids) ? ids : typeof ids === 'number' ? [ids] : [];
+  if (given.length > MAX_BULK_BREAKS) throw badRequest(`Choose at most ${MAX_BULK_BREAKS} breaks at a time`, [{ path: 'ids', message: 'Too many' }]);
+  const list = [...new Set(given.filter((n) => typeof n === 'number' || typeof n === 'string').map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
   if (!list.length) throw badRequest('Choose at least one break', [{ path: 'ids', message: 'Required' }]);
-  if (!BREAK_STATUSES.includes(status)) throw badRequest('Choose a status', [{ path: 'status', message: `Must be one of: ${BREAK_STATUSES.join(', ')}` }]);
-  const text = note === null || note === undefined ? '' : String(note).trim();
+  if (typeof status !== 'string' || !BREAK_STATUSES.includes(status)) throw badRequest('Choose a status', [{ path: 'status', message: `Must be one of: ${BREAK_STATUSES.join(', ')}` }]);
+  if (note !== null && note !== undefined && typeof note !== 'string') throw badRequest('The note must be text', [{ path: 'note', message: 'Must be text' }]);
+  const text = note === null || note === undefined ? '' : note.trim();
+  if (text.length > MAX_NOTE_LENGTH) throw badRequest('The note is too long', [{ path: 'note', message: `At most ${MAX_NOTE_LENGTH} characters` }]);
   if (status !== 'open' && !text) throw badRequest(`Write a note saying how the break${list.length === 1 ? ' was' : 's were'} ${status}`, [{ path: 'note', message: 'Required' }]);
-  const before = await many(db, 'select id, status, note from recon_break where id = any($1::bigint[]) for update', [list]);
-  if (before.length !== list.length) throw notFound('Reconciliation break');
+  const before = await many(db, 'select id, status, note, account_id from recon_break where id = any($1::bigint[]) for update', [list]);
+  // A break of a client outside the user's coverage answers like one that does not exist, and nothing is changed.
+  const vis = await visibility(db, user);
+  const hidden = vis.restricted && before.some((k) => k.account_id === null || !vis.accountSet.has(Number(k.account_id)));
+  if (before.length !== list.length || hidden) throw notFound('Reconciliation break');
   const closing = status !== 'open';
   const rows = await many(
     db,
@@ -334,11 +353,13 @@ export async function breaksCsv(db, runId) {
   const run = await one(db, 'select id from recon_run where id = $1', [Number(runId) || 0]);
   if (!run) throw notFound('Reconciliation run');
   const all = await many(db, `${BREAK_SELECT} where k.recon_run_id = $1 order by a.code nulls last, s.code nulls last, k.id`, [run.id]);
-  return stringify([
+  // References come from the statement file and notes are typed by users: text a spreadsheet would run as a
+  // formula is neutralised, while the figures (negative differences included) stay plain numbers.
+  return stringify(safeRows([
     ['Account', 'Account name', 'Security', 'Security name', 'ISIN', 'Reference', 'Date', 'Break', 'Ours', 'Theirs', 'Difference', 'Status', 'Note'],
     ...all.map((b) => [b.account_code, b.account_name, b.security_code, b.security_name, b.isin, b.key, b.detail?.date ?? '', breakLabel(b.break_type),
       b.ours, b.theirs, b.difference, b.status, b.note]),
-  ]);
+  ]));
 }
 
 /** Every line of a holdings run, matched or not, recomputed from the statement and today's books. */

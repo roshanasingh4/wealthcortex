@@ -3,9 +3,11 @@
 import { requireRole } from '../../auth.js';
 import { one, withTx } from '../../db.js';
 import { asyncHandler, badRequest, forbidden, notFound } from '../../http.js';
+import { accountFilter, assertAccountVisible, visibility } from '../../lib/access.js';
 import { accountsFromRequest, coverageSchema, resolveAccounts, scopeLabel } from '../../lib/coverage.js';
 import { isDate, today } from '../../lib/dates.js';
 import { sum } from '../../lib/money.js';
+import { downloadHeaders } from '../../lib/safeCell.js';
 import { workedExample } from './example.js';
 import { invoicePdf } from './pdf.js';
 import { registerFeeReports } from './reports.js';
@@ -25,6 +27,8 @@ export { workedExample } from './example.js';
 
 const WRITE = ['admin', 'operations'];
 const CHECK = ['checker'];
+// Working out fees reads (and refreshes) a year of daily values per account: not for every role.
+const CALCULATE = ['operations', 'checker', 'fund_manager', 'relationship_manager', 'compliance'];
 const opt = (values) => values.map((value) => ({ value, label: (value[0].toUpperCase() + value.slice(1)).replaceAll('_', ' ') }));
 const idOf = (req, name = 'id') => Number(req.params[name]) || 0;
 
@@ -38,10 +42,8 @@ async function asOfDate(db, value) {
 }
 
 /** 404 unless the account is inside what the user may see. */
-async function assertVisible(req, accountId) {
-  const visible = await resolveAccounts(req.db, req.user, 'firm');
-  if (!visible.includes(accountId)) throw notFound('Record');
-}
+const assertVisible = (req, accountId, what = 'Record') => assertAccountVisible(req.db, req.user, accountId, what);
+const text = (v) => (typeof v === 'string' && v ? v.slice(0, 200) : null);
 
 async function coverageOf(req, source) {
   const accountIds = await accountsFromRequest(req.db, req, source);
@@ -53,6 +55,7 @@ const resources = [
   {
     name: 'fee-templates', table: 'fee_template', label: 'Fee template', labelPlural: 'Fee templates', group: 'Operations', hidden: true, labelField: 'name',
     searchFields: ['name'], approval: true,
+    scope: false, // reference data: a rate card belongs to the firm, not to a client
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true },
       { name: 'description', label: 'Description', type: 'textarea', list: false },
@@ -91,7 +94,7 @@ export default {
     // ---- templates ----
     router.get('/fees/templates', asyncHandler(async (req, res) => {
       const rows = await listTemplates(req.db, {
-        q: req.query.q, approval_status: req.query.approval_status,
+        q: text(req.query.q), approval_status: text(req.query.approval_status),
         active: req.query.active === undefined || req.query.active === '' ? null : ['true', '1'].includes(String(req.query.active)),
       });
       res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
@@ -114,7 +117,7 @@ export default {
 
     // The management fee a template (as typed, saved or not) charges on a level value for a number
     // of days; the template editor checks its own worked example against this.
-    router.post('/fees/example', asyncHandler(async (req, res) => res.json(workedExample(req.body ?? {}))));
+    router.post('/fees/example', asyncHandler(async (req, res) => res.json(workedExample(req.body && typeof req.body === 'object' ? req.body : {}))));
 
     // ---- assignments ----
     router.get('/fees/assignments', asyncHandler(async (req, res) => {
@@ -138,11 +141,12 @@ export default {
         where a.id = any($1) and a.status <> 'closed' and ($2::bigint is null or a.strategy_id = $2)
           and ($3::text is null or a.code ilike '%' || $3 || '%' or a.name ilike '%' || $3 || '%')
           and ($4::boolean is not true or a.fee_template_id is null)
-        order by a.code limit 2000`, [accountIds, Number(req.query.strategy_id) || null, req.query.q || null, ['true', '1'].includes(String(req.query.unassigned))]);
+        order by a.code limit 2000`, [accountIds, Number(req.query.strategy_id) || null, text(req.query.q), ['true', '1'].includes(String(req.query.unassigned))]);
       res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
     }));
     router.post('/fees/assignments', requireRole(...WRITE), asyncHandler(async (req, res) => {
       const body = req.body ?? {};
+      if (Array.isArray(body.account_ids) && body.account_ids.length > 5000) throw badRequest('Assign at most 5000 accounts at a time', [{ path: 'account_ids', message: 'Too many' }]);
       let accountIds = Array.isArray(body.account_ids) ? body.account_ids.map(Number) : [];
       if (body.strategy_id) accountIds = [...accountIds, ...(await resolveAccounts(req.db, req.user, 'strategy', Number(body.strategy_id)))];
       else if (body.scope_kind) accountIds = [...accountIds, ...(await accountsFromRequest(req.db, req, body))];
@@ -162,7 +166,7 @@ export default {
     }));
 
     // ---- calculation preview ----
-    router.post('/fees/calculate', asyncHandler(async (req, res) => {
+    router.post('/fees/calculate', requireRole(...CALCULATE), asyncHandler(async (req, res) => {
       const body = req.body ?? {};
       const { accountIds } = await coverageOf(req, body);
       res.json(await calculateFees(req.db, { accountIds, from: body.from, to: body.to, components: body.components }));
@@ -170,14 +174,18 @@ export default {
 
     // ---- runs ----
     router.get('/fees/runs', asyncHandler(async (req, res) => {
-      res.json(await listFeeRuns(req.db, { status: req.query.status || null, page: Math.max(1, Number(req.query.page) || 1), pageSize: Math.min(200, Math.max(1, Number(req.query.pageSize) || 50)) }));
+      // A run covers several accounts: a user limited to some clients sees the runs that bill only their accounts.
+      res.json(await listFeeRuns(req.db, {
+        status: text(req.query.status), page: Math.min(100000, Math.max(1, Math.trunc(Number(req.query.page)) || 1)), pageSize: Math.min(200, Math.max(1, Math.trunc(Number(req.query.pageSize)) || 50)),
+        accountIds: accountFilter(await visibility(req.db, req.user)),
+      }));
     }));
     router.post('/fees/runs', requireRole(...WRITE), asyncHandler(async (req, res) => {
       const body = req.body ?? {};
       const coverage = await coverageOf(req, body);
       res.status(201).json(await createFeeRun(req.db, { ...coverage, from: body.from, to: body.to, components: body.components }, req.user));
     }));
-    router.get('/fees/runs/:id', asyncHandler(async (req, res) => res.json(await getFeeRun(req.db, idOf(req)))));
+    router.get('/fees/runs/:id', asyncHandler(async (req, res) => res.json(await getFeeRun(req.db, idOf(req), req.user))));
     router.post('/fees/runs/:id/approve', requireRole(...CHECK), asyncHandler(async (req, res) => res.json(await approveFeeRun(req.db, idOf(req), req.user))));
     router.post('/fees/runs/:id/post', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await postFeeRun(req.db, idOf(req), req.user))));
     router.post('/fees/runs/:id/cancel', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await cancelFeeRun(req.db, idOf(req), req.body ?? {}, req.user))));
@@ -188,28 +196,29 @@ export default {
       const q = req.query;
       for (const k of ['from', 'to']) if (q[k] && !isDate(q[k])) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
       res.json(await listInvoices(req.db, accountIds, {
-        status: q.status, q: q.q, from: q.from, to: q.to, account_id: Number(q.account_id) || null, fee_run_id: Number(q.fee_run_id) || null,
-        page: Math.max(1, Number(q.page) || 1), pageSize: Math.min(500, Math.max(1, Number(q.pageSize) || 50)),
+        status: text(q.status), q: text(q.q), from: q.from, to: q.to, account_id: Number(q.account_id) || null, fee_run_id: Number(q.fee_run_id) || null,
+        page: Math.min(100000, Math.max(1, Math.trunc(Number(q.page)) || 1)), pageSize: Math.min(500, Math.max(1, Math.trunc(Number(q.pageSize)) || 50)),
       }));
     }));
     router.get('/fees/invoices/:id', asyncHandler(async (req, res) => {
       const invoice = await getInvoice(req.db, idOf(req));
-      await assertVisible(req, invoice.account_id);
+      await assertVisible(req, invoice.account_id, 'Invoice');
       res.json(invoice);
     }));
     router.get('/fees/invoices/:id/pdf', asyncHandler(async (req, res) => {
       const invoice = await one(req.db, 'select account_id from invoice where id = $1', [idOf(req)]);
       if (!invoice) throw notFound('Invoice');
-      await assertVisible(req, invoice.account_id);
+      await assertVisible(req, invoice.account_id, 'Invoice');
       const { buffer, filename } = await invoicePdf(req.db, idOf(req));
-      res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${filename}"`, 'Content-Length': buffer.length });
+      res.set({ ...downloadHeaders(filename, 'application/pdf'), 'Content-Length': buffer.length });
       res.end(buffer);
     }));
     router.post('/fees/invoices/:id/credit-notes', requireRole(...WRITE), asyncHandler(async (req, res) => {
       const invoice = await one(req.db, 'select account_id from invoice where id = $1', [idOf(req)]);
       if (!invoice) throw notFound('Invoice');
-      await assertVisible(req, invoice.account_id);
-      res.status(201).json(await issueCreditNote(req.db, idOf(req), req.body ?? {}, req.user));
+      await assertVisible(req, invoice.account_id, 'Invoice');
+      const { amount, reason, date } = req.body ?? {};
+      res.status(201).json(await issueCreditNote(req.db, idOf(req), { amount, reason, date }, req.user));
     }));
     router.get('/fees/credit-notes', asyncHandler(async (req, res) => {
       const accountIds = await accountsFromRequest(req.db, req);
@@ -244,7 +253,7 @@ export default {
       res.json(await distributorShares(req.db, req.query.from, req.query.to, accountIds));
     }));
     router.get('/fees/accounts/:id/summary', asyncHandler(async (req, res) => {
-      await assertVisible(req, idOf(req));
+      await assertVisible(req, idOf(req), 'Account');
       res.json(await accountFeeSummary(req.db, idOf(req), await asOfDate(req.db, req.query.as_of)));
     }));
   },

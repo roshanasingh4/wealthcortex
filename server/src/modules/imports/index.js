@@ -2,8 +2,10 @@
 import multer from 'multer';
 import { requireRole } from '../../auth.js';
 import { many, pool, withTx } from '../../db.js';
-import { asyncHandler, badRequest } from '../../http.js';
+import { asyncHandler, badRequest, HttpError } from '../../http.js';
+import { requireUnrestricted } from '../../lib/access.js';
 import { registerReport } from '../../lib/reports.js';
+import { downloadHeaders } from '../../lib/safeCell.js';
 import {
   approveBatch, createBatch, deleteBatch, deleteMapping, errorsCsv, getBatch, inspectFile, listBatches, listMappings, listRows, listTemplates,
   postBatch, rejectBatch, revalidateBatch, sampleCsv, saveMapping, submitBatch, syncTemplates, updateMapping, updateRow,
@@ -18,25 +20,39 @@ export { readCsv, readXlsx, readFile, detectDelimiter } from './files.js';
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const WRITE = ['admin', 'operations'];
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMPORT_BYTES, files: 1 } }).single('file');
+// Who may read what is inside a batch is decided per route below; these are the roles that load and decide.
+const CHECK = ['checker'];
 
-/** Run multer and turn its errors into 400s. Resolves to the uploaded file. */
+// One file held in memory, and only the few small text fields the screens send (template_code, mapping,
+// mapping_id, options). Anything more is refused by multer before it is buffered.
+export const UPLOAD_LIMITS = Object.freeze({ fileSize: MAX_IMPORT_BYTES, files: 1, fields: 8, parts: 10, fieldSize: 64 * 1024, fieldNameSize: 100, headerPairs: 100 });
+const upload = multer({ storage: multer.memoryStorage(), limits: UPLOAD_LIMITS }).single('file');
+
+/** Run multer and turn its errors into 4xx answers. Resolves to the uploaded file. */
 const receiveFile = (req, res) => new Promise((resolve, reject) => {
   upload(req, res, (err) => {
     if (err instanceof multer.MulterError) {
-      const message = err.code === 'LIMIT_FILE_SIZE' ? 'This file is larger than 10 MB. Split it into smaller files and upload them one by one.' : 'Send one file in the "file" field';
-      return reject(badRequest(message, [{ path: 'file', message: err.message }]));
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return reject(new HttpError(413, 'too_large', 'This file is larger than 10 MB. Split it into smaller files and upload them one by one.', [{ path: 'file', message: 'Too large' }]));
+      }
+      const message = { LIMIT_FIELD_VALUE: 'A field of the upload is too long', LIMIT_FIELD_COUNT: 'The upload has too many fields', LIMIT_PART_COUNT: 'The upload has too many parts',
+        LIMIT_FIELD_KEY: 'A field name in the upload is too long' }[err.code] || 'Send one file in the "file" field';
+      return reject(badRequest(message, [{ path: err.code.startsWith('LIMIT_FIELD') ? String(err.field || 'field').slice(0, 100) : 'file', message: 'Not accepted' }]));
     }
     if (err) return reject(err);
     if (!req.file) return reject(badRequest('Choose a file to upload', [{ path: 'file', message: 'Required' }]));
-    if (!req.body?.template_code) return reject(badRequest('Choose a template', [{ path: 'template_code', message: 'Required' }]));
+    const code = req.body?.template_code;
+    if (typeof code !== 'string' || !code || code.length > 100) return reject(badRequest('Choose a template', [{ path: 'template_code', message: 'Required' }]));
+    for (const field of ['mapping', 'mapping_id', 'options']) {
+      if (req.body[field] !== undefined && typeof req.body[field] !== 'string') return reject(badRequest(`Send ${field} once`, [{ path: field, message: 'Sent more than once' }]));
+    }
     resolve(req.file);
   });
 });
 
+// Always a download, never rendered: the cells of an errors file were typed by whoever made the upload.
 const csv = (res, name, text) => {
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.set(downloadHeaders(name, 'text/csv; charset=utf-8'));
   res.send(text);
 };
 
@@ -47,6 +63,7 @@ function registerReports() {
     category: 'Operations',
     description: 'Every file loaded in a period: template, who loaded and approved it, row counts and status.',
     coverage: false,
+    roles: ['operations', 'checker', 'compliance'],
     params: [
       { name: 'from', label: 'Uploaded from', type: 'date', required: true, default: 'month_start' },
       { name: 'to', label: 'Uploaded to', type: 'date', required: true, default: 'processing_date' },
@@ -91,21 +108,30 @@ export default {
     });
     registerReports();
 
+    // Templates and their sample files are reference data: every signed-in user may read them.
     router.get('/imports/templates', asyncHandler(async (req, res) => res.json(await listTemplates(req.db))));
 
     router.get('/imports/templates/:code/sample.csv', asyncHandler(async (req, res) => {
-      csv(res, `${req.params.code}-sample.csv`, sampleCsv(req.params.code));
+      const text = sampleCsv(String(req.params.code).slice(0, 100));
+      csv(res, `${req.params.code}-sample.csv`, text);
     }));
 
-    router.get('/imports/mappings', asyncHandler(async (req, res) => res.json(await listMappings(req.db, req.query.template_code))));
-    router.post('/imports/mappings', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      res.status(201).json(await saveMapping(req.db, req.body || {}, req.user));
+    // Everything below works on whole files. One file holds many clients' rows next to firm-wide masters, prices
+    // and statements, and its validation messages say which codes, bank and custody account numbers exist. None of
+    // that can be cut down to one client, so users whose access is limited to some clients are refused here
+    // altogether (403), for reading as well as for loading.
+    const whole = requireUnrestricted;
+
+    router.get('/imports/mappings', whole, asyncHandler(async (req, res) => res.json(await listMappings(req.db, typeof req.query.template_code === 'string' ? req.query.template_code : null))));
+    const mappingBody = (body) => ({ template_code: body?.template_code, name: body?.name, mapping: body?.mapping });
+    router.post('/imports/mappings', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
+      res.status(201).json(await withTx((tx) => saveMapping(tx, mappingBody(req.body), req.user)));
     }));
-    router.put('/imports/mappings/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      res.json(await updateMapping(req.db, req.params.id, req.body || {}, req.user));
+    router.put('/imports/mappings/:id', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
+      res.json(await withTx((tx) => updateMapping(tx, req.params.id, mappingBody(req.body), req.user)));
     }));
-    router.delete('/imports/mappings/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      await deleteMapping(req.db, req.params.id);
+    router.delete('/imports/mappings/:id', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
+      await withTx((tx) => deleteMapping(tx, req.params.id, req.user));
       res.status(204).end();
     }));
 
@@ -115,39 +141,44 @@ export default {
     });
 
     // Look at a file before loading it: headings, how they map, the first rows. Stores nothing.
-    router.post('/imports/inspect', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.post('/imports/inspect', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
       const file = await receiveFile(req, res);
       res.json(await inspectFile(req.db, fileInput(req, file)));
     }));
 
-    router.post('/imports/batches', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.post('/imports/batches', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
       const file = await receiveFile(req, res);
       const batch = await withTx((tx) => createBatch(tx, fileInput(req, file), req.user));
-      res.status(201).json(await getBatch(req.db, batch.id));
+      res.status(201).json(await getBatch(req.db, batch.id, req.user));
     }));
 
-    router.get('/imports/batches', asyncHandler(async (req, res) => res.json(await listBatches(req.db, req.query))));
-    router.get('/imports/batches/:id', asyncHandler(async (req, res) => res.json(await getBatch(req.db, req.params.id))));
-    router.get('/imports/batches/:id/rows', asyncHandler(async (req, res) => {
+    const flat = (query) => Object.fromEntries(Object.entries(query).filter(([, v]) => typeof v === 'string'));
+    router.get('/imports/batches', whole, asyncHandler(async (req, res) => res.json(await listBatches(req.db, flat(req.query)))));
+    router.get('/imports/batches/:id', whole, asyncHandler(async (req, res) => res.json(await getBatch(req.db, req.params.id, req.user))));
+    // Rows and the errors file show identifiers (tax ids, bank and custody account numbers) in full only to the
+    // roles that load and approve batches; everyone else gets them masked (see hiddenColumns in service.js).
+    router.get('/imports/batches/:id/rows', whole, asyncHandler(async (req, res) => {
       await getBatch(req.db, req.params.id);
-      res.json(await listRows(req.db, req.params.id, req.query));
+      res.json(await listRows(req.db, req.params.id, flat(req.query), req.user));
     }));
-    router.get('/imports/batches/:id/errors.csv', asyncHandler(async (req, res) => {
-      csv(res, `import-${Number(req.params.id) || 0}-errors.csv`, await errorsCsv(req.db, req.params.id));
+    router.get('/imports/batches/:id/errors.csv', whole, asyncHandler(async (req, res) => {
+      csv(res, `import-${Number(req.params.id) || 0}-errors.csv`, await errorsCsv(req.db, req.params.id, req.user));
     }));
 
-    router.put('/imports/rows/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.put('/imports/rows/:id', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
       res.json(await withTx((tx) => updateRow(tx, req.params.id, req.body?.values, req.user)));
     }));
 
-    const action = (name, roles, fn) => router.post(`/imports/batches/:id/${name}`, requireRole(...roles), asyncHandler(async (req, res) => {
+    const action = (name, roles, fn) => router.post(`/imports/batches/:id/${name}`, requireRole(...roles), whole, asyncHandler(async (req, res) => {
       const out = await fn(req);
-      res.json({ ...(await getBatch(req.db, req.params.id)), ...(out?.undone !== undefined ? { undone: out.undone } : {}) });
+      res.json({ ...(await getBatch(req.db, req.params.id, req.user)), ...(out?.undone !== undefined ? { undone: out.undone } : {}) });
     }));
     action('validate', WRITE, (req) => withTx((tx) => revalidateBatch(tx, req.params.id, req.user)));
     action('submit', WRITE, (req) => withTx((tx) => submitBatch(tx, req.params.id, req.user)));
-    action('approve', ['checker'], (req) => withTx((tx) => approveBatch(tx, req.params.id, req.user)));
-    action('reject', ['checker'], (req) => withTx((tx) => rejectBatch(tx, req.params.id, req.body?.reason, req.user)));
+    // Deciding is for checkers, and never for someone whose own work is in the batch (assertChecker in service.js).
+    action('approve', CHECK, (req) => withTx((tx) => approveBatch(tx, req.params.id, req.user)));
+    action('reject', CHECK, (req) => withTx((tx) => rejectBatch(tx, req.params.id, req.body?.reason, req.user)));
+    // Posting writes transactions, prices and masters for every row of the file and records a job_run.
     action('post', WRITE, (req) => postBatch(req.params.id, req.user));
     action('delete', WRITE, (req) => withTx((tx) => deleteBatch(tx, req.params.id, req.user)));
   },

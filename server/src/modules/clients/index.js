@@ -1,11 +1,14 @@
 // Client masters module: CRUD resources plus account lifecycle, detail, search, drawdown and document routes.
 import multer from 'multer';
 import { z } from 'zod';
-import { requireRole } from '../../auth.js';
+import { hasRole, requireRole } from '../../auth.js';
 import { many, one, withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound, validate } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
+import { assertAccountVisible, assertUnrestricted, visibleAccountIds as visibleIds } from '../../lib/access.js';
+import { accountsFromRequest } from '../../lib/coverage.js';
+import { downloadHeaders, looksLikeText, safeContentType, safeFileName, sniffType } from '../../lib/safeCell.js';
+import { mask } from '../../lib/sensitive.js';
 import { isDate, today } from '../../lib/dates.js';
 import { changeAccountStatus, getAccount, getAccountFull, LIFECYCLE_ACTIONS } from './accounts.js';
 import { drawdownAgeing, generateDrawdownPayments, receiveDrawdownPayment } from './drawdowns.js';
@@ -31,9 +34,39 @@ const like = (q) => `%${String(q).replace(/[\\%_]/g, '\\$&')}%`;
 const idParam = (req) => Number(req.params.id) || 0;
 
 /** Account ids a scoped user may see, or null when the user is not restricted. */
-async function visibleAccountIds(db, user) {
-  const scoped = await one(db, 'select 1 as x from user_scope where user_id = $1 limit 1', [user.id]);
-  return scoped ? resolveAccounts(db, user, 'firm') : null;
+const visibleAccountIds = (db, user) => visibleIds(db, user);
+
+/** The account in the URL, or a 404 when it does not exist or is outside the user's coverage. */
+async function accountInScope(req) {
+  const account = await getAccount(req.db, idParam(req));
+  await assertAccountVisible(req.db, req.user, account.id);
+  return account;
+}
+
+// What a stored document may be, by its first bytes (never by its name or the type the browser claimed).
+const DOCUMENT_TYPES = {
+  pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', tiff: 'image/tiff', zip: 'application/zip',
+};
+const OFFICE_BY_EXT = {
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', doc: 'application/msword',
+};
+const TEXT_EXT = { txt: 'text/plain', csv: 'text/csv' };
+
+/** The content type to store for an uploaded document, or a 400 when the file is not an allowed kind. */
+export function documentType(file) {
+  const ext = (/\.([a-z0-9]{1,5})$/i.exec(file.originalname || '')?.[1] || '').toLowerCase();
+  const kind = sniffType(file.buffer);
+  if (kind === 'zip' || kind === 'ole') {
+    // Office files: the container must match the extension (xlsx/docx are zip, xls/doc are OLE).
+    if (OFFICE_BY_EXT[ext] && (kind === 'zip') === ext.endsWith('x')) return OFFICE_BY_EXT[ext];
+    if (kind === 'zip' && ext === 'zip') return DOCUMENT_TYPES.zip;
+  } else if (kind) {
+    return DOCUMENT_TYPES[kind];
+  } else if (TEXT_EXT[ext] && looksLikeText(file.buffer)) {
+    return TEXT_EXT[ext];
+  }
+  throw badRequest('This kind of file is not accepted. Use PDF, an image (PNG, JPEG, GIF, TIFF), Word, Excel, CSV or plain text', [{ path: 'file', message: 'Not an accepted file type' }]);
 }
 
 /** Family groups -> owners -> accounts matching `q`, capped at 200 accounts. */
@@ -94,7 +127,10 @@ export function clientSearch(db, q = '', accountIds = null) {
 
 const DOCUMENT_COLUMNS = 'id, account_id, kind, file_name, content_type, octet_length(content)::int as size, created_at, created_by';
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } }).single('file');
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1, fields: 10, fieldSize: 10 * 1024, parts: 12, headerPairs: 50 },
+}).single('file');
 /** Run multer and turn its errors into 400s. */
 const receiveFile = (req, res) => new Promise((resolve, reject) => {
   upload(req, res, (err) => {
@@ -113,13 +149,23 @@ export default {
     for (const action of LIFECYCLE_ACTIONS) {
       router.post(`/accounts/:id/${action}`, requireRole(...WRITE), asyncHandler(async (req, res) => {
         const body = validate(lifecycleSchema, req.body ?? {});
+        await accountInScope(req);
         const account = await withTx((tx) => changeAccountStatus(tx, idParam(req), action, { effective_date: body.effective_date, reason: body.reason || null }, req.user));
         res.json(account);
       }));
     }
 
     router.get('/accounts/:id/full', asyncHandler(async (req, res) => {
-      res.json(await getAccountFull(req.db, idParam(req)));
+      await accountInScope(req);
+      const full = await getAccountFull(req.db, idParam(req));
+      // Identifiers in full only for people who maintain accounts; everyone else sees the last four characters.
+      if (!hasRole(req.user, ...WRITE)) {
+        full.kyc_ref = mask(full.kyc_ref);
+        for (const h of full.holders) { h.tax_id = mask(h.tax_id); h.date_of_birth = null; }
+        for (const b of full.banks) b.account_no = mask(b.account_no);
+        for (const c of full.custody) c.client_id = mask(c.client_id);
+      }
+      res.json(full);
     }));
 
     // ---- finding clients ----
@@ -139,26 +185,36 @@ export default {
     }));
 
     router.post('/drawdowns/:id/generate', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const drawdown = await one(req.db, 'select scope_kind, scope_id from drawdown where id = $1', [idParam(req)]);
+      if (!drawdown) throw notFound('Drawdown');
+      if (drawdown.scope_kind === 'account') await assertAccountVisible(req.db, req.user, drawdown.scope_id, 'Drawdown');
+      else await assertUnrestricted(req.db, req.user);
       res.json(await withTx((tx) => generateDrawdownPayments(tx, idParam(req), req.user)));
     }));
 
     router.post('/drawdown-payments/:id/receive', requireRole(...WRITE), asyncHandler(async (req, res) => {
       const body = validate(receiveSchema, req.body ?? {});
+      const payment = await one(req.db, 'select account_id from drawdown_payment where id = $1', [idParam(req)]);
+      if (!payment) throw notFound('Drawdown payment');
+      await assertAccountVisible(req.db, req.user, payment.account_id, 'Drawdown payment');
       res.json(await withTx((tx) => receiveDrawdownPayment(tx, idParam(req), body, req.user)));
     }));
 
     // ---- documents ----
     router.post('/accounts/:id/documents', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const account = await getAccount(req.db, idParam(req));
+      const account = await accountInScope(req);
       await receiveFile(req, res);
       if (!req.file) throw badRequest('Attach a file', [{ path: 'file', message: 'Required' }]);
-      const kind = String(req.body?.kind || 'other').trim() || 'other';
+      if (!req.file.buffer.length) throw badRequest('The file is empty', [{ path: 'file', message: 'Empty' }]);
+      const kind = (String(req.body?.kind || 'other').trim() || 'other').slice(0, 60);
+      const contentType = documentType(req.file);
+      const storedName = safeFileName(req.file.originalname, 'document');
       const doc = await withTx(async (tx) => {
         const created = await one(
           tx,
           `insert into account_document (account_id, kind, file_name, content_type, content, created_by, updated_by)
            values ($1, $2, $3, $4, $5, $6, $6) returning ${DOCUMENT_COLUMNS}`,
-          [account.id, kind, req.file.originalname, req.file.mimetype || null, req.file.buffer, req.user.id],
+          [account.id, kind, storedName, contentType, req.file.buffer, req.user.id],
         );
         await audit(tx, req.user, 'account_document', created.id, 'create', null, created);
         return created;
@@ -167,19 +223,17 @@ export default {
     }));
 
     router.get('/accounts/:id/documents', asyncHandler(async (req, res) => {
-      const account = await getAccount(req.db, idParam(req));
+      const account = await accountInScope(req);
       res.json(await many(req.db, `select ${DOCUMENT_COLUMNS} from account_document where account_id = $1 order by created_at, id`, [account.id]));
     }));
 
     router.get('/account-documents/:id/download', asyncHandler(async (req, res) => {
-      const doc = await one(req.db, 'select file_name, content_type, content from account_document where id = $1', [idParam(req)]);
+      const doc = await one(req.db, 'select account_id, file_name, content_type, content from account_document where id = $1', [idParam(req)]);
       if (!doc) throw notFound('Document');
-      const fileName = doc.file_name.replace(/[^\w.\- ]/g, '_');
-      res.set({
-        'Content-Type': doc.content_type || 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${fileName}"`,
-        'X-Content-Type-Options': 'nosniff',
-      });
+      await assertAccountVisible(req.db, req.user, doc.account_id, 'Document');
+      // Always a download, never rendered in the browser, and only ever labelled with a type from the safe list.
+      res.set(downloadHeaders(doc.file_name, safeContentType(doc.content_type)));
+      await audit(req.db, req.user, 'account_document', idParam(req), 'download');
       res.send(doc.content ?? Buffer.alloc(0));
     }));
 
@@ -187,6 +241,7 @@ export default {
       await withTx(async (tx) => {
         const doc = await one(tx, `select ${DOCUMENT_COLUMNS} from account_document where id = $1 for update`, [idParam(req)]);
         if (!doc) throw notFound('Document');
+        await assertAccountVisible(tx, req.user, doc.account_id, 'Document');
         await tx.query('delete from account_document where id = $1', [doc.id]);
         await audit(tx, req.user, 'account_document', doc.id, 'delete', doc, null);
       });

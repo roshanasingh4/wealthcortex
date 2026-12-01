@@ -24,6 +24,32 @@ const FAMILIES = {
 };
 
 const has = (v) => v !== null && v !== undefined && v !== '';
+const own = (object, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(object, key);
+const NAME_FIELDS = ['name', 'code', 'isin'];
+const MAX_NAME = 200;
+const MAX_REASON = 1000;
+
+/**
+ * The payload of a name change, cut down to what it may carry: new `name`, `code` and `isin` as trimmed text.
+ * Every other key is dropped (the payload is later written onto the security). Returns { payload, errors }.
+ */
+function cleanPayload(value) {
+  let payload = value;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch { payload = null; }
+  }
+  const out = {};
+  const errors = [];
+  if (payload === null || payload === undefined) return { payload: out, errors };
+  if (typeof payload !== 'object' || Array.isArray(payload)) return { payload: out, errors: [{ path: 'payload', message: 'Must be an object with name, code or isin' }] };
+  for (const k of NAME_FIELDS) {
+    if (!own(payload, k) || payload[k] === null || payload[k] === undefined || payload[k] === '') continue;
+    if (typeof payload[k] !== 'string') errors.push({ path: `payload.${k}`, message: 'Must be text' });
+    else if (payload[k].trim().length > MAX_NAME) errors.push({ path: `payload.${k}`, message: `At most ${MAX_NAME} characters` });
+    else if (payload[k].trim()) out[k] = payload[k].trim();
+  }
+  return { payload: out, errors };
+}
 const positive = (v) => has(v) && D(v).gt(0);
 
 /** The corporate action row. Throws 404. */
@@ -51,19 +77,19 @@ export async function validateCorporateAction(db, data, { existing = null } = {}
 
   const security = await securityInfo(db, v.security_id);
   if (!security) errors.push({ path: 'security_id', message: 'Security not found' });
-  else if (FAMILIES[v.kind] && !FAMILIES[v.kind].includes(security.family)) {
+  else if (own(FAMILIES, v.kind) && !FAMILIES[v.kind].includes(security.family)) {
     errors.push({ path: 'security_id', message: `${KIND_LABELS[v.kind]} does not apply to a ${security.family} security` });
   }
 
   if (v.kind === 'name_change') {
-    let payload = v.payload;
-    if (typeof payload === 'string') {
-      try { payload = JSON.parse(payload); } catch { payload = null; }
-    }
-    const fields = ['name', 'code', 'isin'].filter((k) => typeof payload?.[k] === 'string' && payload[k].trim());
-    if (!fields.length) errors.push({ path: 'payload', message: 'Give the new name, code or ISIN' });
+    const cleaned = cleanPayload(v.payload);
+    errors.push(...cleaned.errors);
+    if (!cleaned.errors.length && !Object.keys(cleaned.payload).length) errors.push({ path: 'payload', message: 'Give the new name, code or ISIN' });
+    data.payload = JSON.stringify(cleaned.payload);
     if (!has(v.effective_date) && !has(v.ex_date) && !has(v.record_date)) errors.push({ path: 'effective_date', message: 'Required' });
   } else {
+    // Only a name change carries a payload.
+    if (data.payload !== undefined || !existing) data.payload = '{}';
     if (!has(v.ex_date) && !has(v.record_date)) errors.push({ path: 'ex_date', message: 'Give the ex-date or the record date' });
     const held = holdingDate(v);
     const posted = postingDate(v);
@@ -164,8 +190,6 @@ export async function entitlements(db, caId, { accountIds = null } = {}) {
   return out;
 }
 
-const NAME_FIELDS = ['name', 'code', 'isin'];
-
 /** An error as one sentence for the application row: the message plus which fields it was about. */
 function describeError(err) {
   const message = err.message || 'Could not be applied';
@@ -185,9 +209,11 @@ async function applyNameChange(ca, user) {
     }
     const previous = Object.fromEntries(Object.keys(changes).map((k) => [k, security[k]]));
     const keys = Object.keys(changes);
+    if (!keys.length) throw rule('This name change has no new name, code or ISIN to apply');
     await tx.query(`update security set ${keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')}, updated_at = now(), updated_by = $${keys.length + 2} where id = $1`,
       [security.id, ...keys.map((k) => changes[k]), user?.id ?? null]);
     await audit(tx, user, 'security', security.id, 'corporate_action_name_change', previous, changes);
+    await audit(tx, user, 'corporate_action', ca.id, 'apply', { status: 'approved' }, { status: 'applied', changes });
     return one(tx, `update corporate_action set status = 'applied', applied_at = now(), applied_by = $2, result = $3, updated_at = now() where id = $1 returning *`,
       [ca.id, user?.id ?? null, JSON.stringify({ previous, changes })]);
   });
@@ -229,6 +255,8 @@ async function applyOne(tx, caId, accountId, user) {
   await tx.query(`
     update corporate_action_application set status = $2, error = null, entitled_quantity = $3, result = $4, txn_ids = $5, updated_at = now(), updated_by = $6
     where id = $1`, [app.id, status, plan.entitled_quantity, JSON.stringify({ ...summary, txns }), txns.map((t) => t.id), user?.id ?? null]);
+  // One audit row per account, in the transaction that posted for it.
+  await audit(tx, user, 'corporate_action_application', app.id, 'apply', null, { corporate_action_id: caId, account_id: accountId, status, entitled_quantity: plan.entitled_quantity, txn_ids: txns.map((t) => t.id) });
   return { status };
 }
 
@@ -296,6 +324,7 @@ export async function applyCorporateAction(db, caId, user, { accountIds = null }
  */
 export async function reverseCorporateAction(db, caId, user, reason) {
   if (typeof reason !== 'string' || !reason.trim()) throw badRequest('Give a reason for the reversal', [{ path: 'reason', message: 'Required' }]);
+  if (reason.trim().length > MAX_REASON) throw badRequest('The reason is too long', [{ path: 'reason', message: `At most ${MAX_REASON} characters` }]);
   const ca = await getCorporateAction(db, caId);
   const out = { corporate_action_id: ca.id, status: ca.status, reversed: 0, failed: 0, results: [] };
   const apps = await many(db, "select * from corporate_action_application where corporate_action_id = $1 and status = 'applied' order by id", [ca.id]);
@@ -303,16 +332,22 @@ export async function reverseCorporateAction(db, caId, user, reason) {
   if (ca.status !== 'applied' && !apps.length) throw rule('This corporate action has not been applied, so there is nothing to reverse');
 
   if (ca.kind === 'name_change') {
+    // The action row is locked and marked reversed in the same transaction that restores the security, so two
+    // requests cannot both reverse it.
     await withTx(async (tx) => {
-      const previous = ca.result?.previous ?? {};
-      const keys = Object.keys(previous).filter((k) => NAME_FIELDS.includes(k));
+      const locked = await one(tx, 'select * from corporate_action where id = $1 for update', [ca.id]);
+      if (locked.status !== 'applied') throw rule(locked.status === 'reversed' ? 'This corporate action has already been reversed' : 'This corporate action has not been applied, so there is nothing to reverse');
+      const previous = locked.result?.previous ?? {};
+      const keys = NAME_FIELDS.filter((k) => own(previous, k));
       if (keys.length) {
         await tx.query(`update security set ${keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')}, updated_at = now(), updated_by = $${keys.length + 2} where id = $1`,
           [ca.security_id, ...keys.map((k) => previous[k]), user?.id ?? null]);
-        await audit(tx, user, 'security', ca.security_id, 'corporate_action_name_change_reversed', ca.result?.changes ?? null, previous);
+        await audit(tx, user, 'security', ca.security_id, 'corporate_action_name_change_reversed', locked.result?.changes ?? null, previous);
       }
+      await tx.query("update corporate_action set status = 'reversed', reversed_at = now(), reversed_by = $2, reversal_reason = $3, updated_at = now() where id = $1", [ca.id, user?.id ?? null, reason.trim()]);
+      await audit(tx, user, 'corporate_action', ca.id, 'reverse', { status: 'applied' }, { status: 'reversed', reason: reason.trim() });
     });
-    out.reversed = 1;
+    return { ...out, status: 'reversed', reversed: 1 };
   }
   for (const app of apps) {
     try {
@@ -325,6 +360,7 @@ export async function reverseCorporateAction(db, caId, user, reason) {
         }
         if (INTEREST_KINDS.includes(ca.kind)) await settleAccruals(tx, [app.account_id]);
         await tx.query("update corporate_action_application set status = 'reversed', error = null, updated_at = now(), updated_by = $2 where id = $1", [app.id, user?.id ?? null]);
+        await audit(tx, user, 'corporate_action_application', app.id, 'reverse', { status: 'applied' }, { status: 'reversed', corporate_action_id: ca.id, account_id: app.account_id, reason: reason.trim() });
       });
       out.reversed += 1;
       out.results.push({ account_id: app.account_id, status: 'reversed' });
@@ -336,10 +372,13 @@ export async function reverseCorporateAction(db, caId, user, reason) {
     }
   }
   if (!out.failed) {
-    await db.query(`
-      update corporate_action set status = 'reversed', reversed_at = now(), reversed_by = $2, reversal_reason = $3, updated_at = now() where id = $1`,
-    [ca.id, user?.id ?? null, reason.trim()]);
-    await audit(db, user, 'corporate_action', ca.id, 'reverse', { status: ca.status }, { status: 'reversed', reason: reason.trim() });
+    // Marked once: a second request that reaches here finds the action already reversed and writes nothing.
+    await withTx(async (tx) => {
+      const updated = await one(tx, `
+        update corporate_action set status = 'reversed', reversed_at = now(), reversed_by = $2, reversal_reason = $3, updated_at = now()
+        where id = $1 and status <> 'reversed' returning id`, [ca.id, user?.id ?? null, reason.trim()]);
+      if (updated) await audit(tx, user, 'corporate_action', ca.id, 'reverse', { status: ca.status }, { status: 'reversed', reason: reason.trim() });
+    });
     out.status = 'reversed';
   }
   return out;
@@ -355,15 +394,19 @@ export async function dueCorporateActions(db, date) {
     .sort((a, b) => (a.posting_date < b.posting_date ? -1 : a.posting_date > b.posting_date ? 1 : a.id - b.id));
 }
 
-/** Per-account results of an action: application rows with the account's code and name. */
-export function listApplications(db, caId) {
+/**
+ * Per-account results of an action: application rows with the account's code and name.
+ * `accountIds` (the accounts a user limited to some clients may see, or null for no limit) cuts the rows down.
+ */
+export function listApplications(db, caId, accountIds = null) {
   return many(db, `
     select p.*, a.code as account_code, a.name as account_name
     from corporate_action_application p join account a on a.id = p.account_id
-    where p.corporate_action_id = $1 order by a.code, p.id`, [Number(caId) || 0]);
+    where p.corporate_action_id = $1 and ($2::bigint[] is null or p.account_id = any($2::bigint[])) order by a.code, p.id`, [Number(caId) || 0, accountIds]);
 }
 
-const LIST_SELECT = `
+// `limit` is the placeholder of a bigint[] parameter: null for no limit, else the accounts the counts may include.
+const listSelect = (limit) => `
   select ca.*, s.code as security_code, s.name as security_name, ns.code as new_security_code, ns.name as new_security_name,
          coalesce(ap.applied, 0)::int as accounts_applied, coalesce(ap.failed, 0)::int as accounts_failed
   from corporate_action ca
@@ -371,20 +414,22 @@ const LIST_SELECT = `
   left join security ns on ns.id = ca.new_security_id
   left join lateral (
     select count(*) filter (where p.status = 'applied') as applied, count(*) filter (where p.status = 'failed') as failed
-    from corporate_action_application p where p.corporate_action_id = ca.id) ap on true`;
+    from corporate_action_application p where p.corporate_action_id = ca.id and (${limit}::bigint[] is null or p.account_id = any(${limit}::bigint[]))) ap on true`;
 
-/** One action with security names and application counts (the detail page). Throws 404. */
-export async function getCorporateActionFull(db, id) {
-  const row = await one(db, `${LIST_SELECT} where ca.id = $1`, [Number(id) || 0]);
+/** One action with security names and application counts (the detail page; counts over `accountIds` when given). Throws 404. */
+export async function getCorporateActionFull(db, id, accountIds = null) {
+  const row = await one(db, `${listSelect('$2')} where ca.id = $1`, [Number(id) || 0, accountIds]);
   if (!row) throw notFound('Corporate action');
-  return { ...row, holding_date: holdingDate(row), posting_date: postingDate(row), kind_label: KIND_LABELS[row.kind] };
+  return { ...row, holding_date: holdingDate(row), posting_date: postingDate(row), kind_label: own(KIND_LABELS, row.kind) ? KIND_LABELS[row.kind] : row.kind };
 }
 
 /**
  * List with the filters the screen needs: kind, status, security_id, from / to (on the ex-date, else the record,
  * effective or payment date), q (security code or name), page, pageSize.
  */
-export async function searchCorporateActions(db, f = {}) {
+export async function searchCorporateActions(db, raw = {}, accountIds = null) {
+  const single = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+  const f = Object.fromEntries(Object.entries(raw ?? {}).map(([k, v]) => [k, single(v)]));
   const where = [];
   const params = [];
   const add = (v) => { params.push(v); return `$${params.length}`; };
@@ -394,11 +439,12 @@ export async function searchCorporateActions(db, f = {}) {
   if (f.security_id) where.push(`(ca.security_id = ${add(Number(f.security_id))} or ca.new_security_id = $${params.length})`);
   if (f.from) where.push(`${on} >= ${add(f.from)}`);
   if (f.to) where.push(`${on} <= ${add(f.to)}`);
-  if (f.q) where.push(`(s.code ilike ${add(`%${f.q}%`)} or s.name ilike $${params.length})`);
+  if (f.q) where.push(`(s.code ilike ${add(`%${String(f.q).slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`)} or s.name ilike $${params.length})`);
   const clause = where.length ? `where ${where.join(' and ')}` : '';
   const page = Math.max(1, Number(f.page) || 1);
   const pageSize = Math.min(500, Math.max(1, Number(f.pageSize) || 50));
   const total = (await one(db, `select count(*)::int as n from corporate_action ca join security s on s.id = ca.security_id ${clause}`, params)).n;
-  const rows = await many(db, `${LIST_SELECT} ${clause} order by ${on} desc nulls last, ca.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
+  // The application counts are limited to `accountIds`, bound after the filters.
+  const rows = await many(db, `${listSelect(`$${params.length + 1}`)} ${clause} order by ${on} desc nulls last, ca.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, [...params, accountIds]);
   return { rows: rows.map((r) => ({ ...r, posting_date: postingDate(r), kind_label: KIND_LABELS[r.kind] })), total, page, pageSize };
 }

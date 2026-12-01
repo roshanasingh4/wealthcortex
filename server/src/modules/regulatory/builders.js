@@ -416,10 +416,13 @@ export async function relatedParties(db, { accountIds, from, to, strategy_id: st
 
 const COMPLAINT_LABELS = { service: 'Service', reporting: 'Reporting and statements', fees: 'Fees and charges', performance: 'Performance', transactions: 'Transactions', mis_selling: 'Suitability and selling', other: 'Other' };
 
-export async function complaintsSummary(db, { from, to, strategy_id: strategyId = null }) {
+// `visibleAccountIds` (null = no limit) is set for a user limited to some clients: only complaints of those accounts,
+// and complaints recorded against no account, are counted.
+export async function complaintsSummary(db, { from, to, strategy_id: strategyId = null, visibleAccountIds = null }) {
   const all = await many(db, `
     select c.*, a.code as account_code from complaint c left join account a on a.id = c.account_id
-    where c.received_date <= $1 and ($2::bigint is null or a.strategy_id = $2) order by c.received_date, c.id`, [to, strategyId ?? null]);
+    where c.received_date <= $1 and ($2::bigint is null or a.strategy_id = $2)
+      and ($3::bigint[] is null or c.account_id is null or c.account_id = any($3::bigint[])) order by c.received_date, c.id`, [to, strategyId ?? null, visibleAccountIds]);
   const rows = Object.entries(COMPLAINT_LABELS).map(([key, label]) => ({ key, category: label, opening: 0, received: 0, resolved: 0, closing: 0, days: 0 }));
   for (const c of all) {
     const r = rows.find((x) => x.key === c.category) ?? rows[rows.length - 1];
@@ -493,9 +496,11 @@ export async function largeHoldings(db, { accountIds, to, strategy_id: strategyI
 
 // ---- 10. alternative fund summary ----
 
-export async function aifFundSummary(db, { to, strategy_id: strategyId = null }) {
+// A fund summary is about every investor of each fund, so a user limited to some clients (`visibleAccountIds` set) gets none.
+export async function aifFundSummary(db, { to, strategy_id: strategyId = null, visibleAccountIds = null }) {
   const installed = (await one(db, "select to_regclass('public.fund') as t")).t;
   if (!installed) return { key: 'aif-summary', title: 'Alternative fund summary', tables: [], notes: ['The funds module is not installed, so there is nothing to show.'] };
+  if (visibleAccountIds) return { key: 'aif-summary', title: 'Alternative fund summary', tables: [], notes: ['This summary covers every investor of each fund, and your access is limited to some clients.'] };
   const funds = await many(db, 'select f.*, s.name as strategy_name from fund f join strategy s on s.id = f.strategy_id where ($1::bigint is null or f.strategy_id = $1) order by f.name', [strategyId ?? null]);
   const summary = []; const categories = []; const byType = []; const bySector = [];
   for (const f of funds) {

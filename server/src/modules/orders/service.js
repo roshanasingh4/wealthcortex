@@ -1,11 +1,11 @@
 // Orders, blocks, deals and allocations. Positions and cash change only when a deal is posted, through postTransaction.
 
 import { insert, many, one, update } from '../../db.js';
-import { badRequest, notFound, rule } from '../../http.js';
+import { badRequest, forbidden, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
 import { isDate, today } from '../../lib/dates.js';
 import { formatInr, D, ZERO } from '../../lib/money.js';
-import { getParam } from '../../lib/params.js';
+import { getParam, mayDecideOn } from '../../lib/params.js';
 import { evaluate, frozenQuantity, plain, simulate } from '../constraints/evaluator.js';
 import { accountContexts, recordPreTradeException, securityMeta } from '../constraints/service.js';
 import { getPrices } from '../securities/prices.js';
@@ -163,7 +163,19 @@ async function makeChecker(db, asOf) {
   };
 }
 
-const isNum = (v) => v !== null && v !== undefined && v !== '' && /^-?\d+(\.\d+)?$/.test(String(v).trim());
+const isNum = (v) => (typeof v === 'string' || typeof v === 'number') && v !== '' && /^-?\d{1,18}(\.\d{1,10})?$/.test(String(v).trim());
+const MAX_NOTE = 1000;
+const MAX_REASON = 1000;
+const single = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+/** Query filters with repeated parameters cut down to their last value, so every filter is one plain value. */
+const flat = (filters) => Object.fromEntries(Object.entries(filters ?? {}).map(([k, v]) => [k, single(v)]));
+const escapeLike = (q) => String(q).slice(0, 200).replace(/[\\%_]/g, '\\$&');
+
+/** A reason typed by a person: required text, trimmed and kept to a sensible length. */
+function reasonText(reason, message) {
+  if (typeof reason !== 'string' || !reason.trim()) throw badRequest(message, [{ path: 'reason', message: 'Required' }]);
+  return reason.trim().slice(0, MAX_REASON);
+}
 
 /** Validate order inputs (shape only). Returns cleaned rows; throws 400 with a path per problem. */
 async function normalizeOrders(db, inputs, checker) {
@@ -194,11 +206,12 @@ async function normalizeOrders(db, inputs, checker) {
     if (!reasonId && o.reason) reasonId = reasons.find((r) => r.code === String(o.reason).toUpperCase())?.id ?? null;
     if ((o.reason_id || o.reason) && !reasons.some((r) => r.id === reasonId)) fail(i, 'reason_id', 'Unknown reason');
     if (o.source && !['manual', 'rebalance', 'plan'].includes(o.source)) fail(i, 'source', 'Unknown source');
+    if (o.note !== null && o.note !== undefined && (typeof o.note !== 'string' || o.note.length > MAX_NOTE)) fail(i, 'note', `Must be text of at most ${MAX_NOTE} characters`);
     return {
       account_id: Number(o.account_id), security_id: Number(o.security_id), side: o.side,
       quantity: hasQty && isNum(o.quantity) ? f6(o.quantity) : null, amount: hasAmount && isNum(o.amount) ? f4(o.amount) : null,
       order_type: orderType, limit_price: orderType === 'limit' && isNum(o.limit_price) ? f6(o.limit_price) : null,
-      reason_id: reasonId, note: o.note ?? null, source: o.source || 'manual', source_ref: o.source_ref == null ? null : String(o.source_ref),
+      reason_id: reasonId, note: typeof o.note === 'string' ? o.note : null, source: o.source || 'manual', source_ref: o.source_ref == null ? null : String(o.source_ref),
       batch_id: o.batch_id ?? null,
     };
   });
@@ -243,6 +256,7 @@ export async function createOrders(db, orders, user, { asOf = today(), batchId =
       check_result: JSON.stringify(checked.check_result), created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
     await checker.remember(row);
+    await audit(db, user, 'trade_order', row.id, 'create', null, { account_id: row.account_id, security_id: row.security_id, side: row.side, quantity: row.quantity, amount: row.amount, source: row.source, batch_id: row.batch_id });
     ids[i] = row.id;
   }
   const created = await getOrders(db, ids);
@@ -286,7 +300,8 @@ export async function getOrder(db, id) {
  * side, source, from, to (order date), q (account or security code/name), page, pageSize.
  * @returns { rows, total, page, pageSize, counts: { <status>: n } } - counts ignore the status filter
  */
-export async function listOrders(db, accountIds, filters = {}) {
+export async function listOrders(db, accountIds, rawFilters = {}) {
+  const filters = flat(rawFilters);
   const where = ['o.account_id = any($1)'];
   const params = [accountIds];
   const add = (sql, v) => { params.push(v); where.push(sql.replace(/\?/g, `$${params.length}`)); };
@@ -294,7 +309,7 @@ export async function listOrders(db, accountIds, filters = {}) {
   for (const k of ['side', 'source']) if (filters[k]) add(`o.${k} = ?`, filters[k]);
   if (filters.from) add('o.order_date >= ?', filters.from);
   if (filters.to) add('o.order_date <= ?', filters.to);
-  if (filters.q) add('(a.code ilike ? or a.name ilike ? or s.code ilike ? or s.name ilike ?)', `%${filters.q}%`);
+  if (filters.q) add('(a.code ilike ? or a.name ilike ? or s.code ilike ? or s.name ilike ?)', `%${escapeLike(filters.q)}%`);
   const base = `where ${where.join(' and ')}`;
   const counts = await many(db, `select o.status, count(*)::int as n from trade_order o join account a on a.id = o.account_id join security s on s.id = o.security_id ${base} group by o.status`, params);
   if (filters.status) add('o.status = any(?)', String(filters.status).split(',').map((s) => s.trim()));
@@ -338,7 +353,10 @@ export async function recheckOrders(db, ids, user, { asOf = today() } = {}) {
   const checker = await makeChecker(db, asOf);
   for (const row of rows) {
     const next = await recheckRow(db, checker, row, user);
-    if (next.status === 'verified' && blockingErrors(next).length) await checker.remember(await update(db, 'trade_order', row.id, { status: 'draft', verified_by: null, verified_at: null }));
+    if (next.status === 'verified' && blockingErrors(next).length) {
+      await checker.remember(await update(db, 'trade_order', row.id, { status: 'draft', verified_by: null, verified_at: null }));
+      await audit(db, user, 'trade_order', row.id, 'unverify', { status: 'verified' }, { status: 'draft', errors: blockingErrors(next).length });
+    }
   }
   return getOrders(db, rows.map((r) => r.id));
 }
@@ -360,6 +378,7 @@ export async function verifyOrders(db, ids, user, { asOf = today() } = {}) {
     if (errors.length) failed.push({ id: row.id, message: errors[0].message, errors });
     else {
       await checker.remember(await update(db, 'trade_order', row.id, { status: 'verified', verified_by: user?.id ?? null, verified_at: new Date() }));
+      await audit(db, user, 'trade_order', row.id, 'verify', { status: 'draft' }, { status: 'verified' });
       verified.push(row.id);
     }
   }
@@ -371,22 +390,31 @@ export async function verifyOrders(db, ids, user, { asOf = today() } = {}) {
  * cash and quantity errors cannot be overridden. Records an approved pre-trade exception per rule.
  */
 export async function overrideOrder(db, id, reason, user) {
-  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for the override', [{ path: 'reason', message: 'Required' }]);
+  const text = reasonText(reason, 'Give the reason for the override');
   const [row] = await lockOrders(db, [id]);
   if (row.status !== 'draft') throw rule(`Order ${row.id} is ${row.status}; only a draft order can be overridden`);
   const errors = row.check_result?.errors || [];
   if (!errors.length) throw rule('This order has no errors to override');
   if (errors.some((e) => !e.overridable)) throw rule('Only constraint errors can be overridden. Fix the other errors first');
-  const result = { ...row.check_result, overridden: { by: user?.id ?? null, by_name: user?.name ?? null, reason: String(reason).trim(), at: new Date().toISOString() } };
-  await update(db, 'trade_order', id, { check_result: JSON.stringify(result), override_by: user?.id ?? null, override_at: new Date(), override_reason: String(reason).trim(), updated_by: user?.id ?? null });
+  if (row.check_result?.overridden) throw rule('This order has already been overridden');
+  // Four eyes: whoever raised the order, or changed it, cannot also wave it through its constraints.
+  if (!(await mayDecideOn(db, user, await orderMakers(db, row)))) throw forbidden('You cannot override an order you created or changed');
+  const result = { ...row.check_result, overridden: { by: user?.id ?? null, by_name: user?.name ?? null, reason: text, at: new Date().toISOString() } };
+  await update(db, 'trade_order', id, { check_result: JSON.stringify(result), override_by: user?.id ?? null, override_at: new Date(), override_reason: text, updated_by: user?.id ?? null });
   for (const e of errors.filter((x) => x.rule_id)) {
     await recordPreTradeException(db, {
       rule_id: e.rule_id, account_id: row.account_id, date: row.order_date, actual: e.actual, limit: e.limit,
-      detail: { message: e.message, trade_order_id: row.id }, note: `Order ${row.id}: ${String(reason).trim()}`,
+      detail: { message: e.message, trade_order_id: row.id }, note: `Order ${row.id}: ${text}`,
     }, user);
   }
   await audit(db, user, 'trade_order', id, 'override', row.check_result, result);
   return getOrder(db, id);
+}
+
+/** Everyone who raised or changed an order: its creator and every user with a create or update entry in the audit trail. */
+async function orderMakers(db, row) {
+  const rows = await many(db, "select distinct user_id from audit_log where entity = 'trade_order' and entity_id = $1 and action in ('create', 'update') and user_id is not null", [row.id]);
+  return [row.created_by, ...rows.map((r) => r.user_id)];
 }
 
 /** Change a draft order (quantity, amount, order_type, limit_price, reason_id, note) and check it again. */
@@ -395,7 +423,8 @@ export async function updateOrder(db, id, patch, user, { asOf = today() } = {}) 
   if (row.status !== 'draft') throw rule(`Order ${row.id} is ${row.status}; only a draft order can be changed`);
   const checker = await makeChecker(db, asOf);
   const merged = { ...row };
-  for (const k of ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note']) if (patch[k] !== undefined) merged[k] = patch[k];
+  patch = patch ?? {};
+  for (const k of ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note']) if (Object.prototype.hasOwnProperty.call(patch, k) && patch[k] !== undefined) merged[k] = patch[k];
   if (patch.quantity != null && patch.quantity !== '' && patch.amount === undefined) merged.amount = null;
   if (patch.amount != null && patch.amount !== '' && patch.quantity === undefined) merged.quantity = null;
   const [clean] = await normalizeOrders(db, [merged], checker);
@@ -404,6 +433,8 @@ export async function updateOrder(db, id, patch, user, { asOf = today() } = {}) 
     check_result: JSON.stringify({ ...row.check_result, overridden: undefined }),
   });
   await recheckRow(db, checker, { ...saved, check_result: { ...saved.check_result, overridden: undefined } }, user);
+  const changed = (r) => ({ quantity: r.quantity, amount: r.amount, order_type: r.order_type, limit_price: r.limit_price, reason_id: r.reason_id, note: r.note });
+  await audit(db, user, 'trade_order', id, 'update', changed(row), changed(saved));
   return getOrder(db, id);
 }
 
@@ -412,15 +443,15 @@ export async function updateOrder(db, id, patch, user, { asOf = today() } = {}) 
  * A reason is required. All or nothing.
  */
 export async function cancelOrders(db, ids, reason, user) {
-  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for cancelling', [{ path: 'reason', message: 'Required' }]);
+  const text = reasonText(reason, 'Give the reason for cancelling');
   const rows = await lockOrders(db, ids);
   const bad = rows.find((r) => !['draft', 'verified', 'blocked'].includes(r.status));
   if (bad) throw rule(`Order ${bad.id} is ${bad.status} and cannot be cancelled here${['sent', 'part_filled'].includes(bad.status) ? '. Cancel its block instead' : ''}`);
   const blocks = new Set();
   for (const row of rows) {
     if (row.block_id) blocks.add(row.block_id);
-    await update(db, 'trade_order', row.id, { status: 'cancelled', cancel_reason: String(reason).trim(), block_id: null, updated_by: user?.id ?? null });
-    await audit(db, user, 'trade_order', row.id, 'cancel', { status: row.status }, { status: 'cancelled', reason });
+    await update(db, 'trade_order', row.id, { status: 'cancelled', cancel_reason: text, block_id: null, updated_by: user?.id ?? null });
+    await audit(db, user, 'trade_order', row.id, 'cancel', { status: row.status }, { status: 'cancelled', reason: text });
   }
   for (const blockId of blocks) await refreshBlockTotals(db, blockId, user);
   return getOrders(db, rows.map((r) => r.id));
@@ -463,6 +494,7 @@ export async function blockOrders(db, orderIds, { broker_id = null, exchange_id 
       created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
     await db.query("update trade_order set status = 'blocked', block_id = $2, updated_at = now(), updated_by = $3 where id = any($1)", [list.map((r) => r.id), block.id, user?.id ?? null]);
+    await audit(db, user, 'order_block', block.id, 'create', null, { security_id: block.security_id, side: block.side, broker_id, exchange_id, order_ids: list.map((r) => r.id) });
     ids.push(block.id);
   }
   const out = [];
@@ -483,11 +515,32 @@ const shapeBlock = (b) => ({
   open_amount: b.basis === 'amount' ? f4(D(b.total_amount).minus(D(b.filled_amount))) : null,
 });
 
-/** Blocks, newest first. Filters: status (comma list), security_id, broker_id, side, page, pageSize. */
-export async function listBlocks(db, filters = {}) {
+/** Accounts a block touches: those with an order in it, and those a deal on it was allocated to. */
+export async function blockAccountIds(db, blockId) {
+  const rows = await many(db, `
+    select account_id from trade_order where block_id = $1
+    union select da.account_id from deal_allocation da join deal d on d.id = da.deal_id where d.order_block_id = $1`, [blockId]);
+  return rows.map((r) => r.account_id);
+}
+
+// A block is inside a set of accounts when it touches at least one account and none outside the set.
+const BLOCK_INSIDE = `(
+  (exists (select 1 from trade_order o where o.block_id = b.id)
+    or exists (select 1 from deal_allocation da join deal d on d.id = da.deal_id where d.order_block_id = b.id))
+  and not exists (select 1 from trade_order o where o.block_id = b.id and o.account_id <> all(?))
+  and not exists (select 1 from deal_allocation da join deal d on d.id = da.deal_id where d.order_block_id = b.id and da.account_id <> all(?)))`;
+
+/**
+ * Blocks, newest first. Filters: status (comma list), security_id, broker_id, side, page, pageSize.
+ * `accountIds` (the accounts a user limited to some clients may see, or null for no limit) keeps only the blocks
+ * whose every account is in that list.
+ */
+export async function listBlocks(db, rawFilters = {}, accountIds = null) {
+  const filters = flat(rawFilters);
   const where = [];
   const params = [];
-  const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
+  const add = (sql, v) => { params.push(v); where.push(sql.replace(/\?/g, `$${params.length}`)); };
+  if (accountIds) add(BLOCK_INSIDE, accountIds);
   if (filters.status) add('b.status = any(?)', String(filters.status).split(',').map((s) => s.trim()));
   for (const k of ['security_id', 'broker_id']) if (filters[k]) add(`b.${k} = ?`, Number(filters[k]));
   if (filters.side) add('b.side = ?', filters.side);
@@ -538,7 +591,7 @@ export async function sendBlock(db, blockId, user) {
  * `filled` at their filled quantity, and untouched orders return to `verified`. Not allowed while a deal is unposted.
  */
 export async function cancelBlock(db, blockId, reason, user) {
-  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for cancelling', [{ path: 'reason', message: 'Required' }]);
+  reason = reasonText(reason, 'Give the reason for cancelling');
   const block = await lockBlock(db, blockId);
   if (['filled', 'cancelled'].includes(block.status)) throw rule(`This block is already ${block.status}`);
   const pending = await one(db, "select id from deal where order_block_id = $1 and status in ('entered','allocated') limit 1", [blockId]);
@@ -583,7 +636,7 @@ function normalizeDeal(input, block, family) {
   if (details.length) throw badRequest('Some fields are not valid', details);
   return {
     order_block_id: block.id, trade_date: d.trade_date, settle_date: d.settle_date || null, quantity: f6(d.quantity), price: f6(d.price),
-    brokerage: f4(d.brokerage), taxes: f4(d.taxes), other_charges: f4(d.other_charges), deal_ref: d.deal_ref ? String(d.deal_ref).trim() : null,
+    brokerage: f4(d.brokerage), taxes: f4(d.taxes), other_charges: f4(d.other_charges), deal_ref: typeof d.deal_ref === 'string' || typeof d.deal_ref === 'number' ? String(d.deal_ref).trim().slice(0, 100) || null : null,
   };
 }
 
@@ -654,6 +707,7 @@ export async function allocateDeal(db, dealId, user) {
   await db.query('delete from deal_allocation where deal_id = $1', [dealId]);
   for (const a of await computeAllocation(db, deal)) await insert(db, 'deal_allocation', { deal_id: dealId, ...a, created_by: user?.id ?? null });
   await update(db, 'deal', dealId, { status: 'allocated', updated_by: user?.id ?? null });
+  await audit(db, user, 'deal', dealId, 'allocate', { status: deal.status }, { status: 'allocated' });
   return previewAllocation(db, dealId);
 }
 
@@ -715,7 +769,7 @@ export async function postDeal(db, dealId, user) {
  * off the orders and the block; an unposted deal is simply dropped. A reason is required.
  */
 export async function cancelDeal(db, dealId, reason, user) {
-  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for cancelling', [{ path: 'reason', message: 'Required' }]);
+  reason = reasonText(reason, 'Give the reason for cancelling');
   const deal = await loadDeal(db, dealId, true);
   if (deal.status === 'cancelled') throw rule('This deal is already cancelled');
   if (deal.status === 'posted') {

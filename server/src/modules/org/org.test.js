@@ -24,7 +24,8 @@ describe('org masters and the CRUD engine', () => {
     for (let i = 0; i < 5; i++) await request(app).post('/api/auth/login').send({ login: 'maker1', password: 'wrong' });
     const locked = await request(app).post('/api/auth/login').send({ login: 'maker1', password: user.password });
     expect(locked.status).toBe(401);
-    expect(locked.body.error.code).toBe('locked');
+    // A locked user gets the same answer as a wrong password, so that sign-in does not reveal which logins exist.
+    expect(locked.body.error.code).toBe('invalid_login');
   });
 
   it('creates, lists, searches, updates and deletes a broker', async () => {

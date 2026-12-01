@@ -1,12 +1,15 @@
 // Constraints and compliance: rules, checks, the batch review and breaches. Evaluation is in evaluator.js (pure).
 
 import { requireRole } from '../../auth.js';
-import { many, withTx } from '../../db.js';
+import { many, one, withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound } from '../../http.js';
+import { assertAccountVisible, requireUnrestricted, visibility } from '../../lib/access.js';
 import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
 import { registerReport } from '../../lib/reports.js';
 import { RULE_KINDS, ruleSentence, utilisation } from './evaluator.js';
-import { accountContexts, businessDate, checkAccount, decideBreach, listBreaches, listRules, normalizeRule, reviewAll } from './service.js';
+import {
+  accountContexts, assertRuleWritable, businessDate, checkAccount, decideBreach, listBreaches, listRules, normalizeRule, reviewAll, ruleScope,
+} from './service.js';
 
 export * from './service.js';
 
@@ -30,7 +33,17 @@ const resources = [{
     { name: 'note', label: 'Note', type: 'textarea', list: false },
     { name: 'active', label: 'Active', type: 'boolean', default: true },
   ],
-  beforeSave: (db, data, { existing }) => normalizeRule(db, data, existing),
+  // A rule is polymorphic (scope_kind, scope_id): rules of other clients are hidden, firm and strategy rules are readable.
+  scope: { where: ruleScope },
+  // ...and a user limited to some clients may neither change a rule that reaches beyond them nor point one elsewhere.
+  async beforeSave(db, data, { user, existing }) {
+    if (existing) await assertRuleWritable(db, user, existing);
+    await normalizeRule(db, data, existing);
+    await assertRuleWritable(db, user, { scope_kind: 'firm', ...(existing ?? {}), ...data });
+    return data;
+  },
+  beforeDelete: (db, row, { user }) => assertRuleWritable(db, user, row),
+  beforeDecide: (db, row, { user }) => assertRuleWritable(db, user, row),
 }];
 
 registerReport({
@@ -89,12 +102,12 @@ registerReport({
 });
 
 registerReport({
-  code: 'constraint-restricted-list', name: 'Restricted list', category: 'Compliance', coverage: false,
+  code: 'constraint-restricted-list', name: 'Restricted list', category: 'Compliance', coverage: false, selfScoped: true,
   description: 'No-buy and no-sell lists and frozen quantities in force',
   params: [{ name: 'as_of', label: 'As of', type: 'date', required: true, default: 'processing_date' }],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const asOf = await businessDate(db, params?.as_of);
-    const rules = (await listRules(db, { active: true, approval_status: 'approved' }))
+    const rules = (await listRules(db, { active: true, approval_status: 'approved' }, await visibility(db, user)))
       .filter((r) => ['no_buy', 'no_sell', 'freeze_quantity'].includes(r.kind))
       .filter((r) => (!r.valid_from || r.valid_from <= asOf) && (!r.valid_to || r.valid_to >= asOf));
     return {
@@ -116,7 +129,7 @@ function register(router) {
   router.get('/constraints/kinds', (req, res) => res.json(Object.entries(RULE_KINDS).map(([kind, k]) => ({ kind, ...k }))));
 
   router.get('/constraints/rules', asyncHandler(async (req, res) => {
-    const rows = await listRules(req.db, req.query);
+    const rows = await listRules(req.db, req.query, await visibility(req.db, req.user));
     res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
   }));
 
@@ -127,14 +140,16 @@ function register(router) {
     res.json(await checkAccount(req.db, accountId, await businessDate(req.db, req.query.as_of)));
   }));
 
+  // A what-if: writes nothing, open to every signed-in user for the accounts they cover.
   router.post('/constraints/check', asyncHandler(async (req, res) => {
     const accountId = Number(req.body?.account_id);
     if (!accountId) throw badRequest('Choose an account to check', [{ path: 'account_id', message: 'Required' }]);
     if (!(await resolveAccounts(req.db, req.user, 'account', accountId)).length) throw notFound('Account');
-    res.json(await checkAccount(req.db, accountId, await businessDate(req.db, req.body.as_of), req.body.trades || []));
+    res.json(await checkAccount(req.db, accountId, await businessDate(req.db, req.body.as_of), req.body.trades ?? []));
   }));
 
-  router.post('/constraints/review', requireRole('compliance', 'operations'), asyncHandler(async (req, res) => {
+  // Every active account of the firm: not for users limited to some clients.
+  router.post('/constraints/review', requireRole('compliance', 'operations'), requireUnrestricted, asyncHandler(async (req, res) => {
     const date = await businessDate(req.db, req.body?.date, 'date');
     res.json(await withTx((tx) => reviewAll(tx, date, req.user)));
   }));
@@ -152,7 +167,11 @@ function register(router) {
 
   for (const action of ['approve', 'resolve']) {
     router.post(`/constraints/breaches/:id/${action}`, requireRole('compliance'), asyncHandler(async (req, res) => {
-      res.json(await withTx((tx) => decideBreach(tx, Number(req.params.id) || 0, action, req.body?.note, req.user)));
+      const id = /^\d{1,15}$/.test(req.params.id) ? Number(req.params.id) : 0;
+      const breach = await one(req.db, 'select account_id from constraint_breach where id = $1', [id]);
+      if (!breach) throw notFound('Breach');
+      await assertAccountVisible(req.db, req.user, breach.account_id, 'Breach');
+      res.json(await withTx((tx) => decideBreach(tx, id, action, req.body?.note, req.user)));
     }));
   }
 }

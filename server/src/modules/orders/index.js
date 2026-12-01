@@ -3,14 +3,16 @@
 import { stringify } from 'csv-stringify/sync';
 import { requireRole } from '../../auth.js';
 import { many, one, withTx } from '../../db.js';
-import { asyncHandler, badRequest, forbidden, notFound } from '../../http.js';
+import { asyncHandler, badRequest, notFound } from '../../http.js';
+import { accountFilter, assertAccountsVisible, requireUnrestricted, visibility } from '../../lib/access.js';
 import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
+import { downloadHeaders, safeRow } from '../../lib/safeCell.js';
 import { isDate, today } from '../../lib/dates.js';
 import { registerReport } from '../../lib/reports.js';
 import { businessDate } from '../constraints/service.js';
 import { generatePlanOrders, listPlans, planBeforeSave } from './plans.js';
 import {
-  OPEN_STATUSES, allocateDeal, blockExport, blockOrders, cancelBlock, cancelDeal, cancelOrders, createOrders, enterDeal, getBlock, getDeal, getOrder,
+  OPEN_STATUSES, allocateDeal, blockAccountIds, blockExport, blockOrders, cancelBlock, cancelDeal, cancelOrders, createOrders, enterDeal, getBlock, getDeal, getOrder,
   listBlocks, listOrders, overrideOrder, postDeal, previewAllocation, previewOrders, recheckOrders, sendBlock, updateOrder, verifyOrders,
 } from './service.js';
 import { dealTicketPdf } from './ticket.js';
@@ -103,16 +105,67 @@ registerReport({
   },
 });
 
-/** 403 unless every account is inside the user's coverage. */
-async function assertCovered(db, user, accountIds) {
-  const allowed = new Set(await resolveAccounts(db, user, 'firm'));
-  if (accountIds.some((id) => id && !allowed.has(Number(id)))) throw forbidden('You do not have access to one of these accounts');
+/** Most orders one request may create or check, and most ids one request may act on. */
+const MAX_ORDERS = 500;
+const MAX_IDS = 1000;
+/** The only fields of an order a caller may set. Status, batch, source, checks, estimates and the people columns are the server's. */
+const ORDER_INPUT = ['account_id', 'security_id', 'side', 'quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'reason', 'note'];
+const ORDER_PATCH = ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note'];
+const pick = (source, keys) => {
+  const out = {};
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
+  for (const k of keys) if (Object.prototype.hasOwnProperty.call(source, k)) out[k] = source[k];
+  return out;
+};
+
+/** Order inputs of a request body ({ orders: [...] } or one order), cut down to the fields a caller may set. */
+function orderInputs(body) {
+  const list = Array.isArray(body.orders) ? body.orders : [body];
+  if (list.length > MAX_ORDERS) throw badRequest(`Send at most ${MAX_ORDERS} orders at a time`, [{ path: 'orders', message: `At most ${MAX_ORDERS}` }]);
+  return list.map((o) => pick(o, ORDER_INPUT));
 }
 
+/** A list of ids from a request body: positive whole numbers, at most MAX_IDS. */
+function idList(value, path = 'ids') {
+  if (!Array.isArray(value) || !value.length) throw badRequest('Choose at least one order', [{ path, message: 'Required' }]);
+  if (value.length > MAX_IDS) throw badRequest(`Choose at most ${MAX_IDS} at a time`, [{ path, message: `At most ${MAX_IDS}` }]);
+  const ids = value.map(Number);
+  if (ids.some((n) => !Number.isSafeInteger(n) || n <= 0)) throw badRequest('Ids must be whole numbers', [{ path, message: 'Not valid' }]);
+  return [...new Set(ids)];
+}
+
+const optionalId = (value, path) => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0) throw badRequest('Some fields are not valid', [{ path, message: 'Not valid' }]);
+  return n;
+};
+
+/** 404 unless every account is inside the user's coverage (the same answer as an account that does not exist). */
+const assertCovered = (db, user, accountIds) => assertAccountsVisible(db, user, accountIds.filter((id) => id !== undefined && id !== null && id !== ''), 'Account');
+
+/** 404 unless every one of these orders belongs to an account inside the user's coverage. */
 async function assertOrdersCovered(db, user, ids) {
-  const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Boolean);
-  const rows = await many(db, 'select account_id from trade_order where id = any($1)', [list]);
-  await assertCovered(db, user, rows.map((r) => r.account_id));
+  const rows = await many(db, 'select account_id from trade_order where id = any($1)', [ids]);
+  await assertAccountsVisible(db, user, rows.map((r) => r.account_id), 'Order');
+}
+
+/**
+ * A block (and each deal on it) belongs to every account with an order in it or an allocation from it. A user
+ * limited to some clients gets it only when all of those accounts are theirs; anything else is a 404.
+ */
+async function assertBlockVisible(db, user, blockId, what = 'Block') {
+  if (!(await visibility(db, user)).restricted) return;
+  const accountIds = await blockAccountIds(db, blockId);
+  if (!accountIds.length) throw notFound(what);
+  await assertAccountsVisible(db, user, accountIds, what);
+}
+
+async function assertDealVisible(db, user, dealId) {
+  if (!(await visibility(db, user)).restricted) return;
+  const deal = await one(db, 'select order_block_id from deal where id = $1', [dealId]);
+  if (!deal) throw notFound('Deal');
+  await assertBlockVisible(db, user, deal.order_block_id, 'Deal');
 }
 
 /**
@@ -137,14 +190,16 @@ export async function checkDate(db, value, securityIds = []) {
 }
 /** checkDate for stored orders: looks up their securities. */
 async function checkDateForOrders(db, value, ids) {
-  const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Boolean);
-  const rows = value || !list.length ? [] : await many(db, 'select distinct security_id from trade_order where id = any($1)', [list]);
+  const rows = value || !ids.length ? [] : await many(db, 'select distinct security_id from trade_order where id = any($1)', [ids]);
   return checkDate(db, value, rows.map((r) => r.security_id));
 }
 const idOf = (req) => Number(req.params.id) || 0;
 const numeric = (req, res, next) => (/^\d+$/.test(req.params.id) ? next() : next('route'));
 
 function register(router) {
+  const blockGuard = asyncHandler(async (req, res, next) => { await assertBlockVisible(req.db, req.user, idOf(req)); next(); });
+  const dealGuard = asyncHandler(async (req, res, next) => { await assertDealVisible(req.db, req.user, idOf(req)); next(); });
+
   router.get('/orders/reasons', asyncHandler(async (req, res) => {
     res.json(await many(req.db, 'select id, code, name from order_reason where active order by sort_order, id'));
   }));
@@ -153,53 +208,57 @@ function register(router) {
   router.get('/orders/plans', asyncHandler(async (req, res) => {
     res.json(await listPlans(req.db, await accountsFromRequest(req.db, req), req.query));
   }));
-  router.post('/orders/plans/run-due', requireRole('operations', 'fund_manager'), asyncHandler(async (req, res) => {
+  // Every due plan of the firm: not for users limited to some clients.
+  router.post('/orders/plans/run-due', requireRole('operations', 'fund_manager'), requireUnrestricted, asyncHandler(async (req, res) => {
     const date = await businessDate(req.db, req.body?.date, 'date');
     res.json(await withTx((tx) => generatePlanOrders(tx, date, req.user)));
   }));
 
   // ---- blocks ----
-  router.get('/orders/blocks', asyncHandler(async (req, res) => res.json(await listBlocks(req.db, req.query))));
+  router.get('/orders/blocks', asyncHandler(async (req, res) => {
+    res.json(await listBlocks(req.db, req.query, accountFilter(await visibility(req.db, req.user))));
+  }));
   router.post('/orders/blocks', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
     const body = req.body || {};
-    const blocks = await withTx((tx) => blockOrders(tx, body.order_ids, { broker_id: body.broker_id || null, exchange_id: body.exchange_id || null }, req.user));
+    const ids = idList(body.order_ids, 'order_ids');
+    await assertOrdersCovered(req.db, req.user, ids);
+    const options = { broker_id: optionalId(body.broker_id, 'broker_id'), exchange_id: optionalId(body.exchange_id, 'exchange_id') };
+    const blocks = await withTx((tx) => blockOrders(tx, ids, options, req.user));
     res.status(201).json({ blocks });
   }));
-  router.get('/orders/blocks/:id', numeric, asyncHandler(async (req, res) => res.json(await getBlock(req.db, idOf(req)))));
-  router.post('/orders/blocks/:id/send', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.get('/orders/blocks/:id', numeric, blockGuard, asyncHandler(async (req, res) => res.json(await getBlock(req.db, idOf(req)))));
+  router.post('/orders/blocks/:id/send', requireRole(...DEAL_ROLES), blockGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => sendBlock(tx, idOf(req), req.user)));
   }));
-  router.post('/orders/blocks/:id/cancel', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.post('/orders/blocks/:id/cancel', requireRole(...DEAL_ROLES), blockGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => cancelBlock(tx, idOf(req), req.body?.reason, req.user)));
   }));
-  router.get('/orders/blocks/:id/export.csv', asyncHandler(async (req, res) => {
+  router.get('/orders/blocks/:id/export.csv', blockGuard, asyncHandler(async (req, res) => {
     const file = await blockExport(req.db, idOf(req));
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
-    res.send(stringify([file.columns, file.row]));
+    res.set(downloadHeaders(file.filename, 'text/csv; charset=utf-8'));
+    res.send(stringify([file.columns, safeRow(file.row)]));
   }));
-  router.post('/orders/blocks/:id/deals', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.post('/orders/blocks/:id/deals', requireRole(...DEAL_ROLES), blockGuard, asyncHandler(async (req, res) => {
     res.status(201).json(await withTx((tx) => enterDeal(tx, idOf(req), req.body, req.user)));
   }));
 
   // ---- deals ----
-  router.get('/orders/deals/:id', asyncHandler(async (req, res) => res.json(await getDeal(req.db, idOf(req)))));
-  router.get('/orders/deals/:id/allocation', asyncHandler(async (req, res) => res.json(await previewAllocation(req.db, idOf(req)))));
-  router.post('/orders/deals/:id/allocate', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.get('/orders/deals/:id', dealGuard, asyncHandler(async (req, res) => res.json(await getDeal(req.db, idOf(req)))));
+  router.get('/orders/deals/:id/allocation', dealGuard, asyncHandler(async (req, res) => res.json(await previewAllocation(req.db, idOf(req)))));
+  router.post('/orders/deals/:id/allocate', requireRole(...DEAL_ROLES), dealGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => allocateDeal(tx, idOf(req), req.user)));
   }));
-  router.post('/orders/deals/:id/post', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.post('/orders/deals/:id/post', requireRole(...DEAL_ROLES), dealGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => postDeal(tx, idOf(req), req.user)));
   }));
-  router.post('/orders/deals/:id/cancel', requireRole(...DEAL_ROLES), asyncHandler(async (req, res) => {
+  router.post('/orders/deals/:id/cancel', requireRole(...DEAL_ROLES), dealGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => cancelDeal(tx, idOf(req), req.body?.reason, req.user)));
   }));
-  router.get('/orders/deals/:id/ticket.pdf', asyncHandler(async (req, res) => {
+  router.get('/orders/deals/:id/ticket.pdf', dealGuard, asyncHandler(async (req, res) => {
     const deal = await getDeal(req.db, idOf(req));
     const firm = await one(req.db, 'select name from firm order by id limit 1');
     const pdf = await dealTicketPdf(deal, firm?.name ?? '');
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="deal-${deal.id}.pdf"`);
+    res.set(downloadHeaders(`deal-${deal.id}.pdf`, 'application/pdf'));
     res.send(pdf);
   }));
 
@@ -211,9 +270,9 @@ function register(router) {
   router.post('/orders', requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
     const body = req.body || {};
     const many_ = Array.isArray(body.orders);
-    const inputs = (many_ ? body.orders : [body]).map((o) => ({ ...o, source: 'manual', source_ref: null }));
-    await assertCovered(req.db, req.user, inputs.map((o) => o?.account_id));
-    const asOf = await checkDate(req.db, body.as_of, inputs.map((o) => o?.security_id));
+    const inputs = orderInputs(body).map((o) => ({ ...o, source: 'manual', source_ref: null }));
+    await assertCovered(req.db, req.user, inputs.map((o) => o.account_id));
+    const asOf = await checkDate(req.db, body.as_of, inputs.map((o) => o.security_id));
     const rows = await withTx((tx) => createOrders(tx, inputs, req.user, { asOf }));
     res.status(201).json(many_ ? { orders: rows, batch_id: rows[0]?.batch_id ?? null } : rows[0]);
   }));
@@ -221,25 +280,28 @@ function register(router) {
   // The checks an order would get, without saving it (the new order dialog calls this as the user types).
   router.post('/orders/check', asyncHandler(async (req, res) => {
     const body = req.body || {};
-    const inputs = Array.isArray(body.orders) ? body.orders : [body];
-    await assertCovered(req.db, req.user, inputs.map((o) => o?.account_id));
-    const out = await previewOrders(req.db, inputs, { asOf: await checkDate(req.db, body.as_of, inputs.map((o) => o?.security_id)) });
+    const inputs = orderInputs(body);
+    await assertCovered(req.db, req.user, inputs.map((o) => o.account_id));
+    const out = await previewOrders(req.db, inputs, { asOf: await checkDate(req.db, body.as_of, inputs.map((o) => o.security_id)) });
     res.json(Array.isArray(body.orders) ? { checks: out } : out[0]);
   }));
 
   router.post('/orders/verify', requireRole(...VERIFY_ROLES), asyncHandler(async (req, res) => {
-    await assertOrdersCovered(req.db, req.user, req.body?.ids);
-    const asOf = await checkDateForOrders(req.db, req.body?.as_of, req.body?.ids);
-    res.json(await withTx((tx) => verifyOrders(tx, req.body?.ids, req.user, { asOf })));
+    const ids = idList(req.body?.ids);
+    await assertOrdersCovered(req.db, req.user, ids);
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, ids);
+    res.json(await withTx((tx) => verifyOrders(tx, ids, req.user, { asOf })));
   }));
   router.post('/orders/recheck', requireRole(...ORDER_ROLES, 'checker'), asyncHandler(async (req, res) => {
-    await assertOrdersCovered(req.db, req.user, req.body?.ids);
-    const asOf = await checkDateForOrders(req.db, req.body?.as_of, req.body?.ids);
-    res.json({ orders: await withTx((tx) => recheckOrders(tx, req.body?.ids, req.user, { asOf })) });
+    const ids = idList(req.body?.ids);
+    await assertOrdersCovered(req.db, req.user, ids);
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, ids);
+    res.json({ orders: await withTx((tx) => recheckOrders(tx, ids, req.user, { asOf })) });
   }));
   router.post('/orders/cancel', requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
-    await assertOrdersCovered(req.db, req.user, req.body?.ids);
-    res.json({ orders: await withTx((tx) => cancelOrders(tx, req.body?.ids, req.body?.reason, req.user)) });
+    const ids = idList(req.body?.ids);
+    await assertOrdersCovered(req.db, req.user, ids);
+    res.json({ orders: await withTx((tx) => cancelOrders(tx, ids, req.body?.reason, req.user)) });
   }));
 
   router.get('/orders/:id', numeric, asyncHandler(async (req, res) => {
@@ -249,11 +311,13 @@ function register(router) {
   }));
   router.put('/orders/:id', numeric, requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
     await assertOrdersCovered(req.db, req.user, [idOf(req)]);
-    const { as_of: asOfGiven, ...patch } = req.body || {};
-    const asOf = await checkDateForOrders(req.db, asOfGiven, [idOf(req)]);
+    const patch = pick(req.body, ORDER_PATCH);
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, [idOf(req)]);
     res.json(await withTx((tx) => updateOrder(tx, idOf(req), patch, req.user, { asOf })));
   }));
+  // Compliance lets an order through its constraint errors: never the person who raised or changed the order.
   router.post('/orders/:id/override', numeric, requireRole('compliance'), asyncHandler(async (req, res) => {
+    await assertOrdersCovered(req.db, req.user, [idOf(req)]);
     res.json(await withTx((tx) => overrideOrder(tx, idOf(req), req.body?.reason, req.user)));
   }));
 }

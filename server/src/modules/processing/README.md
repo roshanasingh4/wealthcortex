@@ -133,3 +133,25 @@ WC_TEST_DB=wealthcortex_test_ca WC_ONLY_MODULES=org,admin,clients,securities,tra
 - Runs are synchronous HTTP requests. A long range holds the request open for its whole length.
 - Saleable holdings and NAV publication from spec 3.16 are not steps here.
 - An expired future with no price on its expiry date is flagged, not closed.
+
+## Security
+
+| Route | Roles | Coverage rule |
+|---|---|---|
+| `GET /api/processing/status`, `GET /api/processing/calendar` | any signed-in user | firm-level status; a user limited to some clients gets each step's status and times without its `summary` and `error` (those name securities, accounts and actions of the whole firm) |
+| `POST /api/processing/run`, `/run-range`, `/steps/:step/run` | admin, operations; never a user limited to some clients (403) | firm-wide |
+| `POST /api/processing/accruals` | admin, operations | cut down to the accounts the caller may see |
+
+- Each of the four writes an `audit_log` row (`processing`: `run_day`, `run_range`, `run_step`,
+  `accruals`) naming the user; the accruals row is in the same transaction as the accruals. Moving
+  the firm's processing date writes its own row (`firm`, `processing_date`) in the same statement.
+- Starting a run checks for a running job and records the new one under an advisory lock, so two
+  requests arriving together cannot both start.
+- Ranges are capped at 366 days (run-range, calendar, accruals) before any work is done. `steps`
+  is a list of at most 50 names from `STEP_NAMES`; step names are looked up as own properties of
+  fixed tables.
+- Other modules' step functions are found with a dynamic `import()` whose path is built only from
+  the `OPTIONAL` table in `service.js` and this module's own folder. Nothing from a request, the
+  database or a parameter reaches it; `WC_ONLY_MODULES` can only switch a lookup off. The `ctx`
+  overrides (`runners`, and a function per optional step) exist for code that calls the service
+  directly; the routes pass the date and the step names only.

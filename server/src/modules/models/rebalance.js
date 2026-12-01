@@ -2,6 +2,8 @@
 
 import { insert, many, one, update } from '../../db.js';
 import { badRequest, notFound, rule } from '../../http.js';
+import { visibility } from '../../lib/access.js';
+import { audit } from '../../lib/audit.js';
 import { resolveAccounts } from '../../lib/coverage.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
@@ -17,13 +19,19 @@ const f6 = (v) => D(v).toFixed(6);
 const REASON = { rebalance: 'REBALANCE', raise_cash: 'CASH_RAISE', swap: 'MODEL_CHANGE', deploy_cash: 'DEPLOY' };
 
 /** Clean rebalance options from a request. Unknown keys are dropped; bad values throw 400. */
-export function normalizeOptions(input = {}) {
+export function normalizeOptions(raw = {}) {
   const errors = [];
   const out = {};
+  // Only own, named keys are read: nothing inherited, and nothing the request did not literally contain.
+  const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const input = {};
+  for (const k of ['cash', 'not_in_model', 'cash_pct', 'drift_threshold', 'min_trade_value', 'min_trade_pct', 'include_accounts_with_open_orders']) {
+    if (Object.prototype.hasOwnProperty.call(source, k)) input[k] = source[k];
+  }
   const number = (key, { max = null } = {}) => {
     const v = input[key];
     if (v === undefined || v === null || v === '') return;
-    if (!/^\d+(\.\d+)?$/.test(String(v).trim()) || (max !== null && D(v).gt(max))) errors.push({ path: `options.${key}`, message: max === null ? 'Must be zero or more' : `Must be between 0 and ${max}` });
+    if (!isAmount(v) || (max !== null && D(v).gt(max))) errors.push({ path: `options.${key}`, message: max === null ? 'Must be zero or more' : `Must be between 0 and ${max}` });
     else out[key] = String(v).trim();
   };
   if (input.cash !== undefined && input.cash !== null && input.cash !== '') {
@@ -43,6 +51,45 @@ export function normalizeOptions(input = {}) {
   if (errors.length) throw badRequest('Some options are not valid', errors);
   return out;
 }
+
+/** The id of every account a run names: those with proposals, those in its summary, and those it skipped. */
+function runAccountIds(run, proposalAccountIds) {
+  const summary = run.summary ?? {};
+  const skipped = Array.isArray(summary.skipped_accounts) ? summary.skipped_accounts.map((a) => a?.account_id) : [];
+  const summarised = summary.accounts && typeof summary.accounts === 'object' ? Object.keys(summary.accounts) : [];
+  return [...new Set([...proposalAccountIds, ...skipped, ...summarised].map(Number))];
+}
+
+/**
+ * A run belongs to every account it names. A user limited to some clients gets it only when all of them are inside
+ * their coverage (a run that names no account at all: only when they made it). Anything else is a 404, the same
+ * answer as a run that does not exist.
+ */
+export async function assertRunVisible(db, user, runId) {
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return;
+  const run = await one(db, 'select id, summary, created_by from rebalance_run where id = $1', [runId]);
+  if (!run) throw notFound('Rebalance run');
+  const proposals = await many(db, 'select distinct account_id from rebalance_proposal where run_id = $1', [runId]);
+  const ids = runAccountIds(run, proposals.map((p) => p.account_id));
+  const allowed = ids.length ? ids.every((id) => vis.accountSet.has(id)) : Number(run.created_by) === Number(user.id);
+  if (!allowed) throw notFound('Rebalance run');
+}
+
+// The same rule as assertRunVisible, as SQL for the list: $a = the visible account ids, $u = the user.
+const RUN_INSIDE = (a, u) => `(
+  not exists (select 1 from rebalance_proposal p where p.run_id = r.id and p.account_id <> all(${a}::bigint[]))
+  and not exists (select 1 from jsonb_array_elements(case when jsonb_typeof(r.summary->'skipped_accounts') = 'array' then r.summary->'skipped_accounts' else '[]'::jsonb end) e
+    where not ((e->>'account_id') ~ '^[0-9]{1,18}$' and (e->>'account_id')::bigint = any(${a}::bigint[])))
+  and not exists (select 1 from jsonb_object_keys(case when jsonb_typeof(r.summary->'accounts') = 'object' then r.summary->'accounts' else '{}'::jsonb end) k
+    where not (k ~ '^[0-9]{1,18}$' and k::bigint = any(${a}::bigint[])))
+  and (r.created_by = ${u}
+    or exists (select 1 from rebalance_proposal p where p.run_id = r.id)
+    or jsonb_typeof(r.summary->'skipped_accounts') = 'array' and jsonb_array_length(r.summary->'skipped_accounts') > 0
+    or jsonb_typeof(r.summary->'accounts') = 'object' and r.summary->'accounts' <> '{}'::jsonb))`;
+
+/** A non-negative decimal given as a string or a number (never an array or an object that merely prints like one). */
+const isAmount = (v) => (typeof v === 'string' || typeof v === 'number') && /^\d{1,18}(\.\d{1,10})?$/.test(String(v).trim());
 
 const chargesPct = async (db) => String(await getParam(db, 'order_est_charges_pct', '0.25'));
 
@@ -81,6 +128,7 @@ async function storeRun(db, { kind, params, coverage, asOf, summary, accounts },
       });
     }
   }
+  await audit(db, user, 'rebalance_run', run.id, 'create', null, { kind, as_of: asOf, scope_kind: run.scope_kind, scope_id: run.scope_id, accounts: accounts.length, totals: summary?.totals ?? null });
   return getRun(db, run.id);
 }
 
@@ -142,11 +190,20 @@ export async function previewRebalance(db, { coverage = {}, as_of, modelId = nul
 
 const RUN_SQL = 'select r.*, u.name as created_by_name from rebalance_run r left join app_user u on u.id = r.created_by';
 
-/** Runs, newest first. Filters: status, kind. */
-export async function listRuns(db, filters = {}) {
+/**
+ * Runs, newest first. Filters: status, kind. With `user`, a user limited to some clients gets only the runs whose
+ * every account is inside their coverage (see assertRunVisible).
+ */
+export async function listRuns(db, filters = {}, user = null) {
   const where = [];
   const params = [];
-  for (const k of ['status', 'kind']) if (filters[k]) { params.push(filters[k]); where.push(`r.${k} = $${params.length}`); }
+  const single = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+  for (const k of ['status', 'kind']) if (filters[k]) { params.push(String(single(filters[k]))); where.push(`r.${k} = $${params.length}`); }
+  const vis = await visibility(db, user);
+  if (vis.restricted) {
+    params.push(vis.accountIds, user.id);
+    where.push(RUN_INSIDE(`$${params.length - 1}`, `$${params.length}`));
+  }
   const rows = await many(db, `${RUN_SQL} ${where.length ? `where ${where.join(' and ')}` : ''} order by r.id desc limit 200`, params);
   return { rows: rows.map(({ summary, ...r }) => ({ ...r, totals: summary?.totals ?? null, skipped_accounts: (summary?.skipped_accounts ?? []).length })), total: rows.length, page: 1, pageSize: rows.length };
 }
@@ -181,6 +238,11 @@ export async function createOrdersFromRun(db, runId, user, { proposalIds = null 
   if (!run) throw notFound('Rebalance run');
   if (run.status !== 'draft') throw rule(run.status === 'discarded' ? 'This run was discarded' : 'Orders were already created from this run');
   const wanted = proposalIds ? new Set(proposalIds.map(Number)) : null;
+  if (wanted) {
+    // Every line asked for must be a line of this run: an id from another run is refused, not quietly dropped.
+    const own = new Set((await many(db, 'select id from rebalance_proposal where run_id = $1', [runId])).map((p) => p.id));
+    if ([...wanted].some((id) => !own.has(id))) throw badRequest('Some of these lines are not part of this run', [{ path: 'proposal_ids', message: 'Not a line of this run' }]);
+  }
   const proposals = (await many(db, 'select * from rebalance_proposal where run_id = $1 and trade_side is not null and trade_qty > 0 order by id', [runId]))
     .filter((p) => !wanted || wanted.has(p.id));
   if (!proposals.length) throw rule('There are no trades to turn into orders');
@@ -191,6 +253,7 @@ export async function createOrdersFromRun(db, runId, user, { proposalIds = null 
   const batchId = orders[0].batch_id ?? null;
   for (let i = 0; i < proposals.length; i += 1) await db.query('update rebalance_proposal set order_id = $2 where id = $1', [proposals[i].id, orders[i].id]);
   await update(db, 'rebalance_run', runId, { status: 'orders_created', batch_id: batchId, updated_by: user?.id ?? null });
+  await audit(db, user, 'rebalance_run', runId, 'create_orders', { status: 'draft' }, { status: 'orders_created', batch_id: batchId, orders: orders.length });
   return { run: await getRun(db, runId), orders, batch_id: batchId };
 }
 
@@ -199,6 +262,7 @@ export async function discardRun(db, runId, user) {
   if (!run) throw notFound('Rebalance run');
   if (run.status !== 'draft') throw rule('Only a draft run can be discarded');
   await update(db, 'rebalance_run', runId, { status: 'discarded', updated_by: user?.id ?? null });
+  await audit(db, user, 'rebalance_run', runId, 'discard', { status: 'draft' }, { status: 'discarded' });
   return getRun(db, runId);
 }
 
@@ -270,8 +334,8 @@ export async function allocationVsPreference(db, accountIds, asOf) {
  * @returns the run (see getRun); `accounts[0].totals` has requested, raised and shortfall
  */
 export async function raiseCash(db, accountId, amount, options = {}, user = null) {
-  if (amount === undefined || amount === null || !/^\d+(\.\d+)?$/.test(String(amount).trim()) || !D(amount).gt(0)) throw badRequest('Give the amount to raise', [{ path: 'amount', message: 'Must be more than zero' }]);
-  const method = options.method || 'pro_rata';
+  if (!isAmount(amount) || !D(amount).gt(0)) throw badRequest('Give the amount to raise', [{ path: 'amount', message: 'Must be more than zero' }]);
+  const method = options.method === undefined || options.method === null || options.method === '' ? 'pro_rata' : options.method;
   if (!['pro_rata', 'overweight_first'].includes(method)) throw badRequest('Choose how to pick what to sell', [{ path: 'method', message: 'Must be pro_rata or overweight_first' }]);
   const asOf = options.as_of;
   const { contexts, models } = await loadForEngine(db, [Number(accountId)], asOf);
@@ -300,7 +364,10 @@ export async function swapSecurity(db, { coverage = {}, from_security_id, to_sec
   if (!from_security_id) errors.push({ path: 'from_security_id', message: 'Choose the security to sell' });
   if (!to_security_id) errors.push({ path: 'to_security_id', message: 'Choose the security to buy' });
   if (from_security_id && Number(from_security_id) === Number(to_security_id)) errors.push({ path: 'to_security_id', message: 'Must be a different security' });
-  if (!/^\d+(\.\d+)?$/.test(String(pct)) || !D(pct).gt(0) || D(pct).gt(100)) errors.push({ path: 'pct', message: 'Must be more than 0 and at most 100' });
+  if (!isAmount(pct) || !D(pct).gt(0) || D(pct).gt(100)) errors.push({ path: 'pct', message: 'Must be more than 0 and at most 100' });
+  for (const [path, v] of [['from_security_id', from_security_id], ['to_security_id', to_security_id]]) {
+    if (v && (!Number.isSafeInteger(Number(v)) || Number(v) <= 0 || typeof v === 'object')) errors.push({ path, message: 'Not found' });
+  }
   if (errors.length) throw badRequest('Some fields are not valid', errors);
   const meta = await securityMeta(db, [from_security_id, to_security_id]);
   const from = meta.get(Number(from_security_id));
@@ -377,7 +444,7 @@ export async function swapSecurity(db, { coverage = {}, from_security_id, to_sec
  */
 export async function deployCash(db, { coverage = {}, as_of, threshold_amount = 0, threshold_pct = 0, min_trade_value = 0 } = {}, user = null) {
   for (const [k, v] of Object.entries({ threshold_amount, threshold_pct, min_trade_value })) {
-    if (!/^\d+(\.\d+)?$/.test(String(v))) throw badRequest('Some fields are not valid', [{ path: k, message: 'Must be zero or more' }]);
+    if (!isAmount(v)) throw badRequest('Some fields are not valid', [{ path: k, message: 'Must be zero or more' }]);
   }
   const accountIds = await activeAccounts(db, user, coverage);
   const { contexts, models, prices } = await loadForEngine(db, accountIds, as_of);

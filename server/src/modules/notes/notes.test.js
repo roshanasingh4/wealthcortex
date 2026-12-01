@@ -136,7 +136,8 @@ describe('tasks', () => {
     expect((await (await loginAs('viewer')).post('/api/tasks', { title: 'No' })).status).toBe(403);
     const rm = await loginAs('relationship_manager');
     await insert(db, 'user_scope', { user_id: rm.user.id, scope_kind: 'family_group', scope_id: s.south.id });
-    expect((await rm.get('/api/tasks')).body.rows.map((t) => t.title)).toEqual(['Reconcile the bank statement', 'Collect the KYC papers']);
+    // Unlinked tasks are personal to-dos: a limited user sees only those they created or were given.
+    expect((await rm.get('/api/tasks')).body.rows.map((t) => t.title)).toEqual([]);
     expect((await rm.get(`/api/tasks/${mine.id}`)).status).toBe(404);
     expect((await rm.post(`/api/tasks/${mine.id}/complete`)).status).toBe(404);
   });

@@ -3,6 +3,7 @@
 import { requireRole } from '../../auth.js';
 import { insert, many, withTx } from '../../db.js';
 import { asyncHandler, badRequest, rule } from '../../http.js';
+import { accountFilter, assertUnrestricted, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { getResource, parseBody } from '../../lib/crud.js';
 import { isDate } from '../../lib/dates.js';
@@ -19,6 +20,13 @@ export { lotsAsOf } from './lots.js';
 
 const WRITE = ['admin', 'operations'];
 const MAX_BULK = 2000;
+const MAX_APPLY_ACCOUNTS = 5000;
+// A corporate action is about a security and reaches every account that holds it. Users limited to some clients
+// read it (with per-account figures cut down to their clients) but cannot define, load, apply or reverse one.
+const FIRM_WIDE = 'A corporate action applies to every holder, and your access is limited to some clients';
+const firmWideOnly = (db, user) => assertUnrestricted(db, user, FIRM_WIDE);
+const firmWide = Object.assign((req, res, next) => firmWideOnly(req.db, req.user).then(() => next(), next), { unrestrictedOnly: true });
+const visibleAccounts = async (req) => accountFilter(await visibility(req.db, req.user));
 const KIND_OPTIONS = KINDS.map((value) => ({ value, label: KIND_LABELS[value] }));
 const STATUS_OPTIONS = ['draft', 'approved', 'applied', 'reversed'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }));
 
@@ -31,12 +39,17 @@ const resource = {
   hidden: true,
   labelSql: "t.kind || ' ' || coalesce(t.ex_date, t.record_date, t.effective_date, t.payment_date)::text || ' #' || t.id::text", labelField: 'kind',
   defaultSort: 'id', approval: true, writeRoles: WRITE,
-  beforeSave: validateCorporateAction,
+  scope: false, // the definition holds no client; per-account results are served by the routes below
+  async beforeSave(db, data, { user, existing }) {
+    await firmWideOnly(db, user);
+    return validateCorporateAction(db, data, { existing });
+  },
   async afterApprove(db, row) {
     await db.query("update corporate_action set status = 'approved' where id = $1 and status = 'draft'", [row.id]);
     row.status = 'approved';
   },
-  async beforeDelete(db, row) {
+  async beforeDelete(db, row, { user }) {
+    await firmWideOnly(db, user);
     if (row.status !== 'draft' && row.status !== 'approved') throw rule(`A corporate action that has been ${row.status} cannot be deleted`);
     const used = await many(db, 'select 1 from corporate_action_application where corporate_action_id = $1 limit 1', [row.id]);
     if (used.length) throw rule('This corporate action has application records and cannot be deleted');
@@ -74,6 +87,7 @@ const blank = (v) => v === undefined || v === null || v === '';
  */
 export async function bulkCreateCorporateActions(db, rows, user) {
   const def = getResource('corporate-actions') ?? resource;
+  if (!Array.isArray(rows) || rows.length > MAX_BULK) throw badRequest(`Send at most ${MAX_BULK} corporate actions at a time`);
   const errors = [];
   const ids = [];
   const securities = await many(db, 'select id, code, upper(isin) as isin from security');
@@ -198,32 +212,37 @@ export default {
       const { from, to, kind } = req.query;
       for (const [k, v] of Object.entries({ from, to })) if (v && !isDate(v)) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
       if (kind && !KINDS.includes(kind)) throw badRequest('Unknown kind', [{ path: 'kind', message: 'Unknown kind' }]);
-      res.json(await searchCorporateActions(req.db, req.query));
+      res.json(await searchCorporateActions(req.db, { ...req.query, from, to, kind }, await visibleAccounts(req)));
     }));
 
-    router.post('/corporate-actions/bulk', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.post('/corporate-actions/bulk', requireRole(...WRITE), firmWide, asyncHandler(async (req, res) => {
       const rows = Array.isArray(req.body) ? req.body : req.body?.rows;
       if (!Array.isArray(rows)) throw badRequest('Send an array of corporate actions, or { rows: [...] }');
       if (rows.length > MAX_BULK) throw badRequest(`Send at most ${MAX_BULK} corporate actions at a time`);
       res.json(await bulkCreateCorporateActions(req.db, rows, req.user));
     }));
 
-    router.get('/corporate-actions/:id/full', asyncHandler(async (req, res) => res.json(await getCorporateActionFull(req.db, req.params.id))));
-    router.get('/corporate-actions/:id/entitlements', asyncHandler(async (req, res) => res.json(await entitlements(req.db, req.params.id))));
+    // Per-account figures: a user limited to some clients gets the rows, totals and counts of those clients only.
+    router.get('/corporate-actions/:id/full', asyncHandler(async (req, res) => res.json(await getCorporateActionFull(req.db, req.params.id, await visibleAccounts(req)))));
+    router.get('/corporate-actions/:id/entitlements', asyncHandler(async (req, res) => {
+      res.json(await entitlements(req.db, req.params.id, { accountIds: await visibleAccounts(req) }));
+    }));
     router.get('/corporate-actions/:id/applications', asyncHandler(async (req, res) => {
-      const ca = await getCorporateActionFull(req.db, req.params.id);
-      res.json({ rows: await listApplications(req.db, ca.id) });
+      const accountIds = await visibleAccounts(req);
+      const ca = await getCorporateActionFull(req.db, req.params.id, accountIds);
+      res.json({ rows: await listApplications(req.db, ca.id, accountIds) });
     }));
 
-    router.post('/corporate-actions/:id/apply', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.post('/corporate-actions/:id/apply', requireRole(...WRITE), firmWide, asyncHandler(async (req, res) => {
       const accountIds = req.body?.account_ids ?? req.body?.accountIds ?? null;
-      if (accountIds !== null && (!Array.isArray(accountIds) || accountIds.some((n) => !Number.isInteger(Number(n)) || Number(n) <= 0))) {
-        throw badRequest('account_ids must be a list of account ids', [{ path: 'account_ids', message: 'Not valid' }]);
+      const isId = (n) => (typeof n === 'number' || typeof n === 'string') && Number.isSafeInteger(Number(n)) && Number(n) > 0;
+      if (accountIds !== null && (!Array.isArray(accountIds) || accountIds.length > MAX_APPLY_ACCOUNTS || !accountIds.every(isId))) {
+        throw badRequest(`account_ids must be a list of at most ${MAX_APPLY_ACCOUNTS} account ids`, [{ path: 'account_ids', message: 'Not valid' }]);
       }
       res.json(await applyCorporateAction(req.db, req.params.id, req.user, { accountIds }));
     }));
 
-    router.post('/corporate-actions/:id/reverse', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.post('/corporate-actions/:id/reverse', requireRole(...WRITE), firmWide, asyncHandler(async (req, res) => {
       res.json(await reverseCorporateAction(req.db, req.params.id, req.user, req.body?.reason));
     }));
   },

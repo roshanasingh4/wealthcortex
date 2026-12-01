@@ -13,7 +13,7 @@ export * from './service.js';
 
 function minValue(value) {
   if (value === undefined || value === '') return 0;
-  if (!/^\d+(\.\d+)?$/.test(String(value))) throw badRequest('min_value must be a positive number', [{ path: 'min_value', message: 'Not a number' }]);
+  if (typeof value !== 'string' || !/^\d{1,15}(\.\d{1,6})?$/.test(value)) throw badRequest('min_value must be a positive number', [{ path: 'min_value', message: 'Not a number' }]);
   return value;
 }
 
@@ -57,6 +57,7 @@ registerReport({
   async run(db, { accountIds, params, user }) {
     if (!isDate(params.from) || !isDate(params.to) || params.from > params.to) throw badRequest('Give a from date that is not after the to date');
     const months = (Number(params.to.slice(0, 4)) - Number(params.from.slice(0, 4))) * 12 + Number(params.to.slice(5, 7)) - Number(params.from.slice(5, 7)) + 1;
+    if (months > 600) throw badRequest('Choose a period of at most fifty years', [{ path: 'from', message: 'Range too long' }]);
     // flows() counts whole months back from the end date; the first month is trimmed to `from` below.
     const ctx = makeContext(db, user, accountIds, params.to);
     const result = await flows(ctx, months, params.from);
@@ -84,7 +85,7 @@ export default {
     route('summary', (ctx) => summary(ctx));
     route('allocation', (ctx) => allocation(ctx));
     route('top-holdings', (ctx, q) => topHoldings(ctx, intParam(q.limit, 10, 1, 200)));
-    route('top-clients', (ctx, q) => topClients(ctx, intParam(q.limit, 10, 1, 200), q.by || 'family_group'));
+    route('top-clients', (ctx, q) => topClients(ctx, intParam(q.limit, 10, 1, 200), q.by === undefined || q.by === '' ? 'family_group' : q.by));
     route('best-worst', (ctx, q) => bestWorst(ctx, intParam(q.limit, 5, 1, 100), minValue(q.min_value)));
     route('recent-activity', (ctx, q) => recentActivity(ctx, intParam(q.limit, 10, 1, 200)));
     route('flows', (ctx, q) => flows(ctx, intParam(q.months, 12, 1, 120)));

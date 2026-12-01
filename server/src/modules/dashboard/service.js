@@ -3,8 +3,9 @@
 
 import { many, one } from '../../db.js';
 import { badRequest } from '../../http.js';
+import { assertScopeVisible, visibility } from '../../lib/access.js';
 import { coverageSchema, resolveAccounts, scopeLabel } from '../../lib/coverage.js';
-import { allResources } from '../../lib/crud.js';
+import { allResources, scopeCondition } from '../../lib/crud.js';
 import { addDays, addMonths, fyStart, isDate, monthEnd, monthStart, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
 import { loadHolidays, previousBusinessDay } from '../alerts/calendar.js';
@@ -39,6 +40,9 @@ export async function loadContext(db, user, source = {}) {
   const parsed = coverageSchema.safeParse(source);
   if (!parsed.success) throw badRequest('Coverage is not valid', parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
   const { scope_kind, scope_id = null } = parsed.data;
+  // A client named by id must be one the user may see: otherwise it is a 404, exactly as if it did not exist, and
+  // its name never appears as the scope label. Coverage that spans clients is cut down to the user's own below.
+  if (scope_id && ['account', 'owner', 'family_group'].includes(scope_kind)) await assertScopeVisible(db, user, scope_kind, scope_id, 'Coverage');
   const accountIds = await resolveAccounts(db, user, scope_kind, scope_id);
   let asOf = source.as_of;
   if (asOf) {
@@ -96,20 +100,15 @@ const FLOW_FROM = `
   where cf.account_id = any($1) and (ft.id is null or ft.status = 'posted')`;
 
 async function pendingApprovals(ctx) {
-  // Client records are limited to what a scoped user may see; other masters are firm-wide reference data.
-  const scoped = ctx.user?.id
-    ? (await one(ctx.db, 'select count(*)::int as n from user_scope where user_id = $1', [ctx.user.id])).n > 0 : false;
-  let visible = null;
-  if (scoped) {
-    const ids = await resolveAccounts(ctx.db, ctx.user, 'firm');
-    const rows = await many(ctx.db, 'select a.id, a.owner_id, o.family_group_id from account a join owner o on o.id = a.owner_id where a.id = any($1)', [ids]);
-    visible = { account: rows.map((r) => r.id), owner: [...new Set(rows.map((r) => r.owner_id))], family_group: [...new Set(rows.map((r) => r.family_group_id))] };
-  }
+  // The same per-client rules as the records themselves (lib/crud.js): a user limited to some clients counts only
+  // what they could open; masters that are firm-wide reference data are counted for everyone.
+  const vis = await visibility(ctx.db, ctx.user);
   const out = [];
   for (const def of allResources().filter((d) => d.approval)) {
-    const limited = visible && visible[def.table];
+    const params = [];
+    const scoped = scopeCondition(def, vis, (v) => { params.push(v); return `$${params.length}`; });
     const { n } = await one(ctx.db,
-      `select count(*)::int as n from ${def.table} where approval_status = 'pending'${limited ? ' and id = any($1)' : ''}`, limited ? [limited] : []);
+      `select count(*)::int as n from ${def.table} t where t.approval_status = 'pending'${def.baseWhere ? ` and ${def.baseWhere}` : ''}${scoped ? ` and ${scoped}` : ''}`, params);
     if (n) out.push({ resource: def.name, label: def.labelPlural || `${def.label}s`, count: n });
   }
   return out;
@@ -220,7 +219,7 @@ const CLIENT_LEVELS = {
  * @returns { by, rows: [{ id, label, accounts, net_value, weight_pct }] }
  */
 export async function topClients(ctx, limit = 10, by = 'family_group') {
-  if (!CLIENT_LEVELS[by]) throw badRequest('by must be family_group, owner or account', [{ path: 'by', message: 'Unknown level' }]);
+  if (typeof by !== 'string' || !Object.prototype.hasOwnProperty.call(CLIENT_LEVELS, by)) throw badRequest('by must be family_group, owner or account', [{ path: 'by', message: 'Unknown level' }]);
   const [core, meta] = await Promise.all([ctx.core(), ctx.meta()]);
   const values = new Map(core.accounts.map((a) => [a.account_id, D(a.net_value)]));
   const totalNet = sumOf(core.accounts, 'net_value');
@@ -361,13 +360,19 @@ const FOREIGN_ITEMS = [
 ];
 
 /** Count one foreign item; null when its table is absent or the count fails. */
-async function countForeign(ctx, item, hasTable) {
+async function countForeign(ctx, item, hasTable, restricted = false) {
   try {
+    // Work that is not tied to an account (import batches, fee runs, corporate actions) is the firm's: a user
+    // limited to some clients is not told how much of it is waiting.
+    if (restricted && !item.accountColumn) return null;
     if (!(await hasTable(item.table))) return null;
     const params = [];
     const add = (v) => { params.push(v); return `$${params.length}`; };
     const where = [item.where.includes('$asOf') ? item.where.replace('$asOf', add(ctx.asOf)) : item.where];
-    if (item.accountColumn) where.push(`(t.${item.accountColumn} is null or t.${item.accountColumn} = any(${add(ctx.accountIds)}))`);
+    if (item.accountColumn) {
+      const mine = `t.${item.accountColumn} = any(${add(ctx.accountIds)})`;
+      where.push(restricted ? mine : `(t.${item.accountColumn} is null or ${mine})`);
+    }
     return (await one(ctx.db, `select count(*)::int as n from ${item.table} t where ${where.join(' and ')}`, params)).n;
   } catch (err) {
     console.error(`dashboard: could not count ${item.kind}: ${err.message}`);
@@ -384,6 +389,7 @@ const plural = (n, one_, many_) => (n === 1 ? one_ : many_);
 export async function attention(ctx) {
   const { db, accountIds, asOf } = ctx;
   const [core, meta, approvals] = await Promise.all([ctx.core(), ctx.meta(), pendingApprovals(ctx)]);
+  const { restricted } = await visibility(db, ctx.user);
   const rows = [];
   const push = (kind, count, label, link) => { if (count > 0) rows.push({ kind, label, count, link }); };
 
@@ -424,8 +430,9 @@ export async function attention(ctx) {
 
   // Our own alerts and tasks, read the same defensive way so the dashboard works without those modules' tables.
   if (await hasTable('alert_event')) {
+    // Alerts without an account (a coverage as a whole, a market price) are counted only for users who see every client.
     const open = (await one(db,
-      "select count(*)::int as n from alert_event where status = 'open' and (account_id is null or account_id = any($1))", [accountIds])).n;
+      `select count(*)::int as n from alert_event where status = 'open' and (${restricted ? '' : 'account_id is null or '}account_id = any($1))`, [accountIds])).n;
     push('open_alerts', open, plural(open, 'Open alert', 'Open alerts'), '/alerts');
   }
   if (ctx.user?.id && (await hasTable('task'))) {
@@ -436,7 +443,7 @@ export async function attention(ctx) {
 
   // Other modules, when they are installed.
   for (const item of FOREIGN_ITEMS) {
-    const n = await countForeign(ctx, item, hasTable);
+    const n = await countForeign(ctx, item, hasTable, restricted);
     if (n) push(item.kind, n, plural(n, ...item.labels), item.link);
   }
 

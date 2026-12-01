@@ -534,7 +534,9 @@ describe('routes', () => {
     // another user neither sees nor can fetch or delete it; their own runs are theirs
     expect((await viewer.get('/api/reports/runs')).body.total).toBe(0);
     expect((await viewer.get(`/api/reports/runs/${id}/download`)).status).toBe(404);
-    expect((await viewer.delete(`/api/reports/runs/${id}`)).status).toBe(404);
+    expect((await viewer.delete(`/api/reports/runs/${id}`)).status).toBe(403); // a viewer deletes nothing
+    const rm = await loginAs('relationship_manager');
+    expect((await rm.delete(`/api/reports/runs/${id}`)).status).toBe(404);
     await viewer.get('/api/reports/holdings/run', { format: 'csv' });
     expect((await viewer.get('/api/reports/runs')).body.rows.map((r) => r.requested_by)).toEqual([viewer.user.id]);
     expect((await client.get('/api/reports/runs')).body.total).toBe(4);

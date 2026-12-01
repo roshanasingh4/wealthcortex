@@ -3,6 +3,7 @@
 import { requireRole } from '../../auth.js';
 import { one, withTx } from '../../db.js';
 import { asyncHandler, badRequest } from '../../http.js';
+import { audit } from '../../lib/audit.js';
 import { accountsFromRequest } from '../../lib/coverage.js';
 import { daysBetween, isDate, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
@@ -28,11 +29,15 @@ async function asOfDate(db, value) {
   return firm?.processing_date ?? today();
 }
 
-function dateRange(source) {
+const MAX_DAYS = 3660;
+
+function dateRange(input) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const { from, to } = source;
   const details = ['from', 'to'].filter((k) => !isDate(source[k])).map((k) => ({ path: k, message: 'Required date (YYYY-MM-DD)' }));
   if (details.length) throw badRequest('Give a from and a to date', details);
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
+  if (daysBetween(from, to) > MAX_DAYS) throw badRequest('Choose a period of at most ten years', [{ path: 'to', message: 'Range too long' }]);
   return { from, to };
 }
 
@@ -116,7 +121,7 @@ export function holdingsView(core, { groupBy = 'asset_class', consolidate = fals
     }
   }
 
-  const keyOf = GROUPS[groupBy] ?? GROUPS.asset_class;
+  const keyOf = typeof groupBy === 'string' && Object.prototype.hasOwnProperty.call(GROUPS, groupBy) ? GROUPS[groupBy] : GROUPS.asset_class;
   const groups = new Map();
   for (const r of rows) {
     const [key, label] = keyOf(r);
@@ -172,7 +177,7 @@ export default {
 
     router.get('/valuation/holdings', asyncHandler(async (req, res) => {
       const groupBy = req.query.group_by || 'asset_class';
-      if (!GROUPS[groupBy]) throw badRequest(`group_by must be one of ${Object.keys(GROUPS).join(', ')}`, [{ path: 'group_by', message: 'Unknown grouping' }]);
+      if (typeof groupBy !== 'string' || !Object.prototype.hasOwnProperty.call(GROUPS, groupBy)) throw badRequest(`group_by must be one of ${Object.keys(GROUPS).join(', ')}`, [{ path: 'group_by', message: 'Unknown grouping' }]);
       const accountIds = await accountsFromRequest(req.db, req);
       const asOf = await asOfDate(req.db, req.query.as_of);
       const core = await valuationAsOf(req.db, accountIds, asOf);
@@ -200,10 +205,17 @@ export default {
     }));
 
     router.post('/valuation/rebuild', requireRole('admin', 'operations'), asyncHandler(async (req, res) => {
-      const { from, to } = dateRange(req.body || {});
-      if (daysBetween(from, to) > 3660) throw badRequest('Rebuild at most ten years at a time', [{ path: 'to', message: 'Range too long' }]);
-      const accountIds = await accountsFromRequest(req.db, req, req.body || {});
-      res.json({ from, to, ...(await withTx((tx) => rebuildDaily(tx, accountIds, from, to))) });
+      // Administrators and operations; the coverage is cut down to the accounts the user may see, so a user limited
+      // to some clients rebuilds only those. The rebuild and its audit row are one transaction.
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const { from, to } = dateRange(body);
+      const accountIds = await accountsFromRequest(req.db, req, body);
+      res.json({ from, to, ...(await withTx(async (tx) => {
+        const result = await rebuildDaily(tx, accountIds, from, to);
+        await audit(tx, req.user, 'valuation', null, 'rebuild', null,
+          { from, to, scope_kind: typeof body.scope_kind === 'string' ? body.scope_kind : 'firm', scope_id: Number(body.scope_id) || null, accounts: accountIds.length });
+        return result;
+      })) });
     }));
 
     router.get('/valuation/series', asyncHandler(async (req, res) => {

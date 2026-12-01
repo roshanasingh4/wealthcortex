@@ -92,11 +92,13 @@ const positiveField = (field, label) => async (db, data, { existing }) => {
 
 export const resources = [
   {
+    scope: false, // reference data: the same for every client
     name: 'asset-classes', table: 'asset_class', label: 'Asset class', labelPlural: 'Asset classes', group: 'Reference',
     searchFields: ['code', 'name'], defaultSort: 'sort_order',
     fields: [code, name, { name: 'sort_order', label: 'Sort order', type: 'integer', default: 0 }],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'security-types', table: 'security_type', label: 'Security type', group: 'Reference', searchFields: ['code', 'name'],
     fields: [
       ref('asset_class_id', 'Asset class', 'asset-classes', { required: true }), code, name,
@@ -104,6 +106,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'security-subtypes', table: 'security_subtype', label: 'Detailed security type', group: 'Reference', searchFields: ['code', 'name'],
     fields: [
       ref('security_type_id', 'Security type', 'security-types', { required: true }), code, name,
@@ -111,16 +114,19 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'issuers', table: 'issuer', label: 'Issuer', group: 'Reference', searchFields: ['code', 'name'],
     fields: [code, name, { name: 'kind', label: 'Kind', type: 'select', default: 'company',
       options: opts(['company', 'Company'], ['fund_house', 'Fund house'], ['government', 'Government'], ['bank', 'Bank'], ['other', 'Other']) }],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'registrars', table: 'registrar', label: 'Registrar', group: 'Reference', searchFields: ['code', 'name'],
     fields: [code, name],
   },
   {
     // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    scope: false, // reference data: the same for every client
     name: 'securities', table: 'security', label: 'Security', labelPlural: 'Securities', group: 'Securities', hidden: true,
     searchFields: ['code', 'name', 'isin'], defaultSort: 'name', approval: true,
     beforeSave: validateSecurity,
@@ -158,6 +164,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'debt-schedules', table: 'debt_schedule', label: 'Debt schedule entry', labelPlural: 'Debt schedule', group: 'Securities',
     labelField: 'date', hidden: true,
     fields: [
@@ -167,10 +174,12 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'dimensions', table: 'dimension', label: 'Classification dimension', group: 'Reference', searchFields: ['code', 'name'],
     fields: [code, name],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'dimension-values', table: 'dimension_value', label: 'Dimension value', group: 'Reference', searchFields: ['code', 'name'],
     async beforeSave(db, data, { existing }) {
       const row = merged(data, existing);
@@ -186,6 +195,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'security-dimension-values', table: 'security_dimension_value', label: 'Security classification', group: 'Securities',
     labelField: 'valid_from', hidden: true,
     async beforeSave(db, data, { existing }) {
@@ -201,10 +211,12 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'rating-agencies', table: 'rating_agency', label: 'Rating agency', labelPlural: 'Rating agencies', group: 'Reference',
     searchFields: ['code', 'name'], fields: [code, name],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'rating-grades', table: 'rating_grade', label: 'Rating grade', group: 'Reference', labelField: 'grade', searchFields: ['grade'], defaultSort: 'rank',
     fields: [
       ref('rating_agency_id', 'Agency', 'rating-agencies', { required: true }), text('grade', 'Grade', { required: true }),
@@ -212,6 +224,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'security-ratings', table: 'security_rating', label: 'Security rating', group: 'Securities', labelField: 'valid_from', hidden: true,
     fields: [
       ref('security_id', 'Security', 'securities', { required: true }), ref('rating_grade_id', 'Grade', 'rating-grades', { required: true }),
@@ -220,6 +233,7 @@ export const resources = [
   },
   {
     // 'Price history' so that it is not mistaken for the Price entry screen
+    scope: false, // reference data: the same for every client
     name: 'prices', table: 'price', label: 'Price', labelPlural: 'Price history', group: 'Securities', labelField: 'date', defaultSort: 'date',
     async beforeSave(db, data, ctx) {
       await positiveField('close', 'Price')(db, data, ctx);
@@ -231,6 +245,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'fx-rates', table: 'fx_rate', label: 'Exchange rate', group: 'Securities', labelSql: "t.from_ccy || '/' || t.to_ccy", labelField: 'from_ccy',
     searchFields: ['from_ccy', 'to_ccy'], defaultSort: 'date',
     async beforeSave(db, data, ctx) {
@@ -246,10 +261,12 @@ export const resources = [
   },
   {
     // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
+    scope: false, // reference data: the same for every client
     name: 'benchmarks', table: 'benchmark', label: 'Benchmark', group: 'Securities', hidden: true, searchFields: ['code', 'name'],
     fields: [code, name, { name: 'kind', label: 'Kind', type: 'select', default: 'index', options: opts(['index', 'Index'], ['blend', 'Blend of other benchmarks']) }],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'benchmark-components', table: 'benchmark_component', label: 'Benchmark component', group: 'Securities', labelField: 'valid_from', hidden: true,
     async beforeSave(db, data, ctx) {
       const row = merged(data, ctx.existing);
@@ -267,6 +284,7 @@ export const resources = [
     ],
   },
   {
+    scope: false, // reference data: the same for every client
     name: 'benchmark-values', table: 'benchmark_value', label: 'Benchmark value', group: 'Securities', labelField: 'date', defaultSort: 'date', hidden: true,
     beforeSave: positiveField('value', 'Value'),
     fields: [ref('benchmark_id', 'Benchmark', 'benchmarks', { required: true }), date('date', 'Date', { required: true }), dec('value', 'Value', { required: true })],

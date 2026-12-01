@@ -147,8 +147,8 @@ postFeeRun(db, runId, user)                    // approved -> posted; see "What 
 cancelFeeRun(db, runId, { reason }, user)      // draft/approved: marked cancelled. posted: every transaction reversed,
 // high-water marks of the run removed, accruals reopened. 422 if its invoices have credit notes or a later posted
 // performance fee depends on its high-water mark.
-getFeeRun(db, runId)                           // run + invoices (each with lines); 404
-listFeeRuns(db, { status?, page?, pageSize? })
+getFeeRun(db, runId, user?)                    // run + invoices (each with lines); 404, also when `user` does not cover every account billed
+listFeeRuns(db, { status?, page?, pageSize?, accountIds? })   // accountIds: only runs whose every account is in the list
 
 getInvoice(db, id)                             // invoice + lines + credit_notes + open_to_credit; 404
 listInvoices(db, accountIds, { status?, q?, from?, to?, account_id?, fee_run_id?, page?, pageSize? })  // + totals
@@ -247,3 +247,33 @@ Reports (category "Fees"): `fee-register`, `accrued-fees`, `fees-due`, `annual-b
 ```
 WC_TEST_DB=wealthcortex_test_fees WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,fees WC_MIGRATION_PREFIXES=00,02 npx vitest run src/modules/fees
 ```
+
+## Access rules
+
+Roles (admin always passes; `viewer` can change nothing):
+
+| Route | Roles |
+| --- | --- |
+| `POST/PUT /fees/templates`, `POST /fees/templates/:id/clone`, `POST/DELETE /fees/assignments`, `POST /fees/runs`, `POST /fees/runs/:id/post`, `POST /fees/runs/:id/cancel`, `POST /fees/invoices/:id/credit-notes`, `POST /fees/accruals/run` | operations |
+| `POST /fees/templates/:id/approve`, `/reject`, `POST /fees/runs/:id/approve` | checker |
+| `POST /fees/calculate` and the report `fee-calculation-detail` | operations, checker, fund_manager, relationship_manager, compliance |
+| every `GET`, `POST /fees/example` | any signed-in user |
+
+Per-client isolation (users with access rules, see `lib/access.js`):
+
+- Invoices, invoice PDFs, credit notes, assignments, accruals and the account summary follow the account: outside the
+  user's coverage they answer 404, and lists hold the user's own accounts only.
+- A fee run is one record over several accounts. `getFeeRun(db, id, user)`, `listFeeRuns(db, { accountIds })`,
+  `approveFeeRun`, `postFeeRun` and `cancelFeeRun` give a user limited to some clients only the runs whose every
+  invoice is for an account they cover; any other run is a 404.
+- Calculations, runs and accruals started by such a user cover their own accounts, whatever coverage is asked for.
+- Fee templates are firm reference data (`scope: false`).
+
+Maker-checker: a run cannot be approved by the user who created it, and a template cannot be approved or rejected by
+anyone who created or edited it since it was last approved (through either `/fees/templates` or the generic
+`/fee-templates` routes), whatever roles they hold. Both honour the admin-only parameter `allow_self_approval`.
+Approvals lock the row and check its status, so two requests cannot both approve.
+
+Request bodies: only the named fields are read (templates through a zod schema; a credit note takes `amount`,
+`reason`, `date`). Rates above 100% and numbers that do not fit the columns are a 400. Accrual runs, like every other
+change, write an `audit_log` row with the acting user.

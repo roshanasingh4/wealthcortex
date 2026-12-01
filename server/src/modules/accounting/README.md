@@ -45,3 +45,14 @@ Notes
   has a `cost_override`.
 - Tax deducted at source is an asset (TDS_RECEIVABLE) in the ledger and also listed by
   `expenses` under kind `tax` when posted as a `TDS` transaction.
+
+## Security
+
+Every route is a `GET`, open to any signed-in user, and nothing here changes state. Each book is
+computed from the accounts the coverage (`scope_kind`, `scope_id`) resolves to for the caller, so a
+user limited to some clients never gets another client's rows or totals, whatever scope is asked
+for. Dates, `security_id` and `kind` are checked; all values travel as bound parameters.
+
+Known limit: the period of a book is not capped (a statement "since inception" is a normal
+request), so a very long period over the whole firm is bounded only by the database statement
+timeout (`PG_STATEMENT_TIMEOUT_MS`).

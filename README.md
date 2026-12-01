@@ -87,3 +87,11 @@ docs/     spec, data model, architecture and module guide
 
 Early and moving fast. Do not use it for real client money without your own review and
 testing. All sample data in this repository is invented.
+
+## Security
+
+Read [docs/security.md](docs/security.md) before putting real data in WealthCortex: the security model,
+the deployment checklist (a strong `JWT_SECRET`, TLS, a least-privilege database role, backups) and the known
+limitations. `.env.example` lists every security-relevant setting. The demo sign-ins created by `npm run db:seed`
+share a well-known password and are for your own machine only; the seeder refuses to run with
+`NODE_ENV=production`.

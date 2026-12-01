@@ -7,6 +7,12 @@ import { Decimal } from '../../lib/money.js';
 export class ParseError extends Error {}
 
 const blank = (v) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+
+// Cells come from uploaded files. Nothing longer than this can be a date or a number, so such a cell is refused
+// before any pattern is run over it, and only the start of a bad value is repeated in an error message.
+export const MAX_DATE_LENGTH = 40;
+export const MAX_NUMBER_LENGTH = 60;
+const shown = (v) => { const s = String(v); return s.length > 60 ? `${s.slice(0, 60)}...` : s; };
 const pad = (n, len = 2) => String(n).padStart(len, '0');
 
 const MONTHS = {
@@ -46,6 +52,7 @@ export function parseDate(value) {
     throw new ParseError(`"${value}" is not a date`);
   }
   const s = String(value).trim();
+  if (s.length > MAX_DATE_LENGTH) throw new ParseError(`"${shown(s)}" is not a date. Use YYYY-MM-DD or DD/MM/YYYY`);
   let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$/.exec(s);
   if (m) return ymd(Number(m[1]), Number(m[2]), Number(m[3]), s);
   m = /^(\d{1,2})([/.-])(\d{1,2})\2(\d{4})$/.exec(s);
@@ -80,6 +87,7 @@ export function parseNumber(value) {
     return new Decimal(value).toDecimalPlaces(10).toFixed();
   }
   const original = String(value).trim();
+  if (original.length > MAX_NUMBER_LENGTH) throw new ParseError(`"${shown(original)}" is not a number`);
   let s = original.replace(/[\s ]/g, '');
   let negative = false;
   const drcr = /(dr|cr)\.?$/i.exec(s);
@@ -102,7 +110,10 @@ export function parseNumber(value) {
   } else if (s.startsWith('+')) s = s.slice(1);
 
   const bad = () => new ParseError(`"${original}" is not a number`);
-  if (/^\d+(\.\d+)?e[+-]?\d+$/i.test(s) || /^\.\d+e[+-]?\d+$/i.test(s)) {
+  const exp = /^(?:\d+(?:\.\d+)?|\.\d+)e([+-]?\d+)$/i.exec(s);
+  if (exp) {
+    // "1e999999999" is a short string that would expand to gigabytes of digits.
+    if (Math.abs(Number(exp[1])) > 30) throw bad();
     const d = new Decimal(s);
     return (negative ? d.neg() : d).toFixed();
   }
@@ -139,18 +150,19 @@ export function parseBoolean(value) {
   const s = String(value).trim().toLowerCase();
   if (TRUE.has(s)) return true;
   if (FALSE.has(s)) return false;
-  throw new ParseError(`"${String(value).trim()}" is not yes or no`);
+  throw new ParseError(`"${shown(String(value).trim())}" is not yes or no`);
 }
 
 /** One of the allowed option values, matched without regard to case, spaces or punctuation. */
 export function parseChoice(value, options) {
   if (blank(value)) return null;
+  if (String(value).length > 200) throw new ParseError(`"${shown(String(value).trim())}" is not one of: ${options.map((o) => (typeof o === 'object' ? o.value : o)).join(', ')}`);
   const wanted = normalizeHeader(value);
   for (const option of options) {
     const o = typeof option === 'object' ? option : { value: option, label: String(option) };
     if (normalizeHeader(o.value) === wanted || normalizeHeader(o.label ?? '') === wanted) return o.value;
   }
-  throw new ParseError(`"${String(value).trim()}" is not one of: ${options.map((o) => (typeof o === 'object' ? o.value : o)).join(', ')}`);
+  throw new ParseError(`"${shown(String(value).trim())}" is not one of: ${options.map((o) => (typeof o === 'object' ? o.value : o)).join(', ')}`);
 }
 
 /** Lower-case letters and digits only: "Trade Date", "trade_date" and "TRADE-DATE" are the same heading. */
@@ -191,7 +203,7 @@ export function matchHeaders(headers, columns, explicit = null) {
   const byKey = new Map(columns.map((c) => [c.key, c]));
 
   if (explicit && typeof explicit === 'object') {
-    const wanted = new Map(Object.entries(explicit).map(([heading, key]) => [normalizeHeader(heading), key]));
+    const wanted = new Map(Object.entries(explicit).filter(([, key]) => key === null || typeof key === 'string').map(([heading, key]) => [normalizeHeader(heading), key]));
     for (const heading of headers) {
       const norm = normalizeHeader(heading);
       if (!wanted.has(norm)) continue;
@@ -223,6 +235,6 @@ export function matchHeaders(headers, columns, explicit = null) {
   return {
     mapping,
     missing_required: columns.filter((c) => c.required && !taken.has(c.key)),
-    unmapped_headers: headers.filter((h) => !(h in mapping)),
+    unmapped_headers: headers.filter((h) => !Object.prototype.hasOwnProperty.call(mapping, h)),
   };
 }

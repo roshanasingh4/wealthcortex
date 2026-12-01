@@ -149,6 +149,7 @@ export function registerFeeReports() {
 
   registerReport({
     code: 'fee-calculation-detail', name: 'Fee calculation detail', category: 'Fees', description: 'How the fee of an account for a period is worked out, line by line',
+    roles: ['operations', 'checker', 'fund_manager', 'relationship_manager', 'compliance'], // the same people who may use POST /fees/calculate
     params: PERIOD,
     async run(db, { accountIds, params }) {
       const { from, to } = range(params);

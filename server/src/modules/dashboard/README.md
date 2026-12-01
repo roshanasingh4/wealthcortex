@@ -30,7 +30,9 @@ Money is a 4-decimal string, percentages are in percent with 4 decimals.
 ## How the figures are worked out
 
 - **Coverage** goes through `resolveAccounts`, so a user with `user_scope` rows only ever gets
-  figures for their clients. Asking for a scope outside them gives zeros, not an error.
+  figures for their clients. Asking by id for an account, owner or family group outside them is a
+  404, exactly as if it did not exist (its name is never returned as the scope label); wider
+  coverage (the firm, a strategy, a list...) is cut down to the accounts they may see.
 - **Allocation** weights are of the net value. Cash is cash + margin and application money −
   payables (+ accruals not tied to a security), so the classes add up to the net value. Weights
   are rounded to 4 places and the rounding remainder goes to the largest class: the column adds
@@ -43,8 +45,9 @@ Money is a 4-decimal string, percentages are in percent with 4 decimals.
   Nothing here builds it: run `rebuildDaily` (valuation module) first.
 - **Processing behind**: true when the firm has no processing date or it is earlier than the
   last business day before today (weekdays that are not in `holiday`, any exchange).
-- **Pending approvals** counts every maker-checker resource. For a user limited by `user_scope`,
-  accounts, owners and family groups are limited to theirs; other masters are firm-wide.
+- **Pending approvals** counts every maker-checker resource with the same per-client rule the
+  records themselves have (`scopeCondition` in `lib/crud.js`): a user limited by `user_scope` counts
+  only records they could open; masters that are firm-wide reference data count for everyone.
 
 ### Attention items
 
@@ -111,3 +114,14 @@ intParam(value, fallback, min, max)   // clamp an integer query parameter
 ```
 WC_TEST_DB=wealthcortex_test_alerts WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,dashboard,alerts,notes WC_MIGRATION_PREFIXES=00,05 npx vitest run src/modules/dashboard
 ```
+
+## Security
+
+Every route is a `GET` and open to any signed-in user; nothing here changes state. All figures come
+from the coverage resolved for the caller, so no widget takes an account id of its own.
+
+For a user limited by `user_scope`, the attention list also leaves out what is not tied to one of
+their accounts: alerts without an account, and other modules' firm-level work (import batches, fee
+runs, corporate actions). `by` (top clients) is one of `family_group`, `owner`, `account`, looked up
+as an own property; `limit`, `months` and `days` are clamped; `min_value` is a plain decimal of at
+most 15 digits. The capital-flows report takes at most fifty years.

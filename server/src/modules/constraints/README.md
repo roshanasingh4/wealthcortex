@@ -128,3 +128,26 @@ and frozen quantities in force).
 - Rating, broker and counterparty limits from the specification are not implemented.
 - Short and derivative positions are measured at their signed market value.
 - The family group level outranks the strategy level when both have a rule of the same kind and target.
+
+## Access rules
+
+- **Roles.** Rules are written by compliance and approved by a checker (CRUD maker-checker: never by anyone who
+  created or edited the rule since its last approval). `POST /review`: compliance, operations. Breach `approve` /
+  `resolve`: compliance. `GET` and `POST /check` write nothing and are open to any signed-in user for an account
+  they cover.
+- **Per-client isolation.** A rule for an account or a family group belongs to that client; firm and strategy rules
+  belong to no one client and stay readable. A user with access rules (`user_scope`) does not see other clients'
+  rules (`ruleScope`: the CRUD `scope.where`, `listRules(db, filters, vis)`, and the restricted-list report), and
+  may write rules only for their own clients: creating, changing or deleting a firm or strategy rule, or pointing a
+  rule at another client, is a 403 (`assertRuleWritable`). They may still approve or reject a firm or strategy
+  rule as a checker. A breach belongs to its account: deciding on another client's breach is a 404, and lists and
+  counts go through the coverage. The review covers the whole firm and is refused (403) for limited users.
+- **The evaluator** has no expression language: a rule is a row of typed columns, and kinds, scopes and targets are
+  matched with `switch` statements and own-key lookups in fixed tables. A kind, scope or target that is not on the
+  list (including names such as `constructor` or `__proto__`) is refused by `normalizeRule` and ignored by
+  `evaluate`. `limit_value` must be a plain decimal.
+- **What-if trades.** `enrichTrades` reads only `security_id`, `side`, `quantity`, `price` and `value` from a
+  proposed trade (plain non-negative decimals, at most 200 trades); name, sector, asset class, issuer, type and
+  multiplier always come from the security master.
+- **Audit.** `constraint_rule` by the CRUD engine; `constraint_breach`: `approve`, `resolve` (the note is text of at
+  most 2,000 characters, on the row locked `for update`); `job_run`: `constraint_review` with the summary.

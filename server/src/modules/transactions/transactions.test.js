@@ -471,7 +471,7 @@ describe('reversal and amendment', () => {
     await expect(withTx((tx) => reverseTransaction(tx, reversal.id, null, 'undo'))).rejects.toMatchObject({ status: 422 });
     await expect(withTx((tx) => reverseTransaction(tx, 99999999, null, 'x'))).rejects.toMatchObject({ status: 404 });
     await expect(withTx((tx) => reverseTransaction(tx, buy.txn.id, null, ''))).rejects.toMatchObject({ status: 400 });
-    const [log] = await rows("select action, after from audit_log where entity = 'txn' and entity_id = $1", [sell.txn.id]);
+    const [log] = await rows("select action, after from audit_log where entity = 'txn' and entity_id = $1 and action <> 'post'", [sell.txn.id]);
     expect(log).toMatchObject({ action: 'reverse', after: { reason: 'Entered twice' } });
   });
 
@@ -610,7 +610,8 @@ describe('routes', () => {
     const ops = await loginAs('operations');
     await query("insert into user_scope (user_id, scope_kind, scope_id) values ($1, 'account', $2)", [ops.user.id, mine.id]);
     const t = await postTxn({ account_id: theirs.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' });
-    expect((await ops.post('/api/transactions', { account_id: theirs.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' })).status).toBe(403);
+    // Outside the coverage answers like an account that does not exist.
+    expect((await ops.post('/api/transactions', { account_id: theirs.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' })).status).toBe(404);
     expect((await ops.get(`/api/transactions/${t.txn.id}`)).status).toBe(404);
     expect((await ops.post('/api/transactions', { account_id: mine.id, type: 'DEPOSIT', trade_date: '2024-05-01', gross_amount: '10' })).status).toBe(201);
   });
@@ -715,7 +716,7 @@ describe('reversing many transactions at once', () => {
       expect(mirror).toMatchObject({ status: 'reversed', reverses_txn_id: id, narration: `Reversal of transaction ${id}: Loaded twice`, created_by: user.id });
       expect(D(mirror.net_amount).plus(original.net_amount).isZero()).toBe(true);
       expect((await rows('select coalesce(sum(debit - credit), 0) as net, count(*)::int as n from ledger_entry where txn_id = any($1)', [[id, mirrorId]]))[0].net).toBe('0.0000');
-      const [log] = await rows("select action, after, user_id from audit_log where entity = 'txn' and entity_id = $1", [id]);
+      const [log] = await rows("select action, after, user_id from audit_log where entity = 'txn' and entity_id = $1 and action <> 'post'", [id]);
       expect(log).toEqual({ action: 'reverse', after: { status: 'reversed', reversed_by_txn_id: mirrorId, reason: 'Loaded twice' }, user_id: user.id });
       expect(await getTransaction({ query }, id)).toMatchObject({ reversal_reason: 'Loaded twice', reversed_by_name: user.name });
     }
@@ -799,7 +800,7 @@ describe('previewing an amendment, list totals and who entered a transaction', (
     // Nothing was kept: the original still stands and nothing new was written.
     expect((await rows('select id, status from txn where account_id = $1 order by id', [b.account.id])).map((r) => r.status)).toEqual(['posted', 'posted']);
     expect(pick(await lotsOf(b.account.id, equity.id), 'quantity_remaining')).toEqual([{ quantity_remaining: '0.000000' }]);
-    expect(await rows("select 1 from audit_log where entity = 'txn' and entity_id = $1", [sell.txn.id])).toEqual([]);
+    expect(await rows("select 1 from audit_log where entity = 'txn' and entity_id = $1 and action <> 'post'", [sell.txn.id])).toEqual([]);
     // The amendment itself must still be valid: 120 is more than was ever held.
     await expect(withTx((tx) => previewTransaction(tx, { ...change, quantity: '120' }, null, { amends_txn_id: sell.txn.id }))).rejects.toMatchObject({ status: 422 });
 

@@ -1,9 +1,12 @@
 // Fund reports (category "Fund"). Each is about one fund, chosen with the fund_id parameter; none uses coverage.
+// A user limited to some clients gets a fund-wide report only when the whole fund is inside their coverage
+// (assertFundVisible), and the investor statement only for their own client.
 
+import { assertAccountVisible } from '../../lib/access.js';
 import { registerReport } from '../../lib/reports.js';
 import { D, ZERO } from '../../lib/money.js';
 import {
-  commitmentStatus, getDistribution, getFund, investorStatement, listDistributions, listNavs, listUnitTxns, netAssetStatement, unitRegister,
+  assertFundVisible, commitmentStatus, getDistribution, getFund, investorStatement, listDistributions, listNavs, listUnitTxns, netAssetStatement, unitRegister,
 } from './service.js';
 
 const FUND = { name: 'fund_id', label: 'Fund', type: 'ref', resource: 'funds', required: true };
@@ -16,11 +19,12 @@ export const KIND_LABELS = { subscription: 'Subscription', redemption: 'Redempti
 const period = (p) => `${p.from} to ${p.to}`;
 
 registerReport({
-  code: 'fund-nav-history', name: 'Fund NAV history', category: 'Fund', coverage: false,
+  code: 'fund-nav-history', name: 'Fund NAV history', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Published NAV per unit, net assets and units outstanding for each NAV date',
   params: [FUND, FROM, TO],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const fund = await getFund(db, params.fund_id);
+    await assertFundVisible(db, user, fund);
     const rows = (await listNavs(db, fund.id, { status: 'published', from: params.from, to: params.to })).reverse()
       .map((n) => ({ date: n.date, class_code: n.class_code, nav_per_unit: D(n.nav_per_unit).toFixed(4), units_outstanding: n.units_outstanding, net_assets: n.net_assets, published_by: n.published_by_name, note: n.supersede_reason ? `Supersedes an earlier NAV: ${n.supersede_reason}` : '' }));
     return {
@@ -34,11 +38,12 @@ registerReport({
 });
 
 registerReport({
-  code: 'fund-unit-holder-register', name: 'Unit holder register', category: 'Fund', coverage: false,
+  code: 'fund-unit-holder-register', name: 'Unit holder register', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Units, cost and value held by each investor of a fund on a date',
   params: [FUND, AS_OF],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const fund = await getFund(db, params.fund_id);
+    await assertFundVisible(db, user, fund);
     const reg = await unitRegister(db, fund.id, params.as_of);
     return {
       title: `Unit holder register: ${fund.name}`, subtitle: `As of ${params.as_of}`,
@@ -94,10 +99,11 @@ export function statementSections(s) {
 }
 
 registerReport({
-  code: 'fund-investor-statement', name: 'Investor capital account statement', category: 'Fund', coverage: false,
+  code: 'fund-investor-statement', name: 'Investor capital account statement', category: 'Fund', coverage: false, selfScoped: true,
   description: 'One investor of a fund: opening and closing units and value, unit transactions, distributions, fees and return',
   params: [FUND, { name: 'account_id', label: 'Investor account', type: 'ref', resource: 'accounts', required: true }, FROM, TO],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
+    await assertAccountVisible(db, user, Number(params.account_id) || 0, 'Account');
     const s = await investorStatement(db, params.fund_id, params.account_id, params.from, params.to);
     return {
       title: `Capital account statement: ${s.account.code} ${s.account.name}`,
@@ -112,11 +118,12 @@ registerReport({
 });
 
 registerReport({
-  code: 'fund-investor-ledger', name: 'Fund investor ledger', category: 'Fund', coverage: false,
+  code: 'fund-investor-ledger', name: 'Fund investor ledger', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Every unit transaction of a fund in a period, with NAV and units',
   params: [FUND, FROM, TO, { name: 'status', label: 'Status', type: 'select', options: [{ value: 'allotted', label: 'Allotted' }, { value: 'pending', label: 'Pending' }, { value: 'cancelled', label: 'Cancelled' }] }],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const fund = await getFund(db, params.fund_id);
+    await assertFundVisible(db, user, fund);
     const rows = (await listUnitTxns(db, fund.id, { from: params.from, to: params.to, status: params.status })).reverse().map((t) => ({
       date: t.date, nav_date: t.nav_date, investor_code: t.investor_code, investor_name: t.investor_name, class_code: t.class_code, kind: KIND_LABELS[t.kind] ?? t.kind,
       amount: t.amount, load: t.kind === 'redemption' ? t.exit_load : t.entry_load, nav_per_unit: t.nav_per_unit === null ? null : D(t.nav_per_unit).toFixed(4),
@@ -134,11 +141,12 @@ registerReport({
 });
 
 registerReport({
-  code: 'fund-commitment-status', name: 'Commitment and drawdown status', category: 'Fund', coverage: false,
+  code: 'fund-commitment-status', name: 'Commitment and drawdown status', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Committed, called, received, undrawn and overdue amounts for each investor of a fund',
   params: [FUND, AS_OF],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const fund = await getFund(db, params.fund_id);
+    await assertFundVisible(db, user, fund);
     const c = await commitmentStatus(db, fund.id, params.as_of);
     return {
       title: `Commitment and drawdown status: ${fund.name}`, subtitle: `As of ${params.as_of}`,
@@ -151,11 +159,12 @@ registerReport({
 });
 
 registerReport({
-  code: 'fund-distribution-statement', name: 'Distribution statement', category: 'Fund', coverage: false,
+  code: 'fund-distribution-statement', name: 'Distribution statement', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Distributions of a fund in a period with the amount paid to each investor',
   params: [FUND, FROM, TO],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
     const fund = await getFund(db, params.fund_id);
+    await assertFundVisible(db, user, fund);
     const list = (await listDistributions(db, fund.id)).filter((d) => d.status !== 'cancelled' && d.payment_date >= params.from && d.payment_date <= params.to).reverse();
     const sections = [];
     for (const d of list) {
@@ -172,10 +181,11 @@ registerReport({
 });
 
 registerReport({
-  code: 'fund-net-asset-statement', name: 'Fund net asset statement', category: 'Fund', coverage: false,
+  code: 'fund-net-asset-statement', name: 'Fund net asset statement', category: 'Fund', coverage: false, selfScoped: true,
   description: 'Assets by class, liabilities, net assets, units and NAV of a fund on a date',
   params: [FUND, AS_OF],
-  async run(db, { params }) {
+  async run(db, { params, user }) {
+    await assertFundVisible(db, user, await getFund(db, params.fund_id));
     const s = await netAssetStatement(db, params.fund_id, params.as_of);
     const rows = [{ line: 'Investments at market value', _style: 'heading' }];
     for (const g of s.investments) rows.push({ line: `${g.asset_class}: ${g.security_type}`, positions: g.positions, cost: g.cost, amount: g.value });

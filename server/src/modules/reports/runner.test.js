@@ -126,14 +126,18 @@ describe('runReport', () => {
     const scoped = await createUser({ roles: ['relationship_manager'] });
     await query("insert into user_scope (user_id, scope_kind, scope_id) values ($1, 'owner', $2)", [scoped.id, ownerA.id]);
     expect((await runReport(db, 'test-echo', {}, scoped)).sections[0].rows.map((r) => r.n)).toEqual([a1.id, a2.id]);
-    expect((await runReport(db, 'test-echo', { scope_kind: 'owner', scope_id: ownerB.id }, scoped)).row_count).toBe(0);
+    // An owner outside their coverage is a 404 (not an empty report labelled with that owner's name).
+    await expect(runReport(db, 'test-echo', { scope_kind: 'owner', scope_id: ownerB.id }, scoped)).rejects.toMatchObject({ status: 404 });
+    // A firm-wide report (coverage: false) is refused to a user limited to some clients, whatever their role.
+    await expect(runReport(db, 'test-restricted', {}, { ...scoped, roles: ['compliance'] })).rejects.toMatchObject({ status: 403 });
     expect((await runReport(db, 'test-echo', { scope_kind: 'firm' }, admin)).row_count).toBe(4);
   });
 
   it('enforces roles, with admin always allowed', async () => {
-    await expect(runReport(db, 'test-restricted', {}, { id: 1, roles: ['operations'] })).rejects.toMatchObject({ status: 403 });
+    const someone = await createUser({ roles: ['viewer'] }); // no access rules: sees every client
+    await expect(runReport(db, 'test-restricted', {}, { id: someone.id, roles: ['operations'] })).rejects.toMatchObject({ status: 403 });
     await expect(runReport(db, 'test-restricted', {}, null)).rejects.toMatchObject({ status: 403 });
-    await expect(runReport(db, 'test-restricted', {}, { id: 1, roles: ['viewer', 'compliance'] })).resolves.toMatchObject({ code: 'test-restricted' });
+    await expect(runReport(db, 'test-restricted', {}, { id: someone.id, roles: ['viewer', 'compliance'] })).resolves.toMatchObject({ code: 'test-restricted' });
     const codes = (user) => catalogue(user).flatMap((c) => c.reports.map((r) => r.code));
     expect(codes({ roles: ['viewer'] })).not.toContain('test-restricted');
     expect(codes({ roles: ['admin'] })).toContain('test-restricted');

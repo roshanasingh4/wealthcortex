@@ -3,6 +3,9 @@
 //   npm run db:seed -w server                 refuses when the database already has accounts (or users, a firm, securities)
 //   npm run db:seed -w server -- --reset      empties every non-reference table first
 //
+//   NODE_ENV=production                       refused, unless --allow-production is passed AND SEED_PASSWORD is set to a
+//                                             strong password of your own (the demo sign-ins include an administrator)
+//
 // Environment: SEED_AS_OF (YYYY-MM-DD, default: the last business day before today), SEED_PROFILE (full | tiny),
 // SEED_PASSWORD (default demo-password), SEED_NUMBER (the random seed, default 20240501).
 
@@ -11,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import { addDays, addMonths, isDate, isWeekend } from '../lib/dates.js';
+import { passwordProblem } from '../lib/password.js';
 import { migrate } from '../migrate.js';
 import { accountValue } from '../modules/valuation/service.js';
 import { seedClients, seedCommitments, seedNotesAndTasks } from './clients.js';
@@ -36,6 +40,31 @@ const MAJOR_TABLES = [
 ];
 
 export class SeedRefused extends Error {}
+
+export const DEMO_PASSWORD = 'demo-password';
+
+/**
+ * The demo sign-ins share one password and include an administrator, so seeding is a way to plant well-known
+ * credentials. In production it is refused unless explicitly allowed, and then only with a strong password that
+ * was set on purpose. Returns the warnings to print; throws SeedRefused otherwise.
+ */
+export function checkSeedSafety({ production, allowProduction, password, passwordIsExplicit }) {
+  const warnings = [];
+  if (production) {
+    if (!allowProduction) {
+      throw new SeedRefused('Refusing to seed demo data with NODE_ENV=production. Demo data creates sign-ins (one of them an administrator) that share one password. If this really is what you want, pass --allow-production and set SEED_PASSWORD.');
+    }
+    if (!passwordIsExplicit || password === DEMO_PASSWORD) {
+      throw new SeedRefused('Seeding with NODE_ENV=production needs SEED_PASSWORD set to a password of your own; the default demo password is never used there.');
+    }
+    const problem = passwordProblem(password, { roles: ['admin'] });
+    if (problem) throw new SeedRefused(`SEED_PASSWORD is not strong enough for production: ${problem}`);
+    warnings.push('Seeding a PRODUCTION database with demo data. Every demo sign-in shares SEED_PASSWORD: change or deactivate them before real use.');
+  } else if (password === DEMO_PASSWORD) {
+    warnings.push(`Demo sign-ins use the well-known password "${DEMO_PASSWORD}". Never expose this database or server beyond your own machine.`);
+  }
+  return warnings;
+}
 
 const localToday = () => {
   const d = new Date();
@@ -102,9 +131,14 @@ export async function stopApi() {
  */
 export async function runSeed({
   reset = false, profile: profileName = process.env.SEED_PROFILE || 'full', asOf: asOfInput = process.env.SEED_AS_OF,
-  password = process.env.SEED_PASSWORD || 'demo-password', seed = Number(process.env.SEED_NUMBER) || 20240501, log = console.log,
+  password: passwordInput, seed = Number(process.env.SEED_NUMBER) || 20240501, log = console.log,
+  allowProduction = false, production = process.env.NODE_ENV === 'production',
 } = {}) {
   const started = Date.now();
+  const passwordIsExplicit = !!(passwordInput || process.env.SEED_PASSWORD);
+  const password = passwordInput || process.env.SEED_PASSWORD || DEMO_PASSWORD;
+  // Before anything is touched (also before a --reset empties the database).
+  for (const warning of checkSeedSafety({ production, allowProduction, password, passwordIsExplicit })) log(`WARNING: ${warning}`);
   const profile = PROFILES[profileName];
   if (!profile) throw new Error(`Unknown SEED_PROFILE "${profileName}" (use full or tiny)`);
   const asOf = resolveAsOf(asOfInput);
@@ -168,7 +202,9 @@ export async function runSeed({
   log(`  ${counts.corporate_action} corporate actions, ${counts.fee_run} fee runs (${counts.invoice} invoices), ${counts.alert_event} alert events, ${counts.report_run} stored reports`);
   log(`  assets under management: INR ${inr(Number(aum))} (${aum})`);
   if (S.negativeCashAccount) log(`  left on purpose for the work queues: account ${S.negativeCashAccount.code} is overdrawn; two securities have stale prices and one has none`);
-  log(`  sign in with any of: ${logins.map((u) => u.login).join(', ')}   password: ${password}`);
+  // A password somebody chose is not repeated on the screen or in logs.
+  log(`  sign in with any of: ${logins.map((u) => u.login).join(', ')}   password: ${password === DEMO_PASSWORD ? password : 'the SEED_PASSWORD you set'}`);
+  if (password === DEMO_PASSWORD) log(`  WARNING: these sign-ins share the well-known password "${DEMO_PASSWORD}". Keep this database on your own machine.`);
   if (S.problems.length) {
     log(`  ${S.problems.length} problem(s) noted:`);
     for (const p of S.problems) log(`   - ${p}`);
@@ -184,7 +220,7 @@ export async function runSeed({
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const args = process.argv.slice(2);
   const profileArg = args.find((a) => a.startsWith('--profile='))?.split('=')[1];
-  runSeed({ reset: args.includes('--reset'), ...(profileArg ? { profile: profileArg } : {}) })
+  runSeed({ reset: args.includes('--reset'), allowProduction: args.includes('--allow-production'), ...(profileArg ? { profile: profileArg } : {}) })
     .then(async () => {
       await stopApi();
       await pool.end();

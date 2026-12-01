@@ -185,3 +185,41 @@ WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,
   NAV. `fund_nav.net_assets` and `units_outstanding` are those before that date's dealing.
 - Entry and exit loads stay in the fund; there is no posting of a load to the manager.
 - One currency.
+
+## Access rules
+
+Roles (admin always passes; `viewer` can change nothing):
+
+| Route | Roles |
+| --- | --- |
+| CRUD writes on `/funds`, `/fund-classes`; `subscribe`, `redeem`, `transfer`, `allot-pending`, unit transaction `cancel`, drawdown payment `subscribe`, distributions (declare, pay, cancel) | operations |
+| `POST /funds/:id/nav/compute` | operations, fund_manager |
+| `POST /funds/navs/:navId/publish`, `/supersede` | checker, fund_manager |
+| every `GET` | any signed-in user |
+
+Per-client isolation (users with access rules, see `lib/access.js`):
+
+- A fund is a record over several accounts: its fund account and every investor. `fundVisible(db, user, fund)` /
+  `assertFundVisible(db, user, fund, what)` pass for a user without access rules, and for a user whose rules cover all
+  of those accounts (for example a fund manager limited to the fund's strategy). Everything about the fund as a whole
+  uses this rule and answers 404 otherwise: overview, summary, classes, commitments, net assets, NAV list and series,
+  register, distributions, computing, publishing and superseding a NAV, allotment, and the fund reports. The CRUD
+  resources `funds` and `fund-classes` are scoped the same way.
+  (The report runner refuses every report without coverage to a user limited to some clients before the report's
+  own check is reached, so through `/api/reports` such a user gets no fund report at all.)
+- What belongs to one investor follows that account: the investor statement, investor holdings and cancelling a unit
+  transaction answer 404 outside the user's coverage; `/funds/:id/investors` and `/funds/:id/unit-transactions` list
+  the user's own clients only; subscribing, redeeming and transferring for an account outside coverage answer exactly
+  like an account that does not exist.
+
+Maker-checker: while `funds_nav_maker_checker` is on, the user who computed a draft NAV last cannot publish it,
+whatever roles they hold (the admin-only parameter `allow_self_approval` lifts this). Superseding a published NAV is a
+one-step correction by a checker or fund manager and has no second approval.
+
+Request bodies: routes pass only the named fields to the services, so `status`, `units`, `nav_per_unit`,
+`drawdown_payment_id`, `created_by` and the like cannot be supplied. Amounts and units must fit the columns and load
+percentages cannot exceed 100. A redemption whose exit load exceeds its value is skipped at allotment.
+
+Transfers, redemption requests, allotment, NAV computation and distribution payment take a row lock on the fund, so
+two requests cannot both spend the same units. Every change (subscribe, redeem, allot, transfer, cancel, compute,
+publish, supersede, declare, pay, cancel a distribution) writes an `audit_log` row with the acting user.

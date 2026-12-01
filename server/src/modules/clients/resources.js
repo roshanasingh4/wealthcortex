@@ -59,7 +59,7 @@ export const resources = [
       ref('family_group_id', 'Family group', 'family-groups', { required: true }), code, name,
       select('kind', 'Kind', [['individual', 'Individual'], ['huf', 'Hindu undivided family'], ['company', 'Company'], ['trust', 'Trust'],
         ['partnership', 'Partnership'], ['other', 'Other']], { default: 'individual' }),
-      text('tax_id', 'Tax ID'), date('date_of_birth', 'Date of birth / incorporation', { list: false }),
+      text('tax_id', 'Tax ID', { sensitive: true }), date('date_of_birth', 'Date of birth / incorporation', { list: false, sensitive: true }),
       text('email', 'Email', { list: false }), text('phone', 'Phone', { list: false }),
       bool('is_head_of_family', 'Head of family', false, { list: false }), json('ext_refs', 'External references'),
     ],
@@ -100,7 +100,7 @@ export const resources = [
       text('investor_class', 'Investor classification', { list: false }), text('occupation', 'Occupation', { list: false }),
       dec('annual_income', 'Annual income', { list: false }), dec('net_worth', 'Net worth', { list: false }),
       select('kyc_status', 'KYC status', [['pending', 'Pending'], ['verified', 'Verified'], ['expired', 'Expired']], { default: 'pending' }),
-      text('kyc_ref', 'KYC reference', { list: false }), text('email', 'Email', { list: false }), text('phone', 'Phone', { list: false }),
+      text('kyc_ref', 'KYC reference', { list: false, sensitive: true }), text('email', 'Email', { list: false }), text('phone', 'Phone', { list: false }),
       json('address', 'Address'), json('mailing_address', 'Mailing address'),
       bool('share_reports_with_distributor', 'Share reports with distributor', false, { list: false }),
       { name: 'notes', label: 'Notes', type: 'textarea', list: false }, json('ext_refs', 'External references'),
@@ -109,8 +109,8 @@ export const resources = [
   {
     name: 'account-holders', table: 'account_holder', label: 'Joint holder', group: 'Clients', hidden: true, searchFields: ['name'], defaultSort: 'seq',
     fields: [
-      accountRef, { name: 'seq', label: 'Holder number', type: 'integer', default: 2 }, name, text('tax_id', 'Tax ID'),
-      date('date_of_birth', 'Date of birth'), text('relationship', 'Relationship'),
+      accountRef, { name: 'seq', label: 'Holder number', type: 'integer', default: 2 }, name, text('tax_id', 'Tax ID', { sensitive: true }),
+      date('date_of_birth', 'Date of birth', { sensitive: true }), text('relationship', 'Relationship'),
     ],
   },
   {
@@ -131,7 +131,7 @@ export const resources = [
     name: 'account-banks', table: 'account_bank', label: 'Account bank', group: 'Clients', hidden: true, labelField: 'account_no', searchFields: ['account_no'],
     beforeSave: singleDefault('account_bank'),
     fields: [
-      accountRef, ref('bank_id', 'Bank', 'banks', { required: true }), text('account_no', 'Account number', { required: true }),
+      accountRef, ref('bank_id', 'Bank', 'banks', { required: true }), text('account_no', 'Account number', { required: true, sensitive: true }),
       select('kind', 'Kind', [['savings', 'Savings'], ['current', 'Current'], ['nre', 'NRE'], ['nro', 'NRO'], ['collection', 'Collection'], ['operating', 'Operating']], { default: 'savings' }),
       bool('is_default', 'Default', false, { help: 'Making this the default clears the flag on the account\'s other banks' }),
     ],
@@ -140,7 +140,7 @@ export const resources = [
     name: 'account-custody', table: 'account_custody', label: 'Custody account', group: 'Clients', hidden: true, labelField: 'client_id', searchFields: ['client_id'],
     beforeSave: singleDefault('account_custody'),
     fields: [
-      accountRef, ref('custodian_id', 'Custodian', 'custodians', { required: true }), text('client_id', 'Client / demat ID', { required: true }),
+      accountRef, ref('custodian_id', 'Custodian', 'custodians', { required: true }), text('client_id', 'Client / demat ID', { required: true, sensitive: true }),
       bool('is_default', 'Default', false, { help: 'Making this the default clears the flag on the account\'s other custody accounts' }),
     ],
   },
@@ -160,6 +160,8 @@ export const resources = [
     // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
     name: 'client-lists', table: 'client_list', label: 'Client list', group: 'Clients', hidden: true, searchFields: ['name', 'description'],
     writeRoles: ['admin', 'operations', 'relationship_manager', 'fund_manager'],
+    // Users limited to some clients see shared lists and their own (members are filtered to their coverage anyway).
+    scope: { where: (vis, add, alias) => `(${alias}.shared or ${alias}.owner_user_id = ${add(vis.userId)})` },
     async beforeSave(db, data, { user, existing }) {
       if (!existing) data.owner_user_id = user.id;
     },
@@ -185,6 +187,8 @@ export const resources = [
   {
     // hidden: the web app has a purpose-built screen for this, so no generic link in the navigation (the /r/ pages still work)
     name: 'drawdowns', table: 'drawdown', label: 'Drawdown', group: 'Clients', hidden: true, labelField: 'date', defaultSort: 'date',
+    // A drawdown on one account belongs to that client; one on a whole strategy spans clients and is hidden from users limited to some.
+    scope: { where: (vis, add, alias) => `(${alias}.scope_kind = 'account' and ${alias}.scope_id = any(${add(vis.accountIds)}::bigint[]))` },
     // What the drawdown covers, in words: the strategy's name or the account's code and name.
     computed: {
       scope_label: `case when t.scope_kind = 'strategy' then (select s.name from strategy s where s.id = t.scope_id)

@@ -12,7 +12,19 @@ export * from './prices.js';
 
 const WRITE = ['admin', 'operations'];
 const MAX_BULK = 10000;
+const MAX_SEARCH_LENGTH = 200;
+const MAX_FAMILIES = 20;
 const like = (q) => `%${String(q).replace(/[\\%_]/g, '\\$&')}%`;
+/** A code, ISIN or id as it arrives in a JSON row: text or a number, never an object. */
+const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, 100) : '');
+
+/** The search text of a request: one value of bounded length. */
+function searchText(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw badRequest('Send one search text', [{ path: 'q', message: 'Sent more than once' }]);
+  if (value.length > MAX_SEARCH_LENGTH) throw badRequest('The search text is too long', [{ path: 'q', message: `At most ${MAX_SEARCH_LENGTH} characters` }]);
+  return value;
+}
 
 function dateParam(value, fallback, path) {
   if (value === undefined || value === '') return fallback;
@@ -27,8 +39,8 @@ function dateParam(value, fallback, path) {
 export async function bulkSetPrices(db, rows, user) {
   const errors = [];
   const fail = (index, message, details) => errors.push({ index, message, details });
-  const codes = [...new Set(rows.map((r) => r?.security_code).filter(Boolean).map(String))];
-  const isins = [...new Set(rows.map((r) => r?.isin).filter(Boolean).map((s) => String(s).toUpperCase()))];
+  const codes = [...new Set(rows.map((r) => scalar(r?.security_code)).filter(Boolean))];
+  const isins = [...new Set(rows.map((r) => scalar(r?.isin).toUpperCase()).filter(Boolean))];
   const ids = [...new Set(rows.map((r) => Number(r?.security_id)).filter((n) => Number.isInteger(n) && n > 0))];
   const known = await many(
     db,
@@ -50,11 +62,11 @@ export async function bulkSetPrices(db, rows, user) {
     }
     let security;
     if (r.security_id !== undefined && r.security_id !== null && r.security_id !== '') security = byId.get(Number(r.security_id));
-    else if (r.security_code) security = byCode.get(String(r.security_code));
-    else if (r.isin) {
-      const matches = byIsin.get(String(r.isin).toUpperCase()) || [];
+    else if (scalar(r.security_code)) security = byCode.get(scalar(r.security_code));
+    else if (scalar(r.isin)) {
+      const matches = byIsin.get(scalar(r.isin).toUpperCase()) || [];
       if (matches.length > 1) {
-        fail(index, `ISIN ${r.isin} matches more than one security; use the security code`);
+        fail(index, `ISIN ${scalar(r.isin)} matches more than one security; use the security code`);
         continue;
       }
       security = matches[0];
@@ -68,7 +80,8 @@ export async function bulkSetPrices(db, rows, user) {
     }
     let price;
     try {
-      price = normalizePrice({ ...r, security_id: security.id });
+      // Only the fields of a price are read from the row; ids, users and timestamps are never taken from it.
+      price = normalizePrice({ security_id: security.id, date: r.date, close: r.close, settle: r.settle, source: r.source });
     } catch (err) {
       fail(index, err.message, err.details);
       continue;
@@ -141,13 +154,15 @@ export async function getSecurityFull(db, id, asOf = today()) {
 /** 'debt,deposit' or ['debt', 'deposit'] -> ['debt', 'deposit']; null when no family was asked for. */
 function familyList(family) {
   const list = (Array.isArray(family) ? family : String(family ?? '').split(',')).map((f) => String(f).trim()).filter(Boolean);
+  if (list.length > MAX_FAMILIES) throw badRequest('Too many families', [{ path: 'family', message: `At most ${MAX_FAMILIES}` }]);
   return list.length ? list : null;
 }
 
 const SEARCH_WHERE = `
   ($1::text = '' or s.code ilike $2 or s.name ilike $2 or s.isin ilike $2)
   and (s.active or $3::boolean) and ($4::text[] is null or st.family = any($4))`;
-const SEARCH_ORDER = "(lower(s.code) = lower($1)) desc, (lower(s.code) like lower($1) || '%') desc, s.name, s.id";
+// The prefix test compares text, not a pattern: % and _ in what was typed mean themselves here too.
+const SEARCH_ORDER = '(lower(s.code) = lower($1)) desc, (left(lower(s.code), length($1)) = lower($1)) desc, s.name, s.id';
 
 /**
  * Securities matching code, name or ISIN, each with its latest price. Active only unless `all`.
@@ -155,7 +170,7 @@ const SEARCH_ORDER = "(lower(s.code) = lower($1)) desc, (lower(s.code) like lowe
  *                  asOf: the price is the latest on or before this date (default: the latest of any date) }
  */
 export function searchSecurities(db, q = '', { all = false, family = null, limit = 25, asOf = null } = {}) {
-  const term = String(q ?? '').trim();
+  const term = String(q ?? '').trim().slice(0, MAX_SEARCH_LENGTH);
   return many(
     db,
     `select s.id, s.code, s.name, s.isin, st.family, lp.close as price, lp.date as price_date
@@ -178,7 +193,7 @@ export function searchSecurities(db, q = '', { all = false, family = null, limit
  * @returns { date, rows, total, page, pageSize }
  */
 export async function priceGrid(db, date, { q = '', family = null, all = false, page = 1, pageSize = 50 } = {}) {
-  const term = String(q ?? '').trim();
+  const term = String(q ?? '').trim().slice(0, MAX_SEARCH_LENGTH);
   const size = Math.min(200, Math.max(1, Number(pageSize) || 50));
   const pageNo = Math.max(1, Number(page) || 1);
   const params = [term, like(term), !!all, familyList(family)];
@@ -201,21 +216,25 @@ export default {
   register(router) {
     router.get('/securities/search', asyncHandler(async (req, res) => {
       const asOf = req.query.as_of ? dateParam(req.query.as_of, null, 'as_of') : null;
-      const limit = req.query.limit === undefined || req.query.limit === '' ? 25 : Number(req.query.limit);
+      const given = req.query.limit;
+      if (given !== undefined && given !== '' && !/^\d{1,3}$/.test(String(given))) throw badRequest('limit must be a whole number from 1 to 200', [{ path: 'limit', message: 'From 1 to 200' }]);
+      const limit = given === undefined || given === '' ? 25 : Number(given);
       if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be a whole number from 1 to 200', [{ path: 'limit', message: 'From 1 to 200' }]);
-      res.json(await searchSecurities(req.db, req.query.q, { all: !!req.query.all, family: req.query.family, limit, asOf }));
+      res.json(await searchSecurities(req.db, searchText(req.query.q), { all: !!req.query.all, family: req.query.family, limit, asOf }));
     }));
 
     router.get('/securities/price-grid', asyncHandler(async (req, res) => {
       const date = dateParam(req.query.date, today(), 'date');
-      res.json(await priceGrid(req.db, date, { q: req.query.q, family: req.query.family, all: !!req.query.all, page: req.query.page, pageSize: req.query.pageSize }));
+      res.json(await priceGrid(req.db, date, { q: searchText(req.query.q), family: req.query.family, all: !!req.query.all, page: req.query.page, pageSize: req.query.pageSize }));
     }));
 
     router.get('/securities/:id/full', asyncHandler(async (req, res) => {
       const asOf = dateParam(req.query.as_of, today(), 'as_of');
-      res.json(await getSecurityFull(req.db, Number(req.params.id) || 0, asOf));
+      res.json(await getSecurityFull(req.db, /^\d{1,15}$/.test(req.params.id) ? Number(req.params.id) : 0, asOf));
     }));
 
+    // Up to MAX_BULK prices in one transaction: for the roles that maintain prices only. Securities and prices are
+    // reference data shared by every client, so a user's coverage does not come into it.
     router.post('/prices/bulk', requireRole(...WRITE), asyncHandler(async (req, res) => {
       const rows = Array.isArray(req.body) ? req.body : req.body?.rows;
       if (!Array.isArray(rows)) throw badRequest('Send an array of prices, or { rows: [...] }');

@@ -3,7 +3,8 @@
 
 import { one } from '../../db.js';
 import { badRequest, forbidden, notFound } from '../../http.js';
-import { consolidation, resolveAccounts, SCOPE_KINDS, scopeLabel } from '../../lib/coverage.js';
+import { assertScopeVisible } from '../../lib/access.js';
+import { consolidation, resolveAccounts, SCOPE_KINDS, scopeLabel, visibility } from '../../lib/coverage.js';
 import { addYears, fmt, fyStart, isDate, monthStart, toDate, today } from '../../lib/dates.js';
 import { allReports, getReport } from '../../lib/reports.js';
 
@@ -50,7 +51,8 @@ export function coerceParam(param, raw) {
       return Number.isSafeInteger(n) && n > 0 ? { value: n } : { error: 'Must be a record id' };
     }
     default:
-      return { value: String(raw) };
+      if (raw !== null && typeof raw === 'object') return { error: 'Must be text' };
+      return String(raw).length > 500 ? { error: 'At most 500 characters' } : { value: String(raw) };
   }
 }
 
@@ -68,7 +70,8 @@ export async function resolveParams(db, def, raw = {}) {
   const getProcessing = async () => (processing ??= await processingDate(db));
 
   for (const p of def.params || []) {
-    const given = raw[p.name];
+    // Own properties only: a parameter called "constructor" must not pick up what every object inherits.
+    const given = Object.prototype.hasOwnProperty.call(raw, p.name) ? raw[p.name] : undefined;
     if (!blank(given)) {
       const { value, error } = coerceParam(p, given);
       if (error) details.push({ path: p.name, message: error });
@@ -108,6 +111,34 @@ export async function resolvedDefaults(db) {
 
 export const canRun = (def, user) => !def.roles?.length || !!user?.roles?.some((r) => r === 'admin' || def.roles.includes(r));
 
+/**
+ * A report with `coverage: false` is not cut down to a set of accounts: whatever it shows, it shows for every
+ * client. Users whose access is limited to some clients may only run one that declares `referenceData: true`
+ * (models, restricted lists, price checks: nothing that belongs to a client) or `selfScoped: true` (its run()
+ * limits what it returns to what the user may see by itself).
+ */
+export const isFirmWide = (def) => def.coverage === false && def.referenceData !== true && def.selfScoped !== true;
+const FIRM_WIDE = 'This report covers every client, and your access is limited to some of them';
+
+/** The selections whose own name belongs to a client; the others (a strategy, a list, a staff member) do not. */
+const CLIENT_SCOPES = ['account', 'owner', 'family_group'];
+
+/**
+ * Check a coverage selection and resolve it for this user: { scopeKind, scopeId, accountIds, label }.
+ * A user limited to some clients gets a 404 for an account, owner or family group outside their coverage (so
+ * that its name is never printed as the coverage of an empty report); wider selections are cut down to what
+ * they may see.
+ */
+export async function resolveCoverage(db, user, rawKind, rawId) {
+  const scopeKind = blank(rawKind) ? 'firm' : rawKind;
+  if (typeof scopeKind !== 'string' || !SCOPE_KINDS.includes(scopeKind)) throw badRequest('Unknown coverage type', [{ path: 'scope_kind', message: 'Unknown coverage type' }]);
+  const scopeId = scopeKind === 'firm' || blank(rawId) ? null : Number(rawId);
+  if (scopeId !== null && !(Number.isSafeInteger(scopeId) && scopeId > 0)) throw badRequest('scope_id is not valid', [{ path: 'scope_id', message: 'Must be a record id' }]);
+  if (scopeId !== null && CLIENT_SCOPES.includes(scopeKind)) await assertScopeVisible(db, user, scopeKind, scopeId, 'Coverage');
+  const accountIds = await resolveAccounts(db, user, scopeKind, scopeId);
+  return { scopeKind, scopeId, accountIds, label: await scopeLabel(db, scopeKind, scopeId) };
+}
+
 function publicDef(def) {
   return {
     code: def.code, name: def.name, category: def.category, description: def.description ?? '', coverage: def.coverage !== false,
@@ -117,11 +148,12 @@ function publicDef(def) {
   };
 }
 
-/** Every report the user may run, grouped by category in the standard order. */
-export function catalogue(user) {
+/** Every report the user may run, grouped by category in the standard order. `restricted`: leave out firm-wide reports. */
+export function catalogue(user, { restricted = false } = {}) {
   const groups = new Map();
   for (const def of allReports()) {
     if (!canRun(def, user)) continue;
+    if (restricted && isFirmWide(def)) continue;
     if (!groups.has(def.category)) groups.set(def.category, []);
     groups.get(def.category).push(publicDef(def));
   }
@@ -150,6 +182,7 @@ export function sectionsOf(out) {
 /** Accounts of a coverage grouped by a consolidation level: [{ key, label, accountIds }]. */
 export async function consolidationGroups(db, accountIds, by) {
   if (!accountIds.length) return [];
+  if (!CONSOLIDATE_LEVELS.includes(by)) throw badRequest('consolidate_by is not valid', [{ path: 'consolidate_by', message: 'Unknown level' }]);
   const c = consolidation(by);
   const { rows } = await db.query(
     `select a.id, ${c.key} as key, ${c.label} as label from account a ${c.join} where a.id = any($1) order by 3, 2, 1`, [accountIds]);
@@ -172,12 +205,14 @@ export async function runReport(db, code, rawParams = {}, user = null) {
   const def = getReport(code);
   if (!def) throw notFound('Report');
   if (!canRun(def, user)) throw forbidden('Your role does not allow running this report');
-  const raw = rawParams || {};
+  if (isFirmWide(def) && (await visibility(db, user)).restricted) throw forbidden(FIRM_WIDE);
+  const raw = rawParams && typeof rawParams === 'object' ? rawParams : {};
   const params = await resolveParams(db, def, raw);
 
   let consolidateBy = null;
   if (!blank(raw.consolidate_by)) {
-    if (!CONSOLIDATE_LEVELS.includes(raw.consolidate_by)) {
+    // The level is spliced into SQL by consolidation(): only one of the known words gets that far.
+    if (typeof raw.consolidate_by !== 'string' || !CONSOLIDATE_LEVELS.includes(raw.consolidate_by)) {
       throw badRequest('consolidate_by is not valid', [{ path: 'consolidate_by', message: `Must be one of: ${CONSOLIDATE_LEVELS.join(', ')}` }]);
     }
     consolidateBy = raw.consolidate_by;
@@ -186,12 +221,9 @@ export async function runReport(db, code, rawParams = {}, user = null) {
   let accountIds = [];
   let coverage = null;
   if (def.coverage !== false) {
-    const scopeKind = blank(raw.scope_kind) ? 'firm' : raw.scope_kind;
-    if (!SCOPE_KINDS.includes(scopeKind)) throw badRequest(`Unknown coverage type "${scopeKind}"`, [{ path: 'scope_kind', message: 'Unknown coverage type' }]);
-    const scopeId = scopeKind === 'firm' || blank(raw.scope_id) ? null : Number(raw.scope_id);
-    if (scopeId !== null && !(Number.isSafeInteger(scopeId) && scopeId > 0)) throw badRequest('scope_id is not valid', [{ path: 'scope_id', message: 'Must be a record id' }]);
-    accountIds = await resolveAccounts(db, user, scopeKind, scopeId);
-    coverage = { scope_kind: scopeKind, scope_id: scopeId, label: await scopeLabel(db, scopeKind, scopeId), consolidate_by: consolidateBy };
+    const c = await resolveCoverage(db, user, raw.scope_kind, raw.scope_id);
+    accountIds = c.accountIds;
+    coverage = { scope_kind: c.scopeKind, scope_id: c.scopeId, label: c.label, consolidate_by: consolidateBy };
   }
 
   const call = (ids, extra = {}) => def.run(db, { accountIds: ids, params, user, coverage: coverage ? { ...coverage, ...extra } : null });
@@ -216,7 +248,7 @@ export async function runReport(db, code, rawParams = {}, user = null) {
     notes.push(...(first?.notes || []));
   }
 
-  return {
+  const result = {
     code: def.code,
     title: first?.title ?? def.name,
     subtitle: first?.subtitle ?? null,
@@ -232,4 +264,8 @@ export async function runReport(db, code, rawParams = {}, user = null) {
     // group headings and subtotals inside a table are not counted
     row_count: sections.reduce((n, s) => n + s.rows.filter((r) => !r?._style).length, 0),
   };
+  // Which accounts the figures are about: kept with a stored file so that it can be shown later only to users who
+  // cover all of them. Null for a firm-wide report. Not enumerable, so it is not part of the JSON answer.
+  Object.defineProperty(result, 'accountIds', { value: def.coverage !== false ? accountIds : isFirmWide(def) ? null : [], enumerable: false });
+  return result;
 }

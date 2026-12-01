@@ -14,8 +14,13 @@ const DECIMAL_FIELDS = ['quantity', 'price', 'gross_amount', 'brokerage', 'taxes
 const ID_FIELDS = ['account_id', 'security_id', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'batch_id'];
 const DATE_FIELDS = ['trade_date', 'settle_date', 'acquired_date'];
 const TEXT_FIELDS = ['external_ref', 'narration', 'source_ref'];
-const SOURCES = ['manual', 'import', 'corporate_action', 'order', 'fee', 'system'];
+export const SOURCES = ['manual', 'import', 'corporate_action', 'order', 'fee', 'system'];
+export const STATUSES = ['draft', 'posted', 'reversed'];
 const DECIMAL_RE = /^-?\d{1,18}(\.\d{1,10})?$/;
+/** Longest text accepted per field. */
+const TEXT_MAX = { external_ref: 200, narration: 2000, source_ref: 200 };
+/** Longest reason accepted for a reversal or an amendment. */
+export const REASON_MAX = 500;
 
 /** Fields accepted by postTransaction, for callers that want to pick them out of a larger object. */
 export const INPUT_FIELDS = ['type', 'source', 'capital_treatment', ...ID_FIELDS, ...DATE_FIELDS, ...DECIMAL_FIELDS, ...TEXT_FIELDS];
@@ -90,7 +95,7 @@ const fix = (v, dp) => D(v).toFixed(dp);
 // ---- input ----
 
 function normalize(raw) {
-  if (!raw || typeof raw !== 'object') throw invalid([{ path: '', message: 'Expected a transaction object' }]);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid([{ path: '', message: 'Expected a transaction object' }]);
   const out = {};
   const errors = [];
   const blank = (v) => v === undefined || v === null || v === '';
@@ -114,9 +119,11 @@ function normalize(raw) {
   for (const k of TEXT_FIELDS) {
     if (blank(raw[k])) continue;
     if (typeof raw[k] !== 'string') errors.push({ path: k, message: 'Must be text' });
+    else if (raw[k].length > TEXT_MAX[k]) errors.push({ path: k, message: `At most ${TEXT_MAX[k]} characters` });
     else out[k] = raw[k].trim() || undefined;
   }
   if (blank(raw.type) || typeof raw.type !== 'string') errors.push({ path: 'type', message: 'Required' });
+  else if (raw.type.length > 40) errors.push({ path: 'type', message: 'Unknown transaction type' });
   else out.type = raw.type.trim().toUpperCase();
   if (!out.account_id && !errors.some((e) => e.path === 'account_id')) errors.push({ path: 'account_id', message: 'Required' });
   if (!out.trade_date && !errors.some((e) => e.path === 'trade_date')) errors.push({ path: 'trade_date', message: 'Required' });
@@ -161,6 +168,13 @@ async function prepare(db, raw, user) {
     if (families && !families.includes(security.family)) {
       throw rule(`${type.name} cannot be used with ${security.code} (a ${security.family} security)`, [{ path: 'security_id', message: `Not valid for ${type.name}` }]);
     }
+  }
+
+  // A bank or custody record belongs to one account: a transaction can only name its own account's.
+  for (const [field, table, what] of [['account_bank_id', 'account_bank', 'bank account'], ['account_custody_id', 'account_custody', 'custody account']]) {
+    if (!input[field]) continue;
+    const owned = await one(db, `select 1 as ok from ${table} where id = $1 and account_id = $2`, [input[field], account.id]);
+    if (!owned) throw rule(`That ${what} does not belong to account ${account.code}`, [{ path: field, message: 'Not found for this account' }]);
   }
 
   if (input.settle_date && input.settle_date < input.trade_date) throw rule('Settlement date cannot be before the trade date', [{ path: 'settle_date', message: 'Before trade date' }]);
@@ -219,6 +233,22 @@ async function prepare(db, raw, user) {
     created_by: user?.id ?? null,
     updated_by: user?.id ?? null,
   };
+}
+
+/**
+ * One audit row per posted transaction, naming who posted it, written in the same database transaction as the
+ * posting itself (so a posting that is rolled back, or only previewed, leaves none).
+ */
+async function auditPosted(db, txns, user) {
+  if (!txns.length) return;
+  const after = txns.map((t) => JSON.stringify({
+    account_id: t.account_id, type: t.type_code, security_id: t.security_id, trade_date: t.trade_date, quantity: t.quantity, price: t.price,
+    net_amount: t.net_amount, source: t.source, source_ref: t.source_ref, batch_id: t.batch_id,
+  }));
+  await db.query(`
+    insert into audit_log (entity, entity_id, action, after, user_id)
+    select 'txn', m.id, 'post', m.after::jsonb, $3 from unnest($1::bigint[], $2::text[]) as m(id, after)`,
+  [txns.map((t) => t.id), after, user?.id ?? null]);
 }
 
 async function insertTxn(db, row) {
@@ -437,6 +467,7 @@ export async function postTransaction(db, input, user = null) {
     if (!isReplayed(txn)) await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
     else if (await hasLaterActivity(db, txn)) await rebuildLots(db, txn.account_id, txn.security_id, user);
     else await applyLatest(db, txn, user);
+    await auditPosted(db, [txn], user);
     return (await postingResults(db, [txn.id]))[0];
   });
 }
@@ -490,6 +521,7 @@ export async function postTransactions(db, inputs, user = null) {
         throw rowError(err, row);
       }
     }
+    await auditPosted(db, txns, user);
     return postingResults(db, txns.map((t) => t.id));
   });
 }
@@ -521,6 +553,7 @@ const COPY_COLS = ['account_id', 'txn_type_id', 'security_id', 'trade_date', 'se
 /** Mark a txn reversed and write its mirror, without touching lots. */
 async function reverseCore(db, txnId, user, reason) {
   if (typeof reason !== 'string' || !reason.trim()) throw invalid([{ path: 'reason', message: 'Give a reason for the reversal' }]);
+  if (reason.length > REASON_MAX) throw invalid([{ path: 'reason', message: `At most ${REASON_MAX} characters` }]);
   const found = await one(db, 'select id, account_id from txn where id = $1', [txnId]);
   if (!found) throw notFound('Transaction');
   await db.query('select id from account where id = $1 for update', [found.account_id]);
@@ -582,6 +615,7 @@ export async function reverseTransaction(db, txnId, user = null, reason = '') {
 export async function reverseTransactions(db, txnIds, user = null, reason = '') {
   if (!Array.isArray(txnIds)) throw invalid([{ path: 'txn_ids', message: 'Expected a list of transaction ids' }]);
   if (typeof reason !== 'string' || !reason.trim()) throw invalid([{ path: 'reason', message: 'Give a reason for the reversal' }]);
+  if (reason.length > REASON_MAX) throw invalid([{ path: 'reason', message: `At most ${REASON_MAX} characters` }]);
   const ids = [...new Set(txnIds.map(Number))];
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) throw invalid([{ path: 'txn_ids', message: 'Must be transaction ids' }]);
   if (!ids.length) return { reversed: [], pairs: 0 };
@@ -675,6 +709,7 @@ export async function amendTransaction(db, txnId, input, user = null, reason = '
     if (isReplayed(txn)) pairs.set(pairKey(txn), txn);
     else await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
     for (const t of pairs.values()) await rebuildLots(db, t.account_id, t.security_id, user);
+    await auditPosted(db, [txn], user);
     await audit(db, user, 'txn', txnId, 'amend', { status: 'posted' }, { status: 'reversed', reversed_by_txn_id: mirrorId, replaced_by_txn_id: txn.id, reason });
     const rows = await many(db, `${TXN_SELECT} where t.id = any($1)`, [[txnId, mirrorId]]);
     return { ...(await postingResults(db, [txn.id]))[0], replaced: rows.find((r) => r.id === txnId), reversal: rows.find((r) => r.id === mirrorId) };
@@ -714,26 +749,45 @@ const SORTS = { trade_date: 't.trade_date', id: 't.id', net_amount: 't.net_amoun
  *   match (not only the page) that still stands: reversed transactions and their mirrors cancel and are left out
  */
 export async function listTransactions(db, accountIds, filters = {}) {
+  // `accountIds` is the coverage the caller resolved; every filter below is an extra AND, so none can widen it.
+  // Values only ever travel as bound parameters. The two pieces of SQL text a request can pick (sort column and
+  // direction) come from the fixed lists here, looked up as own properties.
   const where = ['t.account_id = any($1)'];
   const params = [accountIds];
   const add = (sql, value) => { params.push(value); where.push(sql.replace('?', `$${params.length}`)); };
-  if (filters.account_id) add('t.account_id = ?', Number(filters.account_id));
-  if (filters.security_id) add('t.security_id = ?', Number(filters.security_id));
-  if (filters.type) add('tt.code = ?', String(filters.type).toUpperCase());
-  if (filters.family) add('tt.family = ?', filters.family);
-  if (filters.from) add('t.trade_date >= ?', filters.from);
-  if (filters.to) add('t.trade_date <= ?', filters.to);
-  if (filters.status) add('t.status = ?', filters.status);
-  if (filters.source) add('t.source = ?', filters.source);
-  if (filters.batch_id) add('t.batch_id = ?', Number(filters.batch_id));
-  if (filters.q) {
-    params.push(`%${String(filters.q).toLowerCase()}%`);
+  const bad = (path, message) => invalid([{ path, message }]);
+  const given = (v) => v !== undefined && v !== null && v !== '';
+  const idOf = (k) => {
+    if (typeof filters[k] === 'number' && Number.isSafeInteger(filters[k]) && filters[k] > 0) return filters[k];
+    if (typeof filters[k] !== 'string' || !/^\d{1,15}$/.test(filters[k])) throw bad(k, 'Must be a record id');
+    return Number(filters[k]);
+  };
+  const textOf = (k, max = 40) => {
+    if (typeof filters[k] !== 'string' || filters[k].length > max) throw bad(k, 'Not valid');
+    return filters[k];
+  };
+  if (given(filters.account_id)) add('t.account_id = ?', idOf('account_id'));
+  if (given(filters.security_id)) add('t.security_id = ?', idOf('security_id'));
+  if (given(filters.type)) add('tt.code = ?', textOf('type').toUpperCase());
+  if (given(filters.family)) add('tt.family = ?', textOf('family'));
+  if (given(filters.from)) { if (!isDate(filters.from)) throw bad('from', 'Not a date'); add('t.trade_date >= ?', filters.from); }
+  if (given(filters.to)) { if (!isDate(filters.to)) throw bad('to', 'Not a date'); add('t.trade_date <= ?', filters.to); }
+  if (given(filters.status)) { if (!STATUSES.includes(filters.status)) throw bad('status', `Must be one of ${STATUSES.join(', ')}`); add('t.status = ?', filters.status); }
+  if (given(filters.source)) { if (!SOURCES.includes(filters.source)) throw bad('source', `Must be one of ${SOURCES.join(', ')}`); add('t.source = ?', filters.source); }
+  if (given(filters.batch_id)) add('t.batch_id = ?', idOf('batch_id'));
+  if (given(filters.q)) {
+    // Matched literally: % and _ in the search text are not wildcards.
+    params.push(`%${textOf('q', 200).toLowerCase().replace(/[\\%_]/g, '\\$&')}%`);
     where.push(`(lower(t.external_ref) like $${params.length} or lower(t.narration) like $${params.length})`);
   }
-  const page = Math.max(1, Number(filters.page) || 1);
-  const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
-  const dir = String(filters.dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
-  const sort = SORTS[filters.sort] || 't.trade_date';
+  const whole = (v, fallback, min, max) => {
+    const n = typeof v === 'number' ? v : Number.parseInt(typeof v === 'string' ? v : '', 10);
+    return Number.isSafeInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const page = whole(filters.page, 1, 1, 100000);
+  const pageSize = whole(filters.pageSize, 50, 1, 500);
+  const dir = filters.dir === 'asc' || filters.dir === 'ASC' ? 'asc' : 'desc';
+  const sort = typeof filters.sort === 'string' && Object.prototype.hasOwnProperty.call(SORTS, filters.sort) ? SORTS[filters.sort] : SORTS.trade_date;
   const from = `from txn t join txn_type tt on tt.id = t.txn_type_id where ${where.join(' and ')}`;
   const { total, cash_in: cashIn, cash_out: cashOut } = await one(db, `
     select count(*)::int as total,

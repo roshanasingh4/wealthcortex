@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { requireRole } from '../../auth.js';
 import { insert, many, one, update, withTx } from '../../db.js';
 import { asyncHandler, badRequest, forbidden, notFound, rule as businessRule, validate } from '../../http.js';
+import { requireUnrestricted, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { SCOPE_KINDS, resolveAccounts, scopeLabel } from '../../lib/coverage.js';
 import { isDate, today } from '../../lib/dates.js';
@@ -19,21 +20,62 @@ export * from './evaluate.js';
 const canWrite = requireRole('operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance');
 
 const ruleSchema = z.object({
-  name: z.string().trim().min(1, 'Required'),
+  name: z.string().trim().min(1, 'Required').max(200),
   kind: z.enum(['portfolio', 'market', 'account']),
   scope_kind: z.enum(SCOPE_KINDS).default('firm'),
-  scope_id: z.coerce.number().int().positive().nullish(),
+  scope_id: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullish(),
+  // Checked field by field in normalizeCondition, which keeps only the fields of the condition type.
   condition: z.record(z.string(), z.any()),
   frequency: z.enum(['daily', 'weekly', 'monthly']).default('daily'),
   active: z.boolean().default(true),
-  notify_email: z.string().trim().email('Not a valid e-mail address').nullish().or(z.literal('')),
+  notify_email: z.string().trim().max(254).email('Not a valid e-mail address').nullish().or(z.literal('')),
   keep_open: z.boolean().default(false),
 });
+/** The columns of alert_rule a request may set. Ids, authors, timestamps and last_evaluated_on never come from a body. */
+const RULE_FIELDS = ['name', 'kind', 'scope_kind', 'scope_id', 'condition', 'frequency', 'active', 'notify_email', 'keep_open'];
+const pickRule = (row) => Object.fromEntries(RULE_FIELDS.map((k) => [k, row[k]]));
+const bodyOf = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
-const idOf = (req) => Number(req.params.id) || 0;
+const idOf = (req) => (/^\d{1,15}$/.test(String(req.params.id)) ? Number(req.params.id) : 0);
+const text = (value, max = 200) => (typeof value === 'string' ? value.slice(0, max) : '');
+const likePattern = (value) => `%${text(value).replace(/[\\%_]/g, '\\$&')}%`;
+const boundedInt = (value, fallback, min, max) => {
+  const n = Number.parseInt(typeof value === 'string' ? value : '', 10);
+  return Number.isSafeInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
 
-async function isScoped(db, user) {
-  return (await one(db, 'select count(*)::int as n from user_scope where user_id = $1', [user.id])).n > 0;
+// ---- per-client isolation ----
+// A user limited to some clients (lib/access.js) works with a rule only when the rule's whole coverage is theirs:
+// it names one of their accounts, owners or family groups and every account it resolves to is visible to them.
+// Firm-level market rules (kind `market` over the firm: prices, not client data) can be read by everyone but are
+// changed only by users who are not limited. Every other rule answers 404 to a limited user, like a missing one.
+
+const CLIENT_KEYS = { account: 'accountIds', owner: 'ownerIds', family_group: 'familyGroupIds' };
+
+/** 'write', 'read' or null: what this user may do with a rule ({ kind, scope_kind, scope_id }). */
+async function ruleAccess(db, user, rule, cache = new Map()) {
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return 'write';
+  const key = Object.prototype.hasOwnProperty.call(CLIENT_KEYS, rule.scope_kind) ? CLIENT_KEYS[rule.scope_kind] : null;
+  if (!key) return rule.kind === 'market' && rule.scope_kind === 'firm' ? 'read' : null;
+  if (!rule.scope_id || !vis[key].includes(Number(rule.scope_id))) return null;
+  const cacheKey = `${rule.scope_kind}:${rule.scope_id}`;
+  if (!cache.has(cacheKey)) {
+    const all = await resolveAccounts(db, null, rule.scope_kind, rule.scope_id);
+    cache.set(cacheKey, all.every((id) => vis.accountSet.has(id)));
+  }
+  return cache.get(cacheKey) ? 'write' : null;
+}
+
+/** Ids of the rules a limited user may at least read, or null for a user without limits. */
+async function visibleRuleIds(db, user) {
+  if (!(await visibility(db, user)).restricted) return null;
+  const cache = new Map();
+  const ids = [];
+  for (const r of await many(db, 'select id, kind, scope_kind, scope_id from alert_rule order by id')) {
+    if (await ruleAccess(db, user, r, cache)) ids.push(r.id);
+  }
+  return ids;
 }
 
 /** Validate a rule body and return the columns to store. */
@@ -43,11 +85,11 @@ async function cleanRule(db, user, body) {
   else if (!data.scope_id) throw badRequest('Choose what the alert covers', [{ path: 'scope_id', message: 'Required' }]);
   data.condition = normalizeCondition(data.kind, data.condition);
   data.notify_email = data.notify_email || null;
-  // A user limited to some clients cannot set up monitoring over accounts they may not see.
-  if (await isScoped(db, user)) {
-    const all = await resolveAccounts(db, null, data.scope_kind, data.scope_id);
-    const mine = await resolveAccounts(db, user, data.scope_kind, data.scope_id);
-    if (mine.length !== all.length) throw forbidden('This coverage includes accounts you do not have access to');
+  // A user limited to some clients cannot set up monitoring over accounts they may not see. A client record outside
+  // their coverage answers like one that does not exist; coverage that spans clients (the firm, a strategy...) is refused.
+  if ((await visibility(db, user)).restricted && (await ruleAccess(db, user, data)) !== 'write') {
+    if (Object.prototype.hasOwnProperty.call(CLIENT_KEYS, data.scope_kind)) throw notFound('Coverage');
+    throw forbidden('This coverage includes accounts you do not have access to');
   }
   return data;
 }
@@ -57,23 +99,28 @@ const RULE_SELECT = `
     (select count(*)::int from alert_event e where e.alert_rule_id = r.id and e.status = 'open') as open_events
   from alert_rule r left join app_user u on u.id = r.created_by`;
 
-async function getRule(db, id) {
+/** One rule the user may read (or, with `write`, change): 404 when it is missing or outside their coverage. */
+async function getRule(db, user, id, { write = false } = {}) {
   const row = await one(db, `${RULE_SELECT} where r.id = $1`, [id]);
-  if (!row) throw notFound('Alert rule');
+  const access = row ? await ruleAccess(db, user, row) : null;
+  if (!access) throw notFound('Alert rule');
+  if (write && access !== 'write') throw forbidden('This rule covers the whole firm, and your access is limited to some clients');
   row.scope_label = await scopeLabel(db, row.scope_kind, row.scope_id);
   return row;
 }
 
 /**
  * SQL condition limiting alert events (alias e, rule alias r) to what the user may see, or null for everyone.
- * A scoped user sees events on their accounts, market events, and coverage-level events of rules they created.
+ * A user limited to some clients sees events on their accounts, and events without an account (a coverage as a
+ * whole, a market price) only when the rule itself is visible to them.
  */
 async function eventVisibility(db, user, params) {
-  if (!(await isScoped(db, user))) return null;
-  params.push(await resolveAccounts(db, user, 'firm'));
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return null;
+  params.push(vis.accountIds);
   const accounts = `$${params.length}`;
-  params.push(user.id);
-  return `(e.account_id = any(${accounts}) or (e.account_id is null and (r.kind = 'market' or r.created_by = $${params.length})))`;
+  params.push(await visibleRuleIds(db, user));
+  return `(e.account_id = any(${accounts}::bigint[]) or (e.account_id is null and e.alert_rule_id = any($${params.length}::bigint[])))`;
 }
 
 const EVENT_SELECT = `
@@ -106,14 +153,33 @@ export async function listAlertEvents(db, filters = {}, { page = 1, pageSize = 1
   return { rows, total, page, pageSize };
 }
 
+const EVENT_STATUSES = ['open', 'acknowledged', 'closed'];
+const RULE_KINDS = ['portfolio', 'market', 'account'];
+
+/** Check the filters of an event list: dates, statuses, the rule kind and record ids. Anything else is ignored. */
 function dateFilters(query) {
+  const out = {};
   for (const k of ['from', 'to']) {
-    if (query[k] && !isDate(query[k])) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
+    if (!query[k]) continue;
+    if (!isDate(query[k])) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
+    out[k] = query[k];
   }
-  if (query.status && !String(query.status).split(',').every((s) => ['open', 'acknowledged', 'closed'].includes(s))) {
-    throw badRequest('status must be open, acknowledged or closed', [{ path: 'status', message: 'Unknown status' }]);
+  if (query.status) {
+    if (typeof query.status !== 'string' || !query.status.split(',').every((x) => EVENT_STATUSES.includes(x))) {
+      throw badRequest('status must be open, acknowledged or closed', [{ path: 'status', message: 'Unknown status' }]);
+    }
+    out.status = query.status;
   }
-  return query;
+  if (query.kind) {
+    if (!RULE_KINDS.includes(query.kind)) throw badRequest('kind must be portfolio, market or account', [{ path: 'kind', message: 'Unknown kind' }]);
+    out.kind = query.kind;
+  }
+  for (const k of ['rule_id', 'account_id', 'security_id']) {
+    if (query[k] === undefined || query[k] === '') continue;
+    if (!/^\d{1,15}$/.test(String(query[k]))) throw badRequest(`${k} is not valid`, [{ path: k, message: 'Must be a record id' }]);
+    out[k] = Number(query[k]);
+  }
+  return out;
 }
 
 /** Move events to acknowledged or closed. Returns the updated rows. */
@@ -151,8 +217,13 @@ registerReport({
       { value: 'open', label: 'Open' }, { value: 'acknowledged', label: 'Acknowledged' }, { value: 'closed', label: 'Closed' },
     ] },
   ],
-  async run(db, { accountIds, params }) {
-    const { rows } = await listAlertEvents(db, { from: params.from, to: params.to, status: params.status || null, accountIds }, { pageSize: 5000 });
+  async run(db, { accountIds, params, user }) {
+    // The coverage picks the accounts; events without an account (a coverage as a whole, a market price) follow
+    // the same visibility as the alerts list, so a user limited to some clients never reads another client's rule here.
+    const bound = [];
+    const visible = user ? await eventVisibility(db, user, bound) : null;
+    const filters = dateFilters({ from: params.from, to: params.to, status: params.status || undefined });
+    const { rows } = await listAlertEvents(db, { ...filters, accountIds }, { pageSize: 5000, visibility: visible, params: bound });
     return {
       title: 'Alert events',
       subtitle: `${params.from} to ${params.to}`,
@@ -174,12 +245,17 @@ function register(router) {
     const where = [];
     const params = [];
     const add = (sql, v) => { params.push(v); where.push(sql.replace(/\?/g, `$${params.length}`)); };
-    if (req.query.q) add('r.name ilike ?', `%${req.query.q}%`);
-    if (req.query.kind) add('r.kind = ?', req.query.kind);
+    if (req.query.q) add('r.name ilike ?', likePattern(req.query.q));
+    if (req.query.kind) {
+      if (!RULE_KINDS.includes(req.query.kind)) throw badRequest('kind must be portfolio, market or account', [{ path: 'kind', message: 'Unknown kind' }]);
+      add('r.kind = ?', req.query.kind);
+    }
     if (req.query.active !== undefined && req.query.active !== '') add('r.active = ?', ['true', '1'].includes(String(req.query.active)));
+    const visible = await visibleRuleIds(req.db, req.user);
+    if (visible) add('r.id = any(?::bigint[])', visible);
     const rows = await many(req.db, `${RULE_SELECT} ${where.length ? `where ${where.join(' and ')}` : ''} order by r.name, r.id`, params);
-    for (const r of rows) r.scope_label = await scopeLabel(req.db, r.scope_kind, r.scope_id);
     if (req.query.lookup) return res.json(rows.map((r) => ({ id: r.id, label: r.name })));
+    for (const r of rows) r.scope_label = await scopeLabel(req.db, r.scope_kind, r.scope_id);
     res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
   }));
 
@@ -189,77 +265,85 @@ function register(router) {
     })));
   });
 
+  const testDate = async (req) => {
+    const date = bodyOf(req).date;
+    if (date && !isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
+    return date || (await one(req.db, 'select processing_date from firm where processing_date is not null order by id limit 1'))?.processing_date || today();
+  };
+
   // Try a rule that has not been saved yet: same body as a create.
   router.post('/alert-rules/test', canWrite, asyncHandler(async (req, res) => {
-    const date = req.body?.date;
-    if (date && !isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
-    const { date: _ignored, ...body } = req.body || {};
+    const on = await testDate(req);
+    const { date: _ignored, ...body } = bodyOf(req);
     const data = await cleanRule(req.db, req.user, { name: 'Untitled', ...body });
-    const on = date || (await one(req.db, 'select processing_date from firm where processing_date is not null order by id limit 1'))?.processing_date || today();
     const would_fire = await evaluateRule(req.db, data, on, { user: req.user });
     res.json({ date: on, count: would_fire.length, would_fire });
   }));
 
-  router.get('/alert-rules/:id', asyncHandler(async (req, res) => res.json(await getRule(req.db, idOf(req)))));
+  router.get('/alert-rules/:id', asyncHandler(async (req, res) => res.json(await getRule(req.db, req.user, idOf(req)))));
 
   router.post('/alert-rules', canWrite, asyncHandler(async (req, res) => {
-    const data = await cleanRule(req.db, req.user, req.body);
+    const data = await cleanRule(req.db, req.user, bodyOf(req));
     const row = await withTx(async (tx) => {
-      const created = await insert(tx, 'alert_rule', { ...data, condition: JSON.stringify(data.condition), created_by: req.user.id, updated_by: req.user.id });
+      const created = await insert(tx, 'alert_rule', { ...pickRule(data), condition: JSON.stringify(data.condition), created_by: req.user.id, updated_by: req.user.id });
       await audit(tx, req.user, 'alert_rule', created.id, 'create', null, data);
       return created;
     });
-    res.status(201).json(await getRule(req.db, row.id));
+    res.status(201).json(await getRule(req.db, req.user, row.id));
   }));
 
   router.put('/alert-rules/:id', canWrite, asyncHandler(async (req, res) => {
     const id = idOf(req);
-    const existing = await getRule(req.db, id);
-    const data = await cleanRule(req.db, req.user, { ...existing, ...req.body });
+    const existing = await getRule(req.db, req.user, id, { write: true });
+    // Start from the stored rule's own fields; the body can replace those and nothing else.
+    const data = await cleanRule(req.db, req.user, { ...pickRule(existing), ...bodyOf(req) });
     await withTx(async (tx) => {
-      await update(tx, 'alert_rule', id, { ...data, condition: JSON.stringify(data.condition), updated_by: req.user.id });
-      await audit(tx, req.user, 'alert_rule', id, 'update', { name: existing.name, condition: existing.condition, active: existing.active }, data);
+      await update(tx, 'alert_rule', id, { ...pickRule(data), condition: JSON.stringify(data.condition), updated_by: req.user.id });
+      await audit(tx, req.user, 'alert_rule', id, 'update', pickRule(existing), data);
     });
-    res.json(await getRule(req.db, id));
+    res.json(await getRule(req.db, req.user, id));
   }));
 
   router.delete('/alert-rules/:id', canWrite, asyncHandler(async (req, res) => {
     const id = idOf(req);
-    const existing = await getRule(req.db, id);
+    const existing = await getRule(req.db, req.user, id, { write: true });
     await withTx(async (tx) => {
       await tx.query('delete from alert_rule where id = $1', [id]);
-      await audit(tx, req.user, 'alert_rule', id, 'delete', { name: existing.name, condition: existing.condition }, null);
+      await audit(tx, req.user, 'alert_rule', id, 'delete', pickRule(existing), null);
     });
     res.status(204).end();
   }));
 
-  // What would this rule raise right now? Nothing is stored.
+  // What would this rule raise right now? Nothing is stored, and only the accounts the user may see are looked at.
   router.post('/alert-rules/:id/test', asyncHandler(async (req, res) => {
-    const found = await getRule(req.db, idOf(req));
-    const date = req.body?.date;
-    if (date && !isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
-    const on = date || (await one(req.db, 'select processing_date from firm where processing_date is not null order by id limit 1'))?.processing_date || today();
+    const found = await getRule(req.db, req.user, idOf(req));
+    const on = await testDate(req);
     const would_fire = await evaluateRule(req.db, found, on, { user: req.user });
     res.json({ rule_id: found.id, date: on, count: would_fire.length, would_fire });
   }));
 
   // ---- evaluation ----
-  router.post('/alerts/evaluate', requireRole('operations', 'compliance', 'fund_manager'), asyncHandler(async (req, res) => {
+  // The job runs every rule over its whole coverage and writes events for the firm: operations (and administrators)
+  // only, and never a user whose access is limited to some clients.
+  router.post('/alerts/evaluate', requireRole('operations'), requireUnrestricted, asyncHandler(async (req, res) => {
     const body = validate(z.object({
       date: z.string().refine(isDate, 'Not a date').nullish(),
-      rule_ids: z.array(z.number().int().positive()).nullish(),
+      rule_ids: z.array(z.number().int().positive()).max(1000).nullish(),
       force: z.boolean().default(false),
-    }), req.body || {});
-    res.json(await evaluateAlerts(req.db, body.date || null, req.user, { ruleIds: body.rule_ids?.length ? body.rule_ids : null, force: body.force }));
+    }), bodyOf(req));
+    const result = await evaluateAlerts(req.db, body.date || null, req.user, { ruleIds: body.rule_ids?.length ? body.rule_ids : null, force: body.force });
+    await audit(req.db, req.user, 'job_run', result.job_run_id, 'alerts_evaluate', null,
+      { date: result.date, rule_ids: body.rule_ids ?? null, force: body.force, rules_evaluated: result.rules_evaluated, events_created: result.events_created });
+    res.json(result);
   }));
 
   // ---- events ----
   router.get('/alerts/summary', asyncHandler(async (req, res) => {
     const params = [];
-    const visibility = await eventVisibility(req.db, req.user, params);
+    const visible = await eventVisibility(req.db, req.user, params);
     const rows = await many(req.db, `
       select r.kind, e.status, count(*)::int as n from alert_event e join alert_rule r on r.id = e.alert_rule_id
-      where e.status <> 'closed'${visibility ? ` and ${visibility}` : ''} group by r.kind, e.status`, params);
+      where e.status <> 'closed'${visible ? ` and ${visible}` : ''} group by r.kind, e.status`, params);
     const by_kind = { portfolio: 0, market: 0, account: 0 };
     let acknowledged = 0;
     for (const r of rows) {
@@ -269,22 +353,23 @@ function register(router) {
   }));
 
   router.get('/alerts', asyncHandler(async (req, res) => {
+    const filters = dateFilters(req.query);
     const params = [];
-    const visibility = await eventVisibility(req.db, req.user, params);
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(500, Math.max(1, Number(req.query.pageSize) || 100));
-    res.json(await listAlertEvents(req.db, dateFilters(req.query), { page, pageSize, visibility, params }));
+    const visible = await eventVisibility(req.db, req.user, params);
+    const page = boundedInt(req.query.page, 1, 1, 100000);
+    const pageSize = boundedInt(req.query.pageSize, 100, 1, 500);
+    res.json(await listAlertEvents(req.db, filters, { page, pageSize, visibility: visible, params }));
   }));
 
   router.post('/alerts/acknowledge', canWrite, asyncHandler(async (req, res) => {
-    const body = validate(noteSchema.extend({ ids: z.array(z.number().int().positive()).min(1, 'Choose at least one alert') }), req.body);
+    const body = validate(noteSchema.extend({ ids: z.array(z.number().int().positive()).min(1, 'Choose at least one alert').max(500, 'Acknowledge at most 500 alerts at a time') }), bodyOf(req));
     const rows = await withTx((tx) => decide(tx, req.user, [...new Set(body.ids)], 'acknowledge', body.note));
     res.json({ rows, acknowledged: rows.length });
   }));
 
   for (const action of ['acknowledge', 'close']) {
     router.post(`/alerts/:id/${action}`, canWrite, asyncHandler(async (req, res) => {
-      const body = validate(noteSchema, req.body || {});
+      const body = validate(noteSchema, bodyOf(req));
       const [row] = await withTx((tx) => decide(tx, req.user, [idOf(req)], action, body.note));
       res.json(row);
     }));

@@ -3,19 +3,24 @@
 import { stringify } from 'csv-stringify/sync';
 import { requireRole } from '../../auth.js';
 import { one } from '../../db.js';
-import { asyncHandler, badRequest, rule } from '../../http.js';
-import { accountsFromRequest, coverageSchema } from '../../lib/coverage.js';
+import { asyncHandler, badRequest, notFound, rule } from '../../http.js';
+import { assertScopeVisible, requireUnrestricted, visibility } from '../../lib/access.js';
+import { audit } from '../../lib/audit.js';
+import { accountsFromRequest, coverageSchema, resolveAccounts } from '../../lib/coverage.js';
 import { addDays, addYears, daysBetween, fyStart, isDate } from '../../lib/dates.js';
+import { downloadHeaders, safeRows } from '../../lib/safeCell.js';
 import { AUDIT_COLUMNS } from './reports.js';
 import {
-  METHOD_LABELS, METHODS, SEGMENT_LEVELS, attribution, bySegment, chartSeries, compositeMonthly, computeReturns, contribution, dailyAudit,
-  defaultMethod, ensurePerformanceParams, periodHistory, periodTable, processingDate, readSeries, riskSummary, runPerformanceBatch,
+  METHOD_LABELS, METHODS, SEGMENT_LEVELS, assertCompositeVisible, attribution, bySegment, chartSeries, compositeMonthly, computeReturns, contribution,
+  dailyAudit, defaultMethod, ensurePerformanceParams, periodHistory, periodTable, processingDate, readSeries, riskSummary, runPerformanceBatch,
 } from './service.js';
 
 export * from './service.js';
 export * as returns from './returns.js';
 
 const MAX_DAYS = 3660;
+const MAX_WEIGHTS = 200;
+const CLIENT_SCOPES = ['account', 'owner', 'family_group'];
 const truthy = (v) => ['true', '1'].includes(String(v));
 const dateOr = (value, name) => {
   if (value === undefined || value === null || value === '') return null;
@@ -44,8 +49,10 @@ const SEGMENT_COLUMNS = [
 
 const text = (name, label, extra = {}) => ({ name, label, type: 'text', ...extra });
 
-async function checkMember(db, data, { existing }) {
+async function checkMember(db, data, { existing, user }) {
   const row = { ...(existing || {}), ...data };
+  // A user limited to some clients may only work on a composite that is theirs (see COMPOSITE_SCOPE).
+  if (row.composite_id) await assertCompositeVisible(db, user, row.composite_id, { orOwnEmpty: true });
   if (row.exit_date && row.exit_date < row.entry_date) {
     throw badRequest('The exit date must not be before the entry date', [{ path: 'exit_date', message: 'Before the entry date' }]);
   }
@@ -57,10 +64,22 @@ async function checkMember(db, data, { existing }) {
   if (clash) throw rule('This account is already a member of the composite for part of that time', [{ path: 'entry_date', message: 'Overlaps another membership' }]);
 }
 
+// Per-client isolation (lib/crud.js `scope`). A composite is a set of client accounts reported as one return, so a
+// user limited to some clients sees a composite only when every member account is theirs (or it is an empty one
+// they created themselves). Members are isolated by their account_id, which lib/crud.js works out by itself.
+const COMPOSITE_SCOPE = {
+  where: (vis, add, alias) => {
+    const accounts = add(vis.accountIds);
+    const member = `select 1 from composite_member cm where cm.composite_id = ${alias}.id`;
+    return `((exists (${member}) and not exists (${member} and not (cm.account_id = any(${accounts}::bigint[]))))
+      or (${alias}.created_by = ${add(vis.userId)} and not exists (${member})))`;
+  },
+};
+
 const resources = [
   {
     name: 'composites', table: 'composite', label: 'Composite', group: 'Portfolio', hidden: true, searchFields: ['code', 'name'], defaultSort: 'code',
-    writeRoles: ['admin', 'operations', 'fund_manager'],
+    writeRoles: ['admin', 'operations', 'fund_manager'], scope: COMPOSITE_SCOPE,
     fields: [
       text('code', 'Code', { required: true, unique: true }), text('name', 'Name', { required: true }),
       { name: 'strategy_id', label: 'Strategy', type: 'ref', resource: 'strategies' },
@@ -89,15 +108,25 @@ function parseWeights(value) {
     try { list = JSON.parse(value); } catch { throw badRequest('benchmark_weights must be a JSON list', [{ path: 'benchmark_weights', message: 'Not valid JSON' }]); }
   }
   if (!Array.isArray(list)) throw badRequest('benchmark_weights must be a list', [{ path: 'benchmark_weights', message: 'Not a list' }]);
-  for (const w of list) {
-    if (!w || typeof w.asset_class_code !== 'string' || !/^\d+(\.\d+)?$/.test(String(w.weight ?? ''))) {
+  if (list.length > MAX_WEIGHTS) throw badRequest(`Give at most ${MAX_WEIGHTS} benchmark weights`, [{ path: 'benchmark_weights', message: 'Too many' }]);
+  const number = (v, re) => (typeof v === 'string' || typeof v === 'number') && re.test(String(v));
+  const blank = (v) => v === undefined || v === null || v === '';
+  // Only the known fields of each entry are passed on, as short text and bounded numbers.
+  return list.map((w) => {
+    if (!w || typeof w !== 'object' || typeof w.asset_class_code !== 'string' || !/^[\w.-]{1,40}$/.test(w.asset_class_code) || !number(w.weight, /^\d{1,9}(\.\d{1,10})?$/)) {
       throw badRequest('Each benchmark weight needs an asset_class_code and a weight', [{ path: 'benchmark_weights', message: 'Needs asset_class_code and weight' }]);
     }
-    if (w.return !== undefined && w.return !== null && w.return !== '' && !/^-?\d+(\.\d+)?$/.test(String(w.return))) {
+    if (!blank(w.return) && !number(w.return, /^-?\d{1,6}(\.\d{1,12})?$/)) {
       throw badRequest('A benchmark return must be a number (a fraction, 0.05 = 5%)', [{ path: 'benchmark_weights', message: 'Bad return' }]);
     }
-  }
-  return list;
+    if (!blank(w.benchmark_id) && !number(w.benchmark_id, /^\d{1,15}$/)) {
+      throw badRequest('benchmark_id is not valid', [{ path: 'benchmark_weights', message: 'Bad benchmark_id' }]);
+    }
+    return {
+      asset_class_code: w.asset_class_code, weight: String(w.weight),
+      ...(blank(w.return) ? {} : { return: String(w.return) }), ...(blank(w.benchmark_id) ? {} : { benchmark_id: Number(w.benchmark_id) }),
+    };
+  });
 }
 
 export default {
@@ -173,7 +202,19 @@ export default {
     router.get('/performance/series', asyncHandler(async (req, res) => {
       const c = await context(req);
       const scope = coverageSchema.parse(req.query);
-      let rows = await readSeries(req.db, scope.scope_kind, scope.scope_id ?? 0, c.from, c.to, c);
+      // What is stored belongs to the scope as a whole. A user limited to some clients reads it only when the whole
+      // scope is theirs: another client's account, owner or family is a 404, and for anything wider (the firm, a
+      // strategy...) the series is worked out from the accounts they may see instead.
+      const vis = await visibility(req.db, req.user);
+      let whole = true;
+      if (vis.restricted) {
+        whole = false;
+        if (CLIENT_SCOPES.includes(scope.scope_kind)) {
+          await assertScopeVisible(req.db, req.user, scope.scope_kind, scope.scope_id, 'Coverage');
+          whole = (await resolveAccounts(req.db, null, scope.scope_kind, scope.scope_id)).every((id) => vis.accountSet.has(id));
+        }
+      }
+      let rows = whole ? await readSeries(req.db, scope.scope_kind, scope.scope_id ?? 0, c.from, c.to, c) : [];
       const stored = rows.length > 0;
       if (!stored) {
         rows = (await dailyAudit(req.db, c.accountIds, c.from, c.to, c)).rows
@@ -187,28 +228,34 @@ export default {
       const c = await context(req);
       const audit = await dailyAudit(req.db, c.accountIds, c.from, c.to, c);
       if (req.query.format === 'csv') {
-        const csv = stringify(audit.rows.map((r) => AUDIT_COLUMNS.map((col) => r[col.key] ?? '')), { header: true, columns: AUDIT_COLUMNS.map((col) => col.label) });
-        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="performance-audit-${c.from}-to-${c.to}.csv"`);
+        // Every cell goes through safeCell (text that would start a formula is neutralised; numbers are left alone).
+        const csv = stringify(safeRows(audit.rows.map((r) => AUDIT_COLUMNS.map((col) => r[col.key] ?? ''))), { header: true, columns: AUDIT_COLUMNS.map((col) => col.label) });
+        res.set(downloadHeaders(`performance-audit-${c.from}-to-${c.to}.csv`, 'text/csv; charset=utf-8'));
         return res.send(csv);
       }
       return res.json({ ...audit, columns: AUDIT_COLUMNS });
     }));
 
     router.get('/performance/composites/:id/returns', asyncHandler(async (req, res) => {
+      if (!/^\d{1,15}$/.test(req.params.id) || Number(req.params.id) <= 0) throw notFound('Composite');
       const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) throw badRequest('Not a composite id');
+      // Every member account must be inside the user's coverage, or the composite answers 404.
+      await assertCompositeVisible(req.db, req.user, id);
       const to = dateOr(req.query.to, 'to') ?? dateOr(req.query.as_of, 'as_of') ?? await processingDate(req.db);
       res.json(await compositeMonthly(req.db, id, dateOr(req.query.from, 'from'), to));
     }));
 
-    router.post('/performance/batch', requireRole('admin', 'operations'), asyncHandler(async (req, res) => {
-      const body = req.body || {};
+    // Rebuilds and stores the series of every active account of the firm: administrators and operations only, and
+    // never a user whose access is limited to some clients.
+    router.post('/performance/batch', requireRole('admin', 'operations'), requireUnrestricted, asyncHandler(async (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
       const to = dateOr(body.to, 'to') ?? await processingDate(req.db);
       const from = dateOr(body.from, 'from') ?? addDays(fyStart(to), -1);
       if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
       if (daysBetween(from, to) > MAX_DAYS) throw badRequest('Run at most ten years at a time', [{ path: 'from', message: 'Range too long' }]);
-      res.json(await runPerformanceBatch(req.db, { from, to, user: req.user }));
+      const result = await runPerformanceBatch(req.db, { from, to, user: req.user });
+      await audit(req.db, req.user, 'job_run', result.job_run_id, 'performance_batch', null, { from, to, status: result.status, accounts: result.accounts });
+      res.json(result);
     }));
   },
 };

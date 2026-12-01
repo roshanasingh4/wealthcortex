@@ -3,14 +3,15 @@
 import { hasRole, requireRole } from '../../auth.js';
 import { withTx } from '../../db.js';
 import { asyncHandler, badRequest, forbidden, notFound } from '../../http.js';
+import { assertUnrestricted, requireUnrestricted, visibility } from '../../lib/access.js';
 import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
 import { registerReport } from '../../lib/reports.js';
 import { businessDate } from '../constraints/service.js';
 import {
-  allocationVsPreference, createOrdersFromRun, deployCash, discardRun, driftReport, getRun, listRuns, previewRebalance, raiseCash, swapSecurity,
+  allocationVsPreference, assertRunVisible, createOrdersFromRun, deployCash, discardRun, driftReport, getRun, listRuns, previewRebalance, raiseCash, swapSecurity,
 } from './rebalance.js';
 import {
-  assignmentBeforeSave, cloneVersion, decideModel, deleteModel, deletePreference, getModel, getPreference, listAssignments, listModels, listPreferences,
+  assignmentBeforeSave, assignmentScope, cloneVersion, decideModel, deleteModel, deletePreference, getModel, getPreference, listAssignments, listModels, listPreferences,
   modelsForAccounts, saveModel, savePreference,
 } from './service.js';
 
@@ -27,11 +28,21 @@ const scopeFields = [
   { name: 'valid_from', label: 'From', type: 'date', required: true },
 ];
 
+// A model is firm-wide: every account assigned to it follows it. Users limited to some clients read models but
+// cannot create, change, delete or decide on them.
+const FIRM_MODEL = 'Models apply across clients, and your access is limited to some of them';
+const firmWideOnly = (db, user) => assertUnrestricted(db, user, FIRM_MODEL);
+const firmWide = Object.assign((req, res, next) => firmWideOnly(req.db, req.user).then(() => next(), next), { unrestrictedOnly: true });
+
 const resources = [
   {
     // The model header as a maker-checker resource, so pending models show in the approvals inbox.
     // Versions and lines are saved through /api/models.
     name: 'model-headers', table: 'model', label: 'Model portfolio', group: 'Trading', hidden: true, approval: true, searchFields: ['code', 'name'], writeRoles: ['admin', ...MODEL_ROLES],
+    scope: false, // reference data: no client in it
+    beforeSave: async (db, data, { user }) => { await firmWideOnly(db, user); return data; },
+    beforeDelete: (db, row, { user }) => firmWideOnly(db, user),
+    beforeDecide: (db, row, { user }) => firmWideOnly(db, user),
     fields: [
       { name: 'code', label: 'Code', type: 'text', required: true, unique: true }, { name: 'name', label: 'Name', type: 'text', required: true },
       { name: 'strategy_id', label: 'Strategy', type: 'ref', resource: 'strategies' },
@@ -43,12 +54,14 @@ const resources = [
   {
     name: 'model-assignments', table: 'model_assignment', label: 'Model assignment', group: 'Trading', hidden: true, labelField: 'valid_from', defaultSort: 'valid_from', writeRoles: ['admin', ...MODEL_ROLES],
     fields: [{ name: 'model_id', label: 'Model', type: 'ref', resource: 'model-headers', required: true }, ...scopeFields],
+    scope: { where: assignmentScope },
     beforeSave: assignmentBeforeSave,
   },
   {
     name: 'allocation-preference-assignments', table: 'allocation_preference_assignment', label: 'Allocation preference assignment', group: 'Trading', hidden: true, labelField: 'valid_from',
     defaultSort: 'valid_from', writeRoles: ['admin', ...MODEL_ROLES, 'relationship_manager'],
     fields: [{ name: 'allocation_preference_id', label: 'Allocation preference', type: 'integer', required: true }, ...scopeFields],
+    scope: { where: assignmentScope },
     beforeSave: assignmentBeforeSave,
   },
 ];
@@ -135,9 +148,13 @@ const idOf = (req, key = 'id') => Number(req.params[key]) || 0;
 const numeric = (req, res, next) => (/^\d+$/.test(req.params.id) ? next() : next('route'));
 const coverageOf = (body) => ({ scope_kind: body?.scope_kind || body?.coverage?.scope_kind || 'firm', scope_id: Number(body?.scope_id ?? body?.coverage?.scope_id) || null });
 
+const MAX_PROPOSALS = 5000;
+const runGuard = asyncHandler(async (req, res, next) => { await assertRunVisible(req.db, req.user, idOf(req)); next(); });
+const checkerOnly = Object.assign((req, res, next) => (hasRole(req.user, 'checker') ? next() : next(forbidden('Only a checker can approve or reject'))), { roles: ['admin', 'checker'] });
+
 function register(router) {
   // ---- allocation preferences ----
-  router.get('/models/preferences', asyncHandler(async (req, res) => res.json(await listPreferences(req.db))));
+  router.get('/models/preferences', asyncHandler(async (req, res) => res.json(await listPreferences(req.db, await visibility(req.db, req.user)))));
   router.post('/models/preferences', requireRole(...MODEL_ROLES, 'relationship_manager'), asyncHandler(async (req, res) => {
     res.status(201).json(await withTx((tx) => savePreference(tx, null, req.body, req.user)));
   }));
@@ -145,9 +162,11 @@ function register(router) {
     const asOf = await businessDate(req.db, req.query.as_of);
     res.json({ as_of: asOf, rows: await allocationVsPreference(req.db, await accountsFromRequest(req.db, req), asOf) });
   }));
-  router.get('/models/preferences/:id', numeric, asyncHandler(async (req, res) => res.json(await getPreference(req.db, idOf(req)))));
+  router.get('/models/preferences/:id', numeric, asyncHandler(async (req, res) => res.json(await getPreference(req.db, idOf(req), await visibility(req.db, req.user)))));
+  // savePreference and deletePreference refuse (403) a preference used by clients outside the user's coverage.
   router.put('/models/preferences/:id', numeric, requireRole(...MODEL_ROLES, 'relationship_manager'), asyncHandler(async (req, res) => {
-    res.json(await withTx((tx) => savePreference(tx, idOf(req), req.body, req.user)));
+    const saved = await withTx((tx) => savePreference(tx, idOf(req), req.body, req.user));
+    res.json(await getPreference(req.db, saved.id, await visibility(req.db, req.user)));
   }));
   router.delete('/models/preferences/:id', numeric, requireRole(...MODEL_ROLES), asyncHandler(async (req, res) => {
     await withTx((tx) => deletePreference(tx, idOf(req), req.user));
@@ -156,7 +175,7 @@ function register(router) {
 
   // ---- models ----
   router.get('/models/assignments', asyncHandler(async (req, res) => {
-    const rows = await listAssignments(req.db, req.query);
+    const rows = await listAssignments(req.db, req.query, await visibility(req.db, req.user));
     res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
   }));
   // The model an account follows and where it stands against it (the account page tab).
@@ -169,44 +188,49 @@ function register(router) {
     res.json({ as_of: asOf, ...row, assigned_via: model?.assigned_via ?? null });
   }));
   router.get('/models', asyncHandler(async (req, res) => {
-    const list = await listModels(req.db, req.query);
+    const list = await listModels(req.db, req.query, await visibility(req.db, req.user));
     res.json(req.query.lookup ? list.rows.map((m) => ({ id: m.id, label: `${m.code} - ${m.name}` })) : list);
   }));
-  router.post('/models', requireRole(...MODEL_ROLES), asyncHandler(async (req, res) => {
+  router.post('/models', requireRole(...MODEL_ROLES), firmWide, asyncHandler(async (req, res) => {
     res.status(201).json(await withTx((tx) => saveModel(tx, null, req.body, req.user)));
   }));
-  router.get('/models/:id', numeric, asyncHandler(async (req, res) => res.json(await getModel(req.db, idOf(req)))));
-  router.put('/models/:id', numeric, requireRole(...MODEL_ROLES), asyncHandler(async (req, res) => {
+  router.get('/models/:id', numeric, asyncHandler(async (req, res) => res.json(await getModel(req.db, idOf(req), await visibility(req.db, req.user)))));
+  router.put('/models/:id', numeric, requireRole(...MODEL_ROLES), firmWide, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => saveModel(tx, idOf(req), req.body, req.user)));
   }));
-  router.delete('/models/:id', numeric, requireRole(...MODEL_ROLES), asyncHandler(async (req, res) => {
+  router.delete('/models/:id', numeric, requireRole(...MODEL_ROLES), firmWide, asyncHandler(async (req, res) => {
     await withTx((tx) => deleteModel(tx, idOf(req), req.user));
     res.status(204).end();
   }));
-  router.post('/models/:id/versions/:versionId/clone', numeric, requireRole(...MODEL_ROLES), asyncHandler(async (req, res) => {
-    res.status(201).json(await withTx((tx) => cloneVersion(tx, idOf(req), idOf(req, 'versionId'), req.body || {}, req.user)));
+  router.post('/models/:id/versions/:versionId/clone', numeric, requireRole(...MODEL_ROLES), firmWide, asyncHandler(async (req, res) => {
+    const body = req.body || {};
+    res.status(201).json(await withTx((tx) => cloneVersion(tx, idOf(req), idOf(req, 'versionId'), { effective_date: body.effective_date, note: body.note }, req.user)));
   }));
   for (const [action, decision] of [['approve', 'approved'], ['reject', 'rejected']]) {
-    router.post(`/models/:id/${action}`, numeric, asyncHandler(async (req, res) => {
-      if (!hasRole(req.user, 'checker')) throw forbidden('Only a checker can approve or reject');
+    router.post(`/models/:id/${action}`, numeric, checkerOnly, firmWide, asyncHandler(async (req, res) => {
       res.json(await withTx((tx) => decideModel(tx, idOf(req), decision, req.body?.reason, req.user)));
     }));
   }
 
   // ---- rebalancing ----
+  // Every rebalance works on the accounts of a coverage the user may see (resolveAccounts), never on more.
   router.post('/rebalance/preview', requireRole(...REBALANCE_ROLES), asyncHandler(async (req, res) => {
     const body = req.body || {};
     const asOf = await businessDate(req.db, body.as_of);
     res.status(201).json(await withTx((tx) => previewRebalance(tx, { coverage: coverageOf(body), as_of: asOf, modelId: body.model_id ? Number(body.model_id) : null, options: body.options || {} }, req.user)));
   }));
-  router.get('/rebalance/runs', asyncHandler(async (req, res) => res.json(await listRuns(req.db, req.query))));
-  router.get('/rebalance/runs/:id', numeric, asyncHandler(async (req, res) => res.json(await getRun(req.db, idOf(req)))));
-  router.post('/rebalance/runs/:id/create-orders', numeric, requireRole(...REBALANCE_ROLES), asyncHandler(async (req, res) => {
+  router.get('/rebalance/runs', asyncHandler(async (req, res) => res.json(await listRuns(req.db, req.query, req.user))));
+  router.get('/rebalance/runs/:id', numeric, runGuard, asyncHandler(async (req, res) => res.json(await getRun(req.db, idOf(req)))));
+  router.post('/rebalance/runs/:id/create-orders', numeric, requireRole(...REBALANCE_ROLES), runGuard, asyncHandler(async (req, res) => {
     const ids = req.body?.proposal_ids;
-    if (ids !== undefined && ids !== null && !Array.isArray(ids)) throw badRequest('proposal_ids must be a list', [{ path: 'proposal_ids', message: 'Must be a list of ids' }]);
+    if (ids !== undefined && ids !== null) {
+      if (!Array.isArray(ids)) throw badRequest('proposal_ids must be a list', [{ path: 'proposal_ids', message: 'Must be a list of ids' }]);
+      if (ids.length > MAX_PROPOSALS) throw badRequest(`Choose at most ${MAX_PROPOSALS} lines at a time`, [{ path: 'proposal_ids', message: `At most ${MAX_PROPOSALS}` }]);
+      if (ids.some((n) => !Number.isSafeInteger(Number(n)) || Number(n) <= 0 || typeof n === 'object')) throw badRequest('proposal_ids must be a list of ids', [{ path: 'proposal_ids', message: 'Not valid' }]);
+    }
     res.status(201).json(await withTx((tx) => createOrdersFromRun(tx, idOf(req), req.user, { proposalIds: ids ?? null })));
   }));
-  router.post('/rebalance/runs/:id/discard', numeric, requireRole(...REBALANCE_ROLES), asyncHandler(async (req, res) => {
+  router.post('/rebalance/runs/:id/discard', numeric, requireRole(...REBALANCE_ROLES), runGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => discardRun(tx, idOf(req), req.user)));
   }));
   router.get('/rebalance/drift', asyncHandler(async (req, res) => {

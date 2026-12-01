@@ -1,10 +1,11 @@
 // Performance reports. Each `run` only shapes what service.js computes.
 
 import { badRequest } from '../../http.js';
-import { addDays, fyStart, isDate } from '../../lib/dates.js';
+import { addDays, daysBetween, fyStart, isDate } from '../../lib/dates.js';
 import { registerReport } from '../../lib/reports.js';
 import {
-  METHOD_LABELS, METHODS, attribution, bySecurity, compositeMonthly, contribution, dailyAudit, periodHistory, periodTable, processingDate, riskSummary,
+  METHOD_LABELS, METHODS, assertCompositeVisible, attribution, bySecurity, compositeMonthly, contribution, dailyAudit, periodHistory, periodTable,
+  processingDate, riskSummary,
 } from './service.js';
 
 const CATEGORY = 'Performance';
@@ -36,6 +37,8 @@ async function range(db, params) {
   const from = params.from || fyStart(to);
   if (!isDate(from) || !isDate(to)) throw badRequest('Give a from and a to date');
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
+  // The same limit as the screens: these reports work day by day over the whole period.
+  if (daysBetween(from, to) > 3660) throw badRequest('Choose a period of at most ten years', [{ path: 'from', message: 'Range too long' }]);
   return { from, to, open: addDays(from, -1) };
 }
 const asOf = async (db, params) => params.as_of || processingDate(db);
@@ -217,16 +220,19 @@ registerReport({
 });
 
 registerReport({
-  code: 'composite-performance', name: 'Composite performance', category: CATEGORY, coverage: false,
+  code: 'composite-performance', name: 'Composite performance', category: CATEGORY, coverage: false, selfScoped: true,
   description: 'Monthly return of a composite with the number of accounts and composite assets',
   params: [
     { name: 'composite_id', label: 'Composite', type: 'ref', resource: 'composites', required: true },
     { name: 'from', label: 'From', type: 'date', help: 'Leave empty to start at the composite inception' },
     toParam,
   ],
-  async run(db, { params }) {
-    if (!params.composite_id) throw badRequest('Choose a composite', [{ path: 'composite_id', message: 'Required' }]);
+  async run(db, { params, user }) {
+    if (!/^\d{1,15}$/.test(String(params.composite_id ?? ''))) throw badRequest('Choose a composite', [{ path: 'composite_id', message: 'Required' }]);
+    // The report has no coverage of its own: the composite must be made of accounts the user may see.
+    await assertCompositeVisible(db, user, Number(params.composite_id));
     const to = params.to || await processingDate(db);
+    if (!isDate(to) || (params.from && !isDate(params.from))) throw badRequest('Give dates as YYYY-MM-DD');
     const c = await compositeMonthly(db, Number(params.composite_id), params.from ? addDays(params.from, -1) : null, to);
     return {
       title: `Composite performance: ${c.composite.name}`, subtitle: c.from ? `${addDays(c.from, 1)} to ${to}` : `Up to ${to}`,

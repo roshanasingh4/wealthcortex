@@ -1,7 +1,8 @@
 // Constraint rules against real portfolios: loading, checking one account, and the batch review.
 
 import { insert, many, one } from '../../db.js';
-import { badRequest, notFound, rule as businessRule } from '../../http.js';
+import { badRequest, forbidden, notFound, rule as businessRule } from '../../http.js';
+import { visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { isDate, today } from '../../lib/dates.js';
 import { D } from '../../lib/money.js';
@@ -25,16 +26,50 @@ const RULE_SQL = `
   from constraint_rule r`;
 
 const withSentence = (r) => ({ ...r, sentence: ruleSentence(r) });
+const own = (object, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(object, key);
+const single = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+const isDecimal = (v) => (typeof v === 'string' || typeof v === 'number') && /^-?\d{1,18}(\.\d{1,10})?$/.test(String(v).trim());
 
-/** Every rule with `scope_label`, `target_label` and `sentence`. Filters: kind, scope_kind, scope_id, active, approval_status. */
-export async function listRules(db, filters = {}) {
+/** Most proposed trades one what-if check takes, and the longest note on a breach decision. */
+export const MAX_TRADES = 200;
+const MAX_NOTE = 2000;
+
+/**
+ * Per-client isolation of a rule. Firm and strategy rules belong to no one client and stay readable; a rule written
+ * for an account or a family group belongs to that client. `add(value)` binds a parameter. This is the CRUD
+ * `scope.where` of the constraint-rules resource and the filter of listRules.
+ */
+export const ruleScope = (vis, add, alias = 't') => `(${alias}.scope_kind in ('firm', 'strategy')
+  or (${alias}.scope_kind = 'account' and ${alias}.scope_id = any(${add(vis.accountIds)}::bigint[]))
+  or (${alias}.scope_kind = 'family_group' and ${alias}.scope_id = any(${add(vis.familyGroupIds)}::bigint[])))`;
+
+/**
+ * A user limited to some clients may write rules for those clients only: 403 for a firm or strategy rule (it
+ * reaches accounts they do not cover) and for an account or family group outside their coverage.
+ */
+export async function assertRuleWritable(db, user, rule) {
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return;
+  const allowed = { account: vis.accountIds, family_group: vis.familyGroupIds };
+  if (!own(allowed, rule.scope_kind) || !allowed[rule.scope_kind].includes(Number(rule.scope_id))) {
+    throw forbidden('This rule reaches clients outside your coverage');
+  }
+}
+
+/**
+ * Every rule with `scope_label`, `target_label` and `sentence`. Filters: kind, scope_kind, scope_id, active,
+ * approval_status. `vis` (from visibility()) leaves out the rules of clients the user may not see.
+ */
+export async function listRules(db, filters = {}, vis = null) {
   const where = [];
   const params = [];
   for (const k of ['kind', 'scope_kind', 'scope_id', 'active', 'approval_status', 'severity']) {
-    if (filters[k] === undefined || filters[k] === null || filters[k] === '') continue;
-    params.push(filters[k]);
+    const value = single(filters[k]);
+    if (value === undefined || value === null || value === '') continue;
+    params.push(value);
     where.push(`r.${k} = $${params.length}`);
   }
+  if (vis?.restricted) where.push(ruleScope(vis, (v) => { params.push(v); return `$${params.length}`; }, 'r'));
   const rows = await many(db, `${RULE_SQL} ${where.length ? `where ${where.join(' and ')}` : ''} order by r.scope_kind, r.kind, r.id`, params);
   return rows.map(withSentence);
 }
@@ -101,18 +136,41 @@ export async function accountContexts(db, accountIds, asOf) {
   return out;
 }
 
-/** Give proposed trades the classification and price the evaluator needs. Unknown securities throw 400. */
+/**
+ * Give proposed trades the classification and price the evaluator needs. Only `security_id`, `side`, `quantity`,
+ * `price` and `value` are read from a trade: the classification (sector, asset class, issuer, type, multiplier,
+ * name) always comes from the security master, so a trade cannot describe itself out of a rule.
+ * Anything malformed, and unknown securities, throw 400.
+ */
 export async function enrichTrades(db, trades, asOf) {
-  if (!trades?.length) return [];
-  const meta = await securityMeta(db, trades.map((t) => t.security_id));
+  if (trades === undefined || trades === null) return [];
+  if (!Array.isArray(trades)) throw badRequest('Proposed trades must be a list', [{ path: 'trades', message: 'Must be a list' }]);
+  if (trades.length > MAX_TRADES) throw badRequest(`Check at most ${MAX_TRADES} trades at a time`, [{ path: 'trades', message: `At most ${MAX_TRADES}` }]);
+  if (!trades.length) return [];
+  const fail = (i, field, message) => badRequest(`Proposed trade ${i + 1}: ${message}`, [{ path: `trades.${i}.${field}`, message }]);
+  const given = (v) => v !== undefined && v !== null && v !== '';
+  const clean = trades.map((t, i) => {
+    if (t === null || typeof t !== 'object' || Array.isArray(t)) throw fail(i, 'security_id', 'Must be a trade');
+    const id = typeof t.security_id === 'string' || typeof t.security_id === 'number' ? Number(t.security_id) : NaN;
+    if (!Number.isSafeInteger(id) || id <= 0) throw fail(i, 'security_id', 'Unknown security');
+    if (t.side !== 'buy' && t.side !== 'sell') throw fail(i, 'side', 'Must be buy or sell');
+    const out = { security_id: id, side: t.side };
+    for (const k of ['quantity', 'price', 'value']) {
+      if (!given(t[k])) continue;
+      if (!isDecimal(t[k]) || D(t[k]).lt(0)) throw fail(i, k, 'Must be a number, zero or more');
+      out[k] = String(t[k]).trim();
+    }
+    if (out.quantity === undefined && out.value === undefined) throw fail(i, 'quantity', 'Give a quantity or a value');
+    return out;
+  });
+  const meta = await securityMeta(db, clean.map((t) => t.security_id));
   const prices = await getPrices(db, [...meta.keys()], asOf);
-  return trades.map((t, i) => {
-    const m = meta.get(Number(t.security_id));
+  return clean.map((t, i) => {
+    const m = meta.get(t.security_id);
     if (!m) throw badRequest('A proposed trade names an unknown security', [{ path: `trades.${i}.security_id`, message: 'Unknown security' }]);
-    if (!['buy', 'sell'].includes(t.side)) throw badRequest('A proposed trade needs a side', [{ path: `trades.${i}.side`, message: 'Must be buy or sell' }]);
     const price = t.price ?? prices.get(m.security_id)?.close ?? null;
-    if (price === null && (t.value === undefined || t.value === null)) throw businessRule(`${m.security_name} has no price, so the trade cannot be valued`);
-    return { ...m, ...t, security_id: m.security_id, price };
+    if (price === null && t.value === undefined) throw businessRule(`${m.security_name} has no price, so the trade cannot be valued`);
+    return { ...m, side: t.side, quantity: t.quantity, value: t.value, price };
   });
 }
 
@@ -197,6 +255,7 @@ export async function reviewAll(db, date, user = null) {
       summary.resolved += 1;
     }
     await db.query("update job_run set status = 'done', finished_at = now(), summary = $2 where id = $1", [job.id, JSON.stringify(summary)]);
+    await audit(db, user, 'job_run', job.id, 'constraint_review', null, summary);
     return { job_run_id: job.id, ...summary };
   } catch (err) {
     await db.query("update job_run set status = 'failed', finished_at = now(), error = $2 where id = $1", [job.id, String(err.message)]).catch(() => {});
@@ -219,7 +278,8 @@ const BREACH_SQL = `
   left join app_user u on u.id = b.approved_by`;
 
 /** Breaches for a set of accounts. Filters: status, context, account_id, rule_id, from, to, page, pageSize. */
-export async function listBreaches(db, accountIds, filters = {}) {
+export async function listBreaches(db, accountIds, rawFilters = {}) {
+  const filters = Object.fromEntries(Object.entries(rawFilters ?? {}).map(([k, v]) => [k, single(v)]));
   const where = ['b.account_id = any($1)'];
   const params = [accountIds];
   const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
@@ -240,7 +300,9 @@ export async function listBreaches(db, accountIds, filters = {}) {
 
 /** Approve an open breach as an exception, or mark a live one resolved. A note is required. */
 export async function decideBreach(db, breachId, action, note, user) {
-  if (!note || !String(note).trim()) throw badRequest('Write a note explaining the decision', [{ path: 'note', message: 'Required' }]);
+  if (!['approve', 'resolve'].includes(action)) throw badRequest('Unknown decision');
+  if (typeof note !== 'string' || !note.trim()) throw badRequest('Write a note explaining the decision', [{ path: 'note', message: 'Required' }]);
+  if (note.length > MAX_NOTE) throw badRequest('The note is too long', [{ path: 'note', message: `At most ${MAX_NOTE} characters` }]);
   const b = await one(db, 'select * from constraint_breach where id = $1 for update', [breachId]);
   if (!b) throw notFound('Breach');
   if (action === 'approve' && b.status !== 'open') throw businessRule('Only an open breach can be approved as an exception');
@@ -252,20 +314,22 @@ export async function decideBreach(db, breachId, action, note, user) {
   return row;
 }
 
+const SCOPE_TABLES = { account: 'account', family_group: 'family_group', strategy: 'strategy' };
+const TARGET_TABLES = { security: 'security', asset_class: 'asset_class', security_type: 'security_type', issuer: 'issuer' };
+
 /** Validate a rule being saved (the CRUD beforeSave hook). Fills `limit_unit`, clears fields the kind does not use. */
 export async function normalizeRule(db, data, existing = null) {
   const r = { scope_kind: 'firm', target_kind: 'none', ...(existing ?? {}), ...data };
   const errors = [];
   const fail = (path, msg) => errors.push({ path, message: msg });
-  const def = RULE_KINDS[r.kind];
+  // Kinds, scopes and targets are looked up as own keys of fixed lists: a name such as "constructor" is just unknown.
+  const def = own(RULE_KINDS, r.kind) ? RULE_KINDS[r.kind] : null;
   if (!def) throw badRequest('Choose what the rule limits', [{ path: 'kind', message: 'Unknown rule kind' }]);
 
   if (r.scope_kind === 'firm') data.scope_id = null;
+  else if (!own(SCOPE_TABLES, r.scope_kind)) throw badRequest('Choose what the rule applies to', [{ path: 'scope_kind', message: 'Must be firm, strategy, family_group or account' }]);
   else if (!r.scope_id) fail('scope_id', 'Choose which one the rule applies to');
-  else {
-    const table = { account: 'account', family_group: 'family_group', strategy: 'strategy' }[r.scope_kind];
-    if (!(await one(db, `select id from ${table} where id = $1`, [r.scope_id]))) fail('scope_id', 'Not found');
-  }
+  else if (!(await one(db, `select id from ${SCOPE_TABLES[r.scope_kind]} where id = $1`, [r.scope_id]))) fail('scope_id', 'Not found');
 
   let targetKind = r.target_kind || 'none';
   if (!def.targets.includes(targetKind)) {
@@ -280,15 +344,16 @@ export async function normalizeRule(db, data, existing = null) {
     else data.target_text = String(r.target_text).trim();
   } else {
     data.target_text = null;
-    const table = { security: 'security', asset_class: 'asset_class', security_type: 'security_type', issuer: 'issuer' }[targetKind];
+    if (!own(TARGET_TABLES, targetKind)) throw badRequest('Some fields are not valid', [{ path: 'target_kind', message: `Must be one of: ${def.targets.join(', ')}` }]);
     if (!r.target_id) fail('target_id', 'Choose the target');
-    else if (table && !(await one(db, `select id from ${table} where id = $1`, [r.target_id]))) fail('target_id', 'Not found');
+    else if (!(await one(db, `select id from ${TARGET_TABLES[targetKind]} where id = $1`, [r.target_id]))) fail('target_id', 'Not found');
   }
 
   if (def.unit === null) { data.limit_value = null; data.limit_unit = null; }
   else {
     data.limit_unit = def.unit;
     if (r.limit_value === null || r.limit_value === undefined || r.limit_value === '') fail('limit_value', 'Required');
+    else if (!isDecimal(r.limit_value)) fail('limit_value', 'Must be a number');
     else if (D(r.limit_value).lt(0)) fail('limit_value', 'Cannot be negative');
     else if (def.unit === 'pct' && D(r.limit_value).gt(100)) fail('limit_value', 'A percentage cannot be more than 100');
     else if (r.kind === 'max_positions' && !D(r.limit_value).isInteger()) fail('limit_value', 'Must be a whole number');

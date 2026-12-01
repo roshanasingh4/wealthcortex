@@ -5,7 +5,19 @@ import { config } from './config.js';
 pg.types.setTypeParser(1082, (v) => v);
 pg.types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
 
-export const pool = new pg.Pool({ ...config.db, max: 10 });
+export const pool = new pg.Pool({
+  ...config.db,
+  max: 10,
+  // PG_STATEMENT_TIMEOUT_MS stops runaway statements (0 = no limit). Long jobs need a generous value.
+  ...(config.statementTimeoutMs ? { statement_timeout: config.statementTimeoutMs } : {}),
+});
+
+// Table and column names are spliced into SQL by insert() and update(); they must be plain identifiers.
+const IDENT = /^[a-z_][a-z0-9_]*$/;
+function assertIdentifiers(table, keys) {
+  if (!IDENT.test(table)) throw new Error('Unsafe table name');
+  for (const k of keys) if (!IDENT.test(k)) throw new Error('Unsafe column name');
+}
 
 /** Run one statement on the pool. */
 export function query(sql, params) {
@@ -43,6 +55,7 @@ export async function many(db, sql, params) {
 /** Insert a plain object into a table and return the row. */
 export async function insert(db, table, data) {
   const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  assertIdentifiers(table, keys);
   if (keys.length === 0) return one(db, `insert into ${table} default values returning *`);
   const cols = keys.map((k) => `"${k}"`).join(', ');
   const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
@@ -52,6 +65,7 @@ export async function insert(db, table, data) {
 /** Update a row by id and return it. */
 export async function update(db, table, id, data) {
   const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  assertIdentifiers(table, keys);
   if (keys.length === 0) return one(db, `select * from ${table} where id = $1`, [id]);
   const sets = keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ');
   return one(db, `update ${table} set ${sets}, updated_at = now() where id = $1 returning *`, [id, ...keys.map((k) => data[k])]);

@@ -12,12 +12,13 @@ const START = '2025-04-01'; // a 365-day span without a leap day follows this da
  * @returns { basis, days, lines, subtotal, tax, total } for a portfolio worth `basis` on every one of `days` days
  */
 export function workedExample(body) {
-  const num = (v) => v !== null && v !== undefined && /^\d+(\.\d+)?$/.test(String(v).trim());
+  const num = (v) => v !== null && v !== undefined && /^\d{1,20}(\.\d{1,10})?$/.test(String(v).trim());
   const days = Number(body.days);
   const details = [];
   if (!num(body.basis)) details.push({ path: 'basis', message: 'Must be a number that is not negative' });
   if (!Number.isInteger(days) || days < 1 || days > 365) details.push({ path: 'days', message: 'Must be between 1 and 365' });
-  const slabs = (Array.isArray(body.slabs) ? body.slabs : []).filter((s) => (s.component ?? 'management') === 'management' && !s.asset_class_id);
+  if (Array.isArray(body.slabs) && body.slabs.length > 200) throw badRequest('The example cannot be worked out from these values', [{ path: 'slabs', message: 'At most 200 slabs' }]);
+  const slabs = (Array.isArray(body.slabs) ? body.slabs : []).filter((s) => s && typeof s === 'object' && (s.component ?? 'management') === 'management' && !s.asset_class_id);
   slabs.forEach((s, i) => {
     if (!num(s.from_value ?? 0)) details.push({ path: `slabs.${i}.from_value`, message: 'Must be a number' });
     if (!num(s.rate_pct)) details.push({ path: `slabs.${i}.rate_pct`, message: 'Must be a number' });

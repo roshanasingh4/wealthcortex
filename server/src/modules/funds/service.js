@@ -4,10 +4,11 @@
 
 import { insert, many, one, update, withTx } from '../../db.js';
 import { badRequest, conflict, forbidden, notFound, rule } from '../../http.js';
+import { accountsVisible, assertAccountVisible, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
-import { getParam } from '../../lib/params.js';
+import { getParam, mayDecideOn } from '../../lib/params.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { valuationAsOf } from '../valuation/service.js';
 import {
@@ -28,16 +29,25 @@ function needDate(value, name) {
   if (!isDate(value)) throw badRequest(`${name} must be a date (YYYY-MM-DD)`, field(name, 'Not a date'));
   return value;
 }
+// Up to 14 digits before the point: what the numeric columns hold, so an absurd figure is a 400 and not a database error.
+const NUMBER = /^\d{1,14}(\.\d{1,10})?$/;
+const isNumber = (value) => (typeof value === 'string' || typeof value === 'number') && NUMBER.test(String(value));
+const note = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 500) : null);
 function needPositive(value, name) {
-  if (value === null || value === undefined || value === '' || !/^\d+(\.\d+)?$/.test(String(value)) || D(value).lte(0)) {
+  if (value === null || value === undefined || value === '' || !isNumber(value) || D(value).lte(0)) {
     throw badRequest(`${name} must be a number greater than zero`, field(name, 'Must be greater than zero'));
   }
   return String(value);
 }
 function optionalAmount(value, name) {
   if (value === null || value === undefined || value === '') return null;
-  if (!/^\d+(\.\d+)?$/.test(String(value))) throw badRequest(`${name} must be a number of zero or more`, field(name, 'Must be zero or more'));
+  if (!isNumber(value)) throw badRequest(`${name} must be a number of zero or more`, field(name, 'Must be zero or more'));
   return String(value);
+}
+function optionalPct(value, name) {
+  const v = optionalAmount(value, name);
+  if (v !== null && D(v).gt(100)) throw badRequest(`${name} cannot be more than 100`, field(name, 'More than 100'));
+  return v;
 }
 
 // ---- funds and classes ----
@@ -49,6 +59,31 @@ export async function getFund(db, id) {
   if (!fund) throw notFound('Fund');
   return fund;
 }
+
+/** Every account a fund is made of: the fund account that holds the assets, and each investor (see fundInvestors). */
+async function fundAccountIds(db, fund) {
+  const investors = await many(db, `
+    select a.id from account a where (a.service_type = 'fund_investor' and a.strategy_id = $2)
+       or a.id in (select investor_account_id from fund_unit_txn where fund_id = $1 and status <> 'cancelled')`, [fund.id, fund.strategy_id]);
+  return [fund.fund_account_id, ...investors.map((r) => r.id)];
+}
+
+/** True when the user may see the fund as a whole: no access rules, or rules that cover the fund account and every investor. */
+export async function fundVisible(db, user, fund) {
+  if (!(await visibility(db, user)).restricted) return true;
+  return accountsVisible(db, user, await fundAccountIds(db, fund));
+}
+
+/**
+ * 404 unless the user may see the fund as a whole. NAV, the register, allotment and distributions are about every
+ * investor at once, so a user limited to some clients gets them only when all of the fund's accounts are theirs.
+ */
+export async function assertFundVisible(db, user, fund, what = 'Fund') {
+  if (!(await fundVisible(db, user, fund))) throw notFound(what);
+}
+
+/** Serialise unit dealing of one fund (transfers, allotment), so two requests cannot both spend the same units. */
+const lockFund = (db, fundId) => db.query('select id from fund where id = $1 for update', [fundId]);
 
 export const listClasses = (db, fundId) => many(db, 'select * from fund_class where fund_id = $1 order by code', [fundId]);
 
@@ -80,9 +115,10 @@ async function resolveClass(db, fund, input) {
   return row.id;
 }
 
-async function investorAccount(db, id, onDate) {
+/** The investor account, checked. An account outside the user's coverage answers exactly like one that does not exist. */
+async function investorAccount(db, id, onDate, user = null) {
   const account = await one(db, 'select id, code, name, service_type, status, inception_date, strategy_id from account where id = $1', [Number(id) || 0]);
-  if (!account) throw badRequest('The investor account does not exist', field('investor_account_id', 'Not found'));
+  if (!account || !(await accountsVisible(db, user, [account.id]))) throw badRequest('The investor account does not exist', field('investor_account_id', 'Not found'));
   if (account.service_type !== 'fund_investor') throw rule('Units can only be held by an account with service type "fund investor"', field('investor_account_id', 'Not a fund investor account'));
   if (account.status !== 'active') throw rule(`Account ${account.code} is ${account.status}`, field('investor_account_id', 'Not active'));
   if (onDate && account.inception_date && onDate < account.inception_date) throw rule(`Account ${account.code} starts on ${account.inception_date}`, field('date', 'Before the account inception date'));
@@ -171,6 +207,8 @@ export async function computeNav(db, fundId, date, user = null) {
   needDate(date, 'date');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, fundId);
+    await assertFundVisible(tx, user, fund);
+    await lockFund(tx, fund.id);
     if (fund.launch_date && date < fund.launch_date) throw rule(`The fund launches on ${fund.launch_date}`, field('date', 'Before the launch date'));
     const published = await one(tx, "select id from fund_nav where fund_id = $1 and date = $2 and status = 'published' limit 1", [fund.id, date]);
     if (published) throw conflict(`The NAV of ${date} is published and cannot be recomputed. Supersede it, with a reason, to record a corrected NAV.`);
@@ -182,6 +220,7 @@ export async function computeNav(db, fundId, date, user = null) {
         ? await update(tx, 'fund_nav', draft.id, { ...values, created_by: user?.id ?? null, updated_by: user?.id ?? null })
         : await insert(tx, 'fund_nav', { fund_id: fund.id, fund_class_id: fig.fund_class_id, date, ...values, status: 'draft', created_by: user?.id ?? null, updated_by: user?.id ?? null }));
     }
+    for (const n of navs) await audit(tx, user, 'fund_nav', n.id, 'compute', null, { fund_id: n.fund_id, fund_class_id: n.fund_class_id, date: n.date, net_assets: n.net_assets, units_outstanding: n.units_outstanding, nav_per_unit: n.nav_per_unit });
     return { fund_id: fund.id, date, navs };
   });
 }
@@ -197,9 +236,11 @@ export async function publishNav(db, navId, user) {
   return inTx(db, async (tx) => {
     const nav = await one(tx, 'select * from fund_nav where id = $1 for update', [Number(navId) || 0]);
     if (!nav) throw notFound('NAV');
+    await assertFundVisible(tx, user, await getFund(tx, nav.fund_id), 'NAV');
     if (nav.status !== 'draft') throw conflict(`This NAV is ${nav.status}. A published NAV cannot be changed; supersede it to record a correction.`);
     if (!mayPublish(user)) throw forbidden('Only a checker or a fund manager can publish a NAV');
-    if (await getParam(tx, 'funds_nav_maker_checker', true) && nav.created_by && nav.created_by === user.id) {
+    // The maker is whoever computed the draft last (computeNav stamps both columns), whatever roles that user holds.
+    if (await getParam(tx, 'funds_nav_maker_checker', true) && !(await mayDecideOn(tx, user, [nav.created_by, nav.updated_by]))) {
       throw forbidden('You computed this NAV, so someone else has to publish it');
     }
     const row = await one(tx, "update fund_nav set status = 'published', published_by = $2, published_at = now(), updated_by = $2, updated_at = now() where id = $1 returning *", [nav.id, user.id]);
@@ -219,9 +260,10 @@ export async function supersedeNav(db, navId, { reason, nav_per_unit: navOverrid
   return inTx(db, async (tx) => {
     const old = await one(tx, 'select * from fund_nav where id = $1 for update', [Number(navId) || 0]);
     if (!old) throw notFound('NAV');
+    const fund = await getFund(tx, old.fund_id);
+    await assertFundVisible(tx, user, fund, 'NAV');
     if (old.status !== 'published') throw rule('Only a published NAV can be superseded');
     if (!mayPublish(user)) throw forbidden('Only a checker or a fund manager can supersede a NAV');
-    const fund = await getFund(tx, old.fund_id);
     const fig = (await navFigures(tx, fund, old.date)).find((x) => (x.fund_class_id ?? 0) === (old.fund_class_id ?? 0));
     const units = fig?.units_outstanding ?? old.units_outstanding;
     const nav = override ?? fig?.nav_per_unit ?? old.nav_per_unit;
@@ -229,7 +271,7 @@ export async function supersedeNav(db, navId, { reason, nav_per_unit: navOverrid
     await tx.query("update fund_nav set status = 'superseded', updated_by = $2, updated_at = now() where id = $1", [old.id, user.id]);
     const row = await insert(tx, 'fund_nav', {
       fund_id: old.fund_id, fund_class_id: old.fund_class_id, date: old.date, net_assets: net, units_outstanding: units, nav_per_unit: nav,
-      status: 'published', published_by: user.id, published_at: new Date(), supersedes_id: old.id, supersede_reason: String(reason).trim(),
+      status: 'published', published_by: user.id, published_at: new Date(), supersedes_id: old.id, supersede_reason: String(reason).trim().slice(0, 1000),
       detail: JSON.stringify({ ...(fig?.detail ?? {}), entered_by_hand: !!override }), created_by: user.id, updated_by: user.id,
     });
     await audit(tx, user, 'fund_nav', row.id, 'supersede', old, row);
@@ -297,24 +339,25 @@ export async function subscribe(db, input, user = null) {
   const date = needDate(input.date, 'date');
   const amount = needPositive(input.amount, 'amount');
   const loadGiven = optionalAmount(input.entry_load, 'entry_load');
-  const loadPct = optionalAmount(input.entry_load_pct, 'entry_load_pct');
+  const loadPct = optionalPct(input.entry_load_pct, 'entry_load_pct');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
     if (fund.status !== 'active') throw rule('This fund is closed');
     if (fund.launch_date && date < fund.launch_date) throw rule(`The fund launches on ${fund.launch_date}`, field('date', 'Before the launch date'));
-    const account = await investorAccount(tx, input.investor_account_id, date);
+    const account = await investorAccount(tx, input.investor_account_id, date, user);
     const classId = await resolveClass(tx, fund, input.class ?? input.fund_class_id);
     const load = loadGiven !== null ? D(loadGiven).toDecimalPlaces(2) : D(amount).times(D(loadPct ?? 0)).div(100).toDecimalPlaces(2);
     if (load.gte(D(amount))) throw badRequest('The entry load must be less than the amount', field('entry_load', 'Too large'));
     const row = await insert(tx, 'fund_unit_txn', {
       fund_id: fund.id, fund_class_id: classId, investor_account_id: account.id, date, kind: 'subscription', amount: f4(amount), entry_load: f4(load),
-      drawdown_payment_id: input.drawdown_payment_id ?? null, narration: input.narration ?? null, status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      drawdown_payment_id: input.drawdown_payment_id ?? null, narration: note(input.narration), status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
     const { txn } = await postTransaction(tx, {
       account_id: fund.fund_account_id, type: 'DEPOSIT', trade_date: date, gross_amount: f4(amount), source: 'system', source_ref: sourceRef(row.id),
       narration: `Subscription from ${account.code} ${account.name}`,
     }, user);
     await tx.query('update fund_unit_txn set cash_txn_id = $2 where id = $1', [row.id, txn.id]);
+    await audit(tx, user, 'fund_unit_txn', row.id, 'subscribe', null, { ...row, cash_txn_id: txn.id });
     return getUnitTxn(tx, row.id);
   });
 }
@@ -332,10 +375,11 @@ export async function redeem(db, input, user = null) {
   const units = hasUnits ? needPositive(input.units, 'units') : null;
   const amount = hasAmount ? needPositive(input.amount, 'amount') : null;
   const exitLoad = optionalAmount(input.exit_load, 'exit_load');
-  const exitLoadPct = optionalAmount(input.exit_load_pct, 'exit_load_pct');
+  const exitLoadPct = optionalPct(input.exit_load_pct, 'exit_load_pct');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
-    const account = await investorAccount(tx, input.investor_account_id, date);
+    const account = await investorAccount(tx, input.investor_account_id, date, user);
+    await lockFund(tx, fund.id);
     const classId = await resolveClass(tx, fund, input.class ?? input.fund_class_id);
     const held = await unitsHeld(tx, fund.id, account.id, classId);
     const queued = await one(tx, `
@@ -354,8 +398,9 @@ export async function redeem(db, input, user = null) {
     const row = await insert(tx, 'fund_unit_txn', {
       fund_id: fund.id, fund_class_id: classId, investor_account_id: account.id, date, kind: 'redemption', amount: amount ? f4(amount) : null,
       requested_units: units ? D(units).toFixed(6) : null, exit_load: exitLoad ? f4(exitLoad) : '0', exit_load_pct: exitLoadPct ?? '0',
-      narration: input.narration ?? null, status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      narration: note(input.narration), status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
+    await audit(tx, user, 'fund_unit_txn', row.id, 'redeem', null, row);
     return getUnitTxn(tx, row.id);
   });
 }
@@ -369,6 +414,8 @@ export async function allotPending(db, fundId, date, user = null) {
   needDate(date, 'date');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, fundId);
+    await assertFundVisible(tx, user, fund);
+    await lockFund(tx, fund.id);
     const pending = await many(tx, `
       select * from fund_unit_txn where fund_id = $1 and status = 'pending' and date <= $2
       order by case kind when 'subscription' then 0 else 1 end, date, id for update`, [fund.id, date]);
@@ -390,6 +437,8 @@ export async function allotPending(db, fundId, date, user = null) {
         if (!t.requested_units && units.gt(held) && units.minus(held).lte(D(1).div(D(10).pow(fund.unit_precision)))) units = held;
         if (units.gt(held)) { skipped.push({ id: t.id, reason: `Only ${held.toFixed(fund.unit_precision)} units are held` }); continue; }
         const pos = await holderPosition(tx, fund.id, t.investor_account_id, t.fund_class_id);
+        const loadOf = D(t.exit_load).gt(0) ? D(t.exit_load) : units.times(D(nav.nav_per_unit)).times(D(t.exit_load_pct)).div(100);
+        if (loadOf.gt(units.times(D(nav.nav_per_unit)).toDecimalPlaces(2))) { skipped.push({ id: t.id, reason: 'The exit load is more than the value redeemed' }); continue; }
         const money = redemptionProceeds(units, nav.nav_per_unit, D(t.exit_load).gt(0) ? { exitLoad: t.exit_load } : { exitLoadPct: t.exit_load_pct });
         const account = await one(tx, 'select code, name from account where id = $1', [t.investor_account_id]);
         let cashId = null;
@@ -405,7 +454,9 @@ export async function allotPending(db, fundId, date, user = null) {
           cost: f4(costOfUnits(pos.units, pos.cost, units)), cash_txn_id: cashId,
         });
       } else continue;
-      allotted.push(await getUnitTxn(tx, t.id));
+      const done = await getUnitTxn(tx, t.id);
+      await audit(tx, user, 'fund_unit_txn', t.id, 'allot', t, done);
+      allotted.push(done);
     }
     return { date, allotted, skipped };
   });
@@ -417,10 +468,11 @@ export async function cancelUnitTxn(db, id, { reason } = {}, user = null) {
   return inTx(db, async (tx) => {
     const t = await one(tx, 'select * from fund_unit_txn where id = $1 for update', [Number(id) || 0]);
     if (!t) throw notFound('Unit transaction');
+    await assertAccountVisible(tx, user, t.investor_account_id, 'Unit transaction');
     if (t.status !== 'pending') throw rule(`This unit transaction is ${t.status}; only a pending one can be cancelled`);
     if (t.cash_txn_id) await reverseTransaction(tx, t.cash_txn_id, user, `Unit transaction cancelled: ${String(reason).trim()}`);
-    await update(tx, 'fund_unit_txn', t.id, { status: 'cancelled', cancel_reason: String(reason).trim(), updated_by: user?.id ?? null });
-    await audit(tx, user, 'fund_unit_txn', t.id, 'cancel', t, { reason });
+    await update(tx, 'fund_unit_txn', t.id, { status: 'cancelled', cancel_reason: String(reason).trim().slice(0, 1000), updated_by: user?.id ?? null });
+    await audit(tx, user, 'fund_unit_txn', t.id, 'cancel', t, { status: 'cancelled', reason: String(reason).trim().slice(0, 1000) });
     return getUnitTxn(tx, t.id);
   });
 }
@@ -437,8 +489,9 @@ export async function transferUnits(db, input, user = null) {
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
     if (Number(input.from_account_id) === Number(input.to_account_id)) throw badRequest('Choose two different investors', field('to_account_id', 'Same as the transferor'));
-    const from = await investorAccount(tx, input.from_account_id, null);
-    const to = await investorAccount(tx, input.to_account_id, date);
+    const from = await investorAccount(tx, input.from_account_id, null, user);
+    const to = await investorAccount(tx, input.to_account_id, date, user);
+    await lockFund(tx, fund.id);
     const classId = await resolveClass(tx, fund, input.class ?? input.fund_class_id);
     const held = await unitsHeld(tx, fund.id, from.id, classId, date);
     const now = await unitsHeld(tx, fund.id, from.id, classId);
@@ -450,12 +503,14 @@ export async function transferUnits(db, input, user = null) {
     const cost = f4(costOfUnits(pos.units, pos.cost, units));
     const common = {
       fund_id: fund.id, fund_class_id: classId, date, nav_date: date, nav_per_unit: nav?.nav_per_unit ?? null, units: D(units).toFixed(6),
-      amount: nav ? holdingValue(units, nav.nav_per_unit) : null, cost, status: 'allotted', narration: input.narration ?? null,
+      amount: nav ? holdingValue(units, nav.nav_per_unit) : null, cost, status: 'allotted', narration: note(input.narration),
       created_by: user?.id ?? null, updated_by: user?.id ?? null,
     };
     const out = await insert(tx, 'fund_unit_txn', { ...common, investor_account_id: from.id, kind: 'transfer_out' });
     const into = await insert(tx, 'fund_unit_txn', { ...common, investor_account_id: to.id, kind: 'transfer_in', pair_id: out.id });
     await tx.query('update fund_unit_txn set pair_id = $2 where id = $1', [out.id, into.id]);
+    await audit(tx, user, 'fund_unit_txn', out.id, 'transfer', null, { ...out, pair_id: into.id, to_account_id: to.id });
+    await audit(tx, user, 'fund_unit_txn', into.id, 'transfer', null, { ...into, from_account_id: from.id });
     return { out: await getUnitTxn(tx, out.id), in: await getUnitTxn(tx, into.id) };
   });
 }
@@ -473,6 +528,7 @@ export async function subscribeFromDrawdownPayment(db, paymentId, user = null, {
     const p = await one(tx, `
       select p.*, d.purpose, d.date as drawdown_date from drawdown_payment p join drawdown d on d.id = p.drawdown_id where p.id = $1 for update of p`, [Number(paymentId) || 0]);
     if (!p) throw notFound('Drawdown payment');
+    await assertAccountVisible(tx, user, p.account_id, 'Drawdown payment');
     if (p.purpose !== 'investment') throw rule(`This drawdown is for ${p.purpose}, not for investment, so it buys no units`);
     const fund = await fundOfInvestor(tx, p.account_id);
     if (!fund) throw rule('This account is not a fund investor in a strategy that has a fund');
@@ -603,10 +659,11 @@ export async function fundSummary(db, fundId) {
 }
 
 /** One line per fund for the list screen. */
-export async function listFunds(db) {
-  const funds = await many(db, 'select id from fund order by name');
+export async function listFunds(db, user = null) {
+  const funds = await many(db, 'select id, strategy_id, fund_account_id from fund order by name');
   const out = [];
   for (const f of funds) {
+    if (!(await fundVisible(db, user, f))) continue;
     const s = await fundSummary(db, f.id);
     out.push({
       ...s.fund, nav_date: s.nav_date, nav_per_unit: s.nav_per_unit, net_assets: s.net_assets, units_outstanding: s.units_outstanding,
@@ -745,11 +802,13 @@ export async function declareDistribution(db, input, user = null) {
   if (!['income', 'capital'].includes(kind)) throw badRequest('kind must be income or capital', field('kind', 'Unknown kind'));
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
+    await assertFundVisible(tx, user, fund);
     const classId = input.class || input.fund_class_id ? await resolveClass(tx, fund, input.class ?? input.fund_class_id) : null;
     const row = await insert(tx, 'fund_distribution', {
       fund_id: fund.id, fund_class_id: classId, record_date: record, payment_date: payment, kind, amount_per_unit: perUnit, tds_rate: tds,
-      notes: input.notes ?? null, status: 'declared', created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      notes: typeof input.notes === 'string' && input.notes.trim() ? input.notes.trim().slice(0, 2000) : null, status: 'declared', created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
+    await audit(tx, user, 'fund_distribution', row.id, 'declare', null, row);
     return getDistribution(tx, row.id);
   });
 }
@@ -785,8 +844,10 @@ export async function payDistribution(db, id, user = null) {
   return inTx(db, async (tx) => {
     const locked = await one(tx, 'select * from fund_distribution where id = $1 for update', [Number(id) || 0]);
     if (!locked) throw notFound('Distribution');
-    if (locked.status !== 'declared') throw rule(`This distribution is ${locked.status}`);
     const fund = await getFund(tx, locked.fund_id);
+    await assertFundVisible(tx, user, fund, 'Distribution');
+    await lockFund(tx, fund.id);
+    if (locked.status !== 'declared') throw rule(`This distribution is ${locked.status}`);
     const payouts = await payoutsFor(tx, fund, locked);
     if (!payouts.length) throw rule(`Nobody held units on the record date ${locked.record_date}`);
     const published = await one(tx, "select 1 from fund_nav where fund_id = $1 and date >= $2 and status = 'published' limit 1", [fund.id, locked.payment_date]);
@@ -808,6 +869,9 @@ export async function payDistribution(db, id, user = null) {
       status: 'paid', total_units: total('units').toFixed(6), total_gross: f4(total('gross')), total_tds: f4(total('tds')), total_net: f4(total('net')),
       paid_by: user?.id ?? null, paid_at: new Date(), updated_by: user?.id ?? null,
     });
+    await audit(tx, user, 'fund_distribution', locked.id, 'pay', { status: locked.status }, {
+      status: 'paid', payouts: payouts.length, total_units: total('units').toFixed(6), total_gross: f4(total('gross')), total_tds: f4(total('tds')), total_net: f4(total('net')),
+    });
     return getDistribution(tx, locked.id);
   });
 }
@@ -817,8 +881,10 @@ export async function cancelDistribution(db, id, user = null) {
   return inTx(db, async (tx) => {
     const d = await one(tx, 'select * from fund_distribution where id = $1 for update', [Number(id) || 0]);
     if (!d) throw notFound('Distribution');
+    await assertFundVisible(tx, user, await getFund(tx, d.fund_id), 'Distribution');
     if (d.status !== 'declared') throw rule(`This distribution is ${d.status}; only a declared one can be cancelled`);
     await update(tx, 'fund_distribution', d.id, { status: 'cancelled', updated_by: user?.id ?? null });
+    await audit(tx, user, 'fund_distribution', d.id, 'cancel', { status: d.status }, { status: 'cancelled' });
     return getDistribution(tx, d.id);
   });
 }

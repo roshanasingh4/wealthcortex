@@ -8,7 +8,11 @@ import { D, Decimal } from '../../lib/money.js';
 /** A price is stale when the latest one is more than this many calendar days before the date. */
 export const STALE_AFTER_DAYS = 5;
 
-const NUMBER = /^-?\d+(\.\d+)?$/;
+// A figure as it is stored: at most 14 digits before the point (numeric(20,6); extra decimals are rounded by the database). Bounded, so that
+// neither the pattern nor the arithmetic is ever run over an arbitrarily long string.
+const NUMBER = /^-?\d{1,14}(\.\d{1,20})?$/;
+export const MAX_SOURCE_LENGTH = 40;
+const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : null);
 
 /**
  * Latest price row on or before `date` (any source), or null.
@@ -41,15 +45,20 @@ export function normalizePrice(input) {
   const securityId = Number(p.security_id);
   if (!Number.isInteger(securityId) || securityId <= 0) details.push({ path: 'security_id', message: 'Required' });
   if (!isDate(p.date)) details.push({ path: 'date', message: 'Must be a date (YYYY-MM-DD)' });
-  const close = p.close === null || p.close === undefined ? '' : String(p.close).trim();
+  const close = scalar(p.close) ?? '';
   if (!NUMBER.test(close)) details.push({ path: 'close', message: 'Must be a number' });
   else if (!D(close).gt(0)) details.push({ path: 'close', message: 'Must be greater than zero' });
   let settle = null;
   if (p.settle !== null && p.settle !== undefined && p.settle !== '') {
-    settle = String(p.settle).trim();
+    settle = scalar(p.settle) ?? '';
     if (!NUMBER.test(settle) || !D(settle).gt(0)) details.push({ path: 'settle', message: 'Must be a number greater than zero' });
   }
-  const source = p.source === null || p.source === undefined || String(p.source).trim() === '' ? 'manual' : String(p.source).trim();
+  let source = 'manual';
+  if (p.source !== null && p.source !== undefined && p.source !== '') {
+    source = scalar(p.source) || 'manual';
+    if (scalar(p.source) === null) details.push({ path: 'source', message: 'Must be text' });
+    else if (source.length > MAX_SOURCE_LENGTH) details.push({ path: 'source', message: `At most ${MAX_SOURCE_LENGTH} characters` });
+  }
   if (details.length) throw badRequest('The price is not valid', details);
   return { security_id: securityId, date: p.date, close, settle, source };
 }

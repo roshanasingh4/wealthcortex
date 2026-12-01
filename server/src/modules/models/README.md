@@ -161,3 +161,36 @@ force on the date), `allocation-vs-preference`.
 - The subscription and redemption workflow that marks accounts for deployment or liquidation is not built
   (deploy cash and raise cash cover the trades).
 - Runs are not restricted by coverage when read by id.
+
+## Access rules
+
+- **Roles.** Model and preference writes: fund_manager, operations (preferences also relationship_manager; deleting
+  one: fund_manager, operations). Approve and reject: checker. Rebalance preview, tools, `create-orders` and
+  `discard`: fund_manager, operations, dealer, relationship_manager. Admin passes every check; a viewer changes nothing.
+- **Models are firm-wide.** A user with access rules (`user_scope`) reads models but cannot create, change, clone,
+  delete or approve one (403), through `/api/models` or the `model-headers` resource. Known gap: rejecting through
+  `POST /api/model-headers/:id/reject` is not blocked for such a user, because the CRUD engine has no hook there.
+- **Assignments** (of a model or an allocation preference) belong to the account or family group they name; an
+  assignment to a strategy spans clients. A limited user sees, creates and changes only assignments inside their
+  coverage (`assignmentScope`, the CRUD `scope.where` of both resources); `listAssignments`, `getModel`, `listModels`,
+  `getPreference` and `listPreferences` take the user's `visibility()` and cut assignments and `assignment_count`
+  down the same way.
+- **Allocation preferences** are shared definitions. A limited user may change or delete one only when every
+  assignment of it is inside their coverage, and an unassigned one only when they created it
+  (`assertPreferenceWritable`, 403).
+- **Rebalance runs.** Every preview and tool works on `resolveAccounts(db, user, ...)`, so a limited user never
+  rebalances more than their clients. A stored run belongs to every account it names (proposals, the per-account
+  summary and the skipped list): a limited user gets it by id, in the list, and for `create-orders` / `discard`
+  only when all of those accounts are theirs; anything else is a 404 (`assertRunVisible`, `listRuns(db, filters, user)`).
+  `proposal_ids` must all be lines of the run in the URL (400 otherwise), at most 5,000.
+- **Maker-checker.** `decideModel` runs on the model row locked `for update` and refuses (403) every maker since
+  the last approval: the last editor, the creator while the model has not been approved since, and everyone with a
+  create, update or clone entry in the audit trail. A clone is audited as `update` so the generic
+  `/api/model-headers/:id/approve` route applies the same rule.
+- **What a caller may set.** Header: `code`, `name`, `strategy_id`, `kind`, `benchmark_id`, `notes`, `active`;
+  per version `effective_date`, `note`, `lines`; per line `line_kind`, `security_id`, `asset_class_id`, `sector`,
+  `weight_pct`, `min_pct`, `max_pct`. At most 200 versions per model and 1,000 lines per version (200 lines per
+  preference). Rebalance options are read as own, named keys only (`normalizeOptions`); `rules`, `charges_pct` and
+  `sides` are never taken from a request.
+- **Audit.** `model`: `create`, `update`, `approve`, `reject`, `delete`. `allocation_preference`: `create`, `update`,
+  `delete`. `rebalance_run`: `create`, `create_orders`, `discard`. Assignments are audited by the CRUD engine.

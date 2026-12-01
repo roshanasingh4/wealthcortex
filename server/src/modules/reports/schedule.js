@@ -2,10 +2,15 @@
 
 import { many, one } from '../../db.js';
 import { publicUser } from '../../auth.js';
-import { generatePackRuns, generateRun } from './store.js';
+import { generatePackRuns, generateRun, publicError } from './store.js';
 import { processingDate } from './runner.js';
 
 export const FREQUENCIES = ['daily', 'weekly', 'monthly', 'quarterly'];
+/** One user may own this many schedules: each is a report (or a pack of them) produced unattended, at most daily. */
+export const MAX_SCHEDULES_PER_USER = 100;
+
+/** A reason for not running a schedule that is ours to show. */
+class ScheduleError extends Error {}
 /** Schedules fire at this hour (UTC) on the days they are due: 01:00 UTC is early morning in India. */
 export const RUN_HOUR_UTC = 1;
 const QUARTER_MONTHS = [0, 3, 6, 9];
@@ -46,8 +51,13 @@ export function nextRunAt(schedule, after = new Date()) {
 
 /**
  * Run every active schedule that is due at `now`, store the files in the library, set last_run_at and next_run_at,
- * and record one job_run row. A schedule runs as the user who owns it (run_as), so coverage limits and report
- * roles apply exactly as if that user had run it.
+ * and record one job_run row.
+ *
+ * A schedule runs as the user who owns it (run_as), never as whoever triggered this function. The owner is read
+ * again at that moment: an inactive owner stops the schedule from producing anything, and the owner's roles and
+ * access rules as they are now decide which reports may run and which accounts they cover (a report the owner
+ * may no longer run fails; an owner cut down to some clients gets those clients only).
+ * Each schedule is claimed (its next_run_at moved on) before it runs, so two runners never produce it twice.
  * @returns { job_run_id, due, succeeded, failed, runs: [{ schedule_id, name, status, run_ids, error }] }
  */
 export async function runDueSchedules(db, now = new Date(), user = null) {
@@ -59,10 +69,13 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
   const runs = [];
   try {
     for (const s of due) {
+      const next = nextRunAt(s, now);
+      const claimed = await one(db, 'update report_schedule set next_run_at = $2 where id = $1 and active and (next_run_at is null or next_run_at <= $3) returning id', [s.id, next, now]);
+      if (!claimed) continue; // another runner took it, or it was paused or deleted a moment ago
       const entry = { schedule_id: s.id, name: s.name, status: 'done', run_ids: [], error: null };
       try {
         const owner = s.run_as ? await one(db, 'select * from app_user where id = $1 and active', [s.run_as]) : null;
-        if (!owner) throw new Error('The user this schedule runs as no longer exists or is inactive');
+        if (!owner) throw new ScheduleError('The user this schedule runs as no longer exists or is inactive');
         const runAs = publicUser(owner);
         const coverage = { scope_kind: s.scope_kind, scope_id: s.scope_id };
         if (s.report_pack_id) {
@@ -73,17 +86,18 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
         }
       } catch (err) {
         entry.status = 'failed';
-        entry.error = err.message;
+        entry.error = err instanceof ScheduleError ? err.message : publicError(err);
+        if (!(err instanceof ScheduleError) && !err?.status) console.error(`report schedule ${s.id}: ${err?.stack || err}`);
       }
-      await db.query('update report_schedule set last_run_at = $2, last_status = $3, last_error = $4, next_run_at = $5, updated_at = now() where id = $1',
-        [s.id, now, entry.status, entry.error, nextRunAt(s, now)]);
+      await db.query('update report_schedule set last_run_at = $2, last_status = $3, last_error = $4, updated_at = now() where id = $1',
+        [s.id, now, entry.status, entry.error]);
       runs.push(entry);
     }
-    const summary = { due: due.length, succeeded: runs.filter((r) => r.status === 'done').length, failed: runs.filter((r) => r.status === 'failed').length, runs };
+    const summary = { due: runs.length, succeeded: runs.filter((r) => r.status === 'done').length, failed: runs.filter((r) => r.status === 'failed').length, runs };
     await db.query("update job_run set status = 'done', finished_at = now(), summary = $2, updated_at = now() where id = $1", [job.id, JSON.stringify(summary)]);
     return { job_run_id: job.id, ...summary };
   } catch (err) {
-    await db.query("update job_run set status = 'failed', finished_at = now(), error = $2, updated_at = now() where id = $1", [job.id, err.message]);
+    await db.query("update job_run set status = 'failed', finished_at = now(), error = $2, updated_at = now() where id = $1", [job.id, publicError(err)]);
     throw err;
   }
 }

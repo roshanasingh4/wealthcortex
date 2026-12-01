@@ -8,15 +8,18 @@ import { hasRole } from '../../auth.js';
 import { many, one, pool, withTx } from '../../db.js';
 import { HttpError, badRequest, conflict, forbidden, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { resolveAccounts } from '../../lib/coverage.js';
+import { visibility } from '../../lib/coverage.js';
 import { D } from '../../lib/money.js';
-import { getParam } from '../../lib/params.js';
-import { readFile } from './files.js';
+import { mayDecideOn } from '../../lib/params.js';
+import { safeFileName, safeRows } from '../../lib/safeCell.js';
+import { mask } from '../../lib/sensitive.js';
+import { DELIMITERS, readFile } from './files.js';
 import { LOOKUPS, loadLookups, resolveCode } from './lookups.js';
 import { ParseError, matchHeaders, parseValue } from './parse.js';
 import { allTemplates, getTemplate, publicColumn } from './templates/registry.js';
 
 export const ROW_CHUNK = 1000;
+const MAX_CELL_LENGTH = 2000;
 const STANDING = "('deleted', 'rejected', 'failed')";
 const EDITABLE = ['uploaded', 'validated'];
 
@@ -39,7 +42,10 @@ export function describeError(err) {
   if (err?.code === '23505') return [{ path: '', message: 'A record with the same unique value already exists' }];
   if (err?.code === '23503') return [{ path: '', message: 'This row refers to a record that does not exist, or is referred to by another record' }];
   if (err?.code === '23514') return [{ path: '', message: 'A value is outside the allowed set' }];
-  return [{ path: '', message: err?.message || 'Unexpected error' }];
+  // Anything else raised by the database (it carries a five-character SQLSTATE) is described without its own
+  // text, which can name tables, constraints and other rows' values.
+  if (typeof err?.code === 'string' && /^[0-9A-Z]{5}$/.test(err.code)) return [{ path: '', message: 'The database refused this row' }];
+  return [{ path: '', message: String(err?.message || 'Unexpected error').slice(0, 500) }];
 }
 
 // ---------------------------------------------------------------- templates
@@ -100,11 +106,10 @@ export function sampleCsv(code) {
 // ---------------------------------------------------------------- validation
 
 async function makeCtx(db, handler, batch, user) {
-  let allowedAccounts = null;
-  if (user?.id) {
-    const scoped = await one(db, 'select 1 as x from user_scope where user_id = $1 limit 1', [user.id]);
-    if (scoped) allowedAccounts = new Set(await resolveAccounts(db, user, 'firm'));
-  }
+  // The routes refuse users whose access is limited to some clients; this is the second line of defence for
+  // callers that use the service directly.
+  const vis = await visibility(db, user);
+  const allowedAccounts = vis.restricted ? new Set(vis.accountIds) : null;
   const ctx = {
     db, user, batch, handler,
     options: batch.options || {},
@@ -233,15 +238,56 @@ async function refreshCounts(db, batchId) {
 
 // ---------------------------------------------------------------- reading a file
 
+export const MAX_JSON_FIELD = 64 * 1024;
+export const MAX_MAPPING_ENTRIES = 500;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * A `mapping` or `options` field of an upload: JSON text (or an object already parsed from a JSON body) that must
+ * be one flat, plain object of bounded size. Keys that could reach an object's prototype are refused.
+ */
 function parseJsonField(value, name) {
   if (isBlank(value)) return null;
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    throw badRequest(`${name} is not valid JSON`, [{ path: name, message: 'Not valid JSON' }]);
+  const fail = (message) => badRequest(`${name} is not valid`, [{ path: name, message }]);
+  let parsed = value;
+  if (typeof value === 'string') {
+    if (value.length > MAX_JSON_FIELD) throw fail('Too long');
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      throw badRequest(`${name} is not valid JSON`, [{ path: name, message: 'Not valid JSON' }]);
+    }
   }
+  if (parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) throw fail('Must be an object');
+  const entries = Object.entries(parsed);
+  if (entries.length > MAX_MAPPING_ENTRIES) throw fail('Too many entries');
+  const out = {};
+  for (const [k, v] of entries) {
+    if (UNSAFE_KEYS.has(k) || k.length > 200) throw fail('Has a key that is not allowed');
+    if (v !== null && typeof v === 'object') throw fail('Values must be text, numbers or true/false');
+    if (typeof v === 'string' && v.length > 200) throw fail('Has a value that is too long');
+    out[k] = v;
+  }
+  return out;
 }
+
+/** The upload options this framework understands; anything else in the field is dropped. */
+function cleanOptions(value) {
+  const o = parseJsonField(value, 'options') || {};
+  const out = {};
+  if (typeof o.sheet === 'string' && o.sheet.trim()) out.sheet = o.sheet.trim().slice(0, 100);
+  if (typeof o.delimiter === 'string' && o.delimiter !== '') {
+    if (!DELIMITERS.includes(o.delimiter)) throw badRequest('options is not valid', [{ path: 'options.delimiter', message: 'Must be a comma, semicolon, tab or |' }]);
+    out.delimiter = o.delimiter;
+  }
+  if (o.force === true || o.force === 'true') out.force = true;
+  if (o.dry_run === false || o.dry_run === 'false') out.dry_run = false;
+  return out;
+}
+
+/** The name of an uploaded file as it is stored and shown: no path, no control characters, no quotes. */
+export const cleanFileName = (name) => (isBlank(name) ? null : safeFileName(String(name).split(/[\\/]/).pop(), 'upload'));
 
 async function resolveMapping(db, handler, headers, { mapping, mapping_id }) {
   let explicit = parseJsonField(mapping, 'mapping');
@@ -270,8 +316,9 @@ const hashOf = (buffer) => crypto.createHash('sha256').update(buffer).digest('he
  */
 export async function inspectFile(db, { template_code, file_name, buffer, mapping, mapping_id, options }) {
   const handler = handlerFor(template_code);
-  const opts = parseJsonField(options, 'options') || {};
-  const { headers, rows } = await readFile(buffer, file_name, { sheet: opts.sheet, delimiter: opts.delimiter });
+  const opts = cleanOptions(options);
+  file_name = cleanFileName(file_name);
+  const { headers, rows } = await readFile(buffer, file_name ?? '', { sheet: opts.sheet, delimiter: opts.delimiter });
   const matched = await resolveMapping(db, handler, headers, { mapping, mapping_id });
   const unavailable = handler.available ? await handler.available(db) : null;
   return {
@@ -297,10 +344,11 @@ export async function createBatch(db, input, user) {
   const handler = handlerFor(input.template_code);
   const unavailable = handler.available ? await handler.available(db) : null;
   if (unavailable) throw rule(unavailable);
-  const options = parseJsonField(input.options, 'options') || {};
-  const force = options.force === true || options.force === 'true';
+  const options = cleanOptions(input.options);
+  const force = options.force === true;
   delete options.force;
   if (force && !user?.roles?.includes('admin')) throw forbidden('Only an administrator can load the same file again');
+  input = { ...input, file_name: cleanFileName(input.file_name) };
 
   const hash = hashOf(input.buffer);
   const earlier = await earlierBatch(db, handler.code, hash);
@@ -311,7 +359,7 @@ export async function createBatch(db, input, user) {
     );
   }
 
-  const { headers, rows } = await readFile(input.buffer, input.file_name, { sheet: options.sheet, delimiter: options.delimiter });
+  const { headers, rows } = await readFile(input.buffer, input.file_name ?? '', { sheet: options.sheet, delimiter: options.delimiter });
   if (!rows.length) throw badRequest('The file has headings but no rows', [{ path: 'file', message: 'No rows' }]);
   const matched = await resolveMapping(db, handler, headers, input);
   if (matched.missing_required.length) {
@@ -368,7 +416,9 @@ export async function revalidateBatch(db, id, user) {
   await validateRows(ctx, rows);
   await updateRows(db, rows.map((r) => ({ ...r, created_ref: null })), user);
   await db.query("update import_batch set status = 'validated' where id = $1", [batch.id]);
-  return refreshCounts(db, batch.id);
+  const updated = await refreshCounts(db, batch.id);
+  await audit(db, user, 'import_batch', batch.id, 'revalidate', { valid_rows: batch.valid_rows, error_rows: batch.error_rows }, { valid_rows: updated.valid_rows, error_rows: updated.error_rows });
+  return updated;
 }
 
 /** Correct cells of one row (`values` is { column key: text }) and validate that row again. */
@@ -378,8 +428,11 @@ export async function updateRow(db, rowId, values, user) {
   let batch = await lockBatch(db, found.batch_id);
   expectStatus(batch, EDITABLE, 'corrected');
   const handler = handlerFor(batch.template_code);
-  const row = await one(db, 'select id, row_no, raw, status from import_row where id = $1 for update', [Number(rowId)]);
+  const row = await one(db, 'select id, row_no, raw, status from import_row where id = $1 and batch_id = $2 for update', [Number(rowId), batch.id]);
+  if (!row) throw notFound('Import row');
   if (!values || typeof values !== 'object' || Array.isArray(values)) throw badRequest('Send the corrected values as { values: { field: text } }', [{ path: 'values', message: 'Required' }]);
+  const before = {};
+  const after = {};
 
   const keyToHeader = invert(batch.mapping);
   const headers = [...batch.headers];
@@ -396,7 +449,12 @@ export async function updateRow(db, rowId, values, user) {
       mapping[heading] = key;
       keyToHeader[key] = heading;
     }
-    row.raw[heading] = isBlank(value) ? '' : String(value).trim();
+    if (value !== null && typeof value === 'object') throw badRequest('Send each corrected value as text', [{ path: key, message: 'Must be text' }]);
+    const text = isBlank(value) ? '' : String(value).trim();
+    if (text.length > MAX_CELL_LENGTH) throw badRequest('A corrected value is too long', [{ path: key, message: `At most ${MAX_CELL_LENGTH} characters` }]);
+    before[key] = row.raw[heading] ?? '';
+    after[key] = text;
+    row.raw[heading] = text;
   }
   if (headers.length !== batch.headers.length || Object.keys(mapping).length !== Object.keys(batch.mapping).length) {
     batch = await one(db, 'update import_batch set headers = $2::jsonb, mapping = $3::jsonb where id = $1 returning *', [batch.id, JSON.stringify(headers), JSON.stringify(mapping)]);
@@ -406,6 +464,8 @@ export async function updateRow(db, rowId, values, user) {
   await db.query('update import_row set raw = $2::jsonb where id = $1', [row.id, JSON.stringify(row.raw)]);
   await updateRows(db, [{ ...row, created_ref: null }], user);
   batch = await refreshCounts(db, batch.id);
+  // Whoever corrects a row becomes one of the batch's makers (see makersOf): the correction is on record.
+  await audit(db, user, 'import_batch', batch.id, 'update_row', { row_no: row.row_no, ...before }, { row_no: row.row_no, ...after });
   return { row: await one(db, 'select * from import_row where id = $1', [row.id]), batch };
 }
 
@@ -422,11 +482,27 @@ export async function submitBatch(db, id, user) {
   return updated;
 }
 
+/** Everyone whose work is in the batch: who uploaded it and who corrected any of its rows. */
+async function makersOf(db, batch) {
+  const editors = await many(
+    db,
+    "select distinct user_id from audit_log where entity = 'import_batch' and entity_id = $1 and action in ('upload', 'update_row') and user_id is not null",
+    [batch.id],
+  );
+  return [batch.uploaded_by, batch.created_by, ...editors.map((e) => e.user_id)];
+}
+
+/**
+ * Maker-checker for a batch. Call with the batch row locked (lockBatch) and its status already checked.
+ * A checker may not decide on a batch they uploaded or corrected, whatever other roles they hold, unless the
+ * firm has switched `allow_self_approval` on.
+ */
 async function assertChecker(db, batch, user) {
-  if (!hasRole(user, 'checker')) throw forbidden('Only a checker can approve or reject an import batch');
-  if (batch.uploaded_by === user.id && !(await getParam(db, 'allow_self_approval', false))) {
-    throw forbidden('You uploaded this batch, so someone else has to approve or reject it');
-  }
+  if (!user?.id || !hasRole(user, 'checker')) throw forbidden('Only a checker can approve or reject an import batch');
+  if (await mayDecideOn(db, user, await makersOf(db, batch))) return;
+  throw forbidden(Number(batch.uploaded_by) === Number(user.id)
+    ? 'You uploaded this batch, so someone else has to approve or reject it'
+    : 'You corrected rows of this batch, so someone else has to approve or reject it');
 }
 
 /** pending_approval -> approved. Checker or admin, and not the person who uploaded it. */
@@ -448,7 +524,7 @@ export async function rejectBatch(db, id, reason, user) {
   const updated = await one(
     db,
     "update import_batch set status = 'rejected', rejected_by = $2, rejected_at = now(), rejection_reason = $3, updated_at = now(), updated_by = $2 where id = $1 returning *",
-    [batch.id, user.id, String(reason).trim()],
+    [batch.id, user.id, String(reason).trim().slice(0, 1000)],
   );
   await audit(db, user, 'import_batch', batch.id, 'reject', { status: batch.status }, { status: updated.status, reason: updated.rejection_reason });
   return updated;
@@ -524,8 +600,9 @@ export async function postBatch(id, user) {
     );
     return posted;
   } catch (err) {
-    const message = err?.message || 'Posting failed';
+    const message = describeError(err).map((e) => e.message).join('; ') || 'Posting failed';
     await pool.query("update import_batch set status = 'failed', error = $2, updated_at = now() where id = $1", [batch.id, message]);
+    await audit(pool, user, 'import_batch', batch.id, 'post_failed', null, { error: message }).catch(() => {});
     await pool.query("update job_run set status = 'failed', finished_at = now(), error = $2, updated_at = now() where id = $1", [job.id, message]);
     throw err;
   }
@@ -621,7 +698,7 @@ export async function listBatches(db, filters = {}) {
   if (filters.uploaded_by) where.push(`b.uploaded_by = ${add(Number(filters.uploaded_by) || 0)}`);
   if (filters.from) where.push(`b.uploaded_at >= ${add(filters.from)}::date`);
   if (filters.to) where.push(`b.uploaded_at < ${add(filters.to)}::date + 1`);
-  if (filters.q) where.push(`b.file_name ilike ${add(`%${filters.q}%`)}`);
+  if (filters.q) where.push(`b.file_name ilike ${add(`%${String(filters.q).slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`)}`);
   const w = where.length ? `where ${where.join(' and ')}` : '';
   const page = Math.max(1, Number(filters.page) || 1);
   const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
@@ -631,15 +708,45 @@ export async function listBatches(db, filters = {}) {
 }
 
 /** One batch with names, its template's columns and the first rows that have errors. */
-export async function getBatch(db, id) {
+export async function getBatch(db, id, user = null) {
   const batch = await one(db, `${BATCH_SELECT} where b.id = $1`, [Number(id) || 0]);
   if (!batch) throw notFound('Import batch');
   const handler = getTemplate(batch.template_code);
   const first_errors = await many(db, "select id, row_no, errors from import_row where batch_id = $1 and status = 'error' order by row_no limit 20", [batch.id]);
-  return { ...shapeBatch(batch), columns: handler ? handler.columns.map(publicColumn) : [], first_errors };
+  const hide = hiddenColumns(handler, user);
+  return { ...shapeBatch(batch), columns: handler ? handler.columns.map(publicColumn) : [], first_errors: first_errors.map((r) => maskRow(batch, hide, r)) };
 }
 
-export async function listRows(db, batchId, { status, page: p, pageSize: ps } = {}) {
+// Template columns that hold personal or financial identifiers. Uploaded rows keep them as they were in the file
+// (the people who load and approve a batch have to read them); everyone else gets them masked.
+const SENSITIVE_KEYS = new Set(['tax_id', 'date_of_birth', 'account_no', 'client_id', 'kyc_ref']);
+const SENSITIVE_LOOKUPS = new Set(['account_or_bank', 'account_or_custody']);
+const FULL_VALUE_ROLES = ['operations', 'checker'];
+
+/** Keys of the template's sensitive columns when this user must not see them in full; `user` null means a trusted caller. */
+function hiddenColumns(handler, user) {
+  if (!user || hasRole(user, ...FULL_VALUE_ROLES)) return [];
+  return (handler?.columns || []).filter((c) => SENSITIVE_KEYS.has(c.key) || SENSITIVE_LOOKUPS.has(c.lookup)).map((c) => c.key);
+}
+
+function maskRow(batch, keys, row) {
+  if (!keys.length) return row;
+  const keyToHeader = invert(batch.mapping);
+  const out = { ...row };
+  if (row.raw) out.raw = { ...row.raw };
+  if (row.parsed) out.parsed = { ...row.parsed };
+  for (const key of keys) {
+    const heading = keyToHeader[key];
+    if (out.raw && heading !== undefined && Object.prototype.hasOwnProperty.call(out.raw, heading)) out.raw[heading] = mask(out.raw[heading]);
+    if (out.parsed && !isBlank(out.parsed[key])) out.parsed[key] = mask(out.parsed[key]);
+  }
+  // Messages repeat the value they complain about; what a posted row replaced is the full record before it.
+  if (Array.isArray(row.errors)) out.errors = row.errors.map((e) => (keys.includes(e.path) ? { ...e, message: String(e.message).replace(/"[^"]*"/g, '"..."') } : e));
+  if (row.created_ref?.before) out.created_ref = { ...row.created_ref, before: undefined };
+  return out;
+}
+
+export async function listRows(db, batchId, { status, page: p, pageSize: ps } = {}, user = null) {
   const params = [Number(batchId) || 0];
   let w = 'where batch_id = $1';
   if (status) {
@@ -650,22 +757,32 @@ export async function listRows(db, batchId, { status, page: p, pageSize: ps } = 
   const pageSize = Math.min(500, Math.max(1, Number(ps) || 50));
   const total = (await one(db, `select count(*)::int as n from import_row ${w}`, params)).n;
   const rows = await many(db, `select id, batch_id, row_no, raw, parsed, status, errors, created_ref from import_row ${w} order by row_no limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
+  let hide = [];
+  if (user && rows.length) {
+    const batch = await one(db, 'select template_code, mapping from import_batch where id = $1', [params[0]]);
+    hide = batch ? hiddenColumns(getTemplate(batch.template_code), user) : [];
+    if (hide.length) return { rows: rows.map((r) => maskRow(batch, hide, r)), total, page, pageSize };
+  }
   return { rows, total, page, pageSize };
 }
 
 /** The rows that have errors, as they were in the file, plus an Errors column. */
-export async function errorsCsv(db, batchId) {
+export async function errorsCsv(db, batchId, user = null) {
   const batch = await one(db, 'select * from import_batch where id = $1', [Number(batchId) || 0]);
   if (!batch) throw notFound('Import batch');
   const handler = getTemplate(batch.template_code);
   const labels = new Map((handler?.columns || []).map((c) => [c.key, c.label]));
   const rows = await many(db, "select raw, errors from import_row where batch_id = $1 and status = 'error' order by row_no", [batch.id]);
+  const hide = hiddenColumns(handler, user);
   const lines = [[...batch.headers, 'Errors']];
-  for (const r of rows) {
+  for (const stored of rows) {
+    const r = maskRow(batch, hide, stored);
     const text = (r.errors || []).filter((e) => !e.warning).map((e) => (e.path && labels.has(e.path) ? `${labels.get(e.path)}: ${e.message}` : e.message)).join('; ');
-    lines.push([...batch.headers.map((h) => r.raw[h] ?? ''), text]);
+    lines.push([...batch.headers.map((h) => (Object.prototype.hasOwnProperty.call(r.raw, h) ? r.raw[h] ?? '' : '')), text]);
   }
-  return stringify(lines);
+  // Every cell here was typed by whoever made the file. Text that a spreadsheet would run as a formula is
+  // neutralised; plain numbers, negative ones included, are left as they were.
+  return stringify(safeRows(lines));
 }
 
 // ---------------------------------------------------------------- saved mappings
@@ -683,6 +800,7 @@ function cleanMapping(handler, mapping) {
   const out = {};
   for (const [heading, key] of Object.entries(m)) {
     if (isBlank(key)) out[heading] = '';
+    else if (typeof key !== 'string') throw badRequest('Send the mapping as { "heading": "field" }', [{ path: 'mapping', message: 'Field names must be text' }]);
     else if (!keys.has(key)) throw badRequest(`This template has no field called "${key}"`, [{ path: 'mapping', message: `Unknown field ${key}` }]);
     else out[heading] = key;
   }
@@ -692,28 +810,35 @@ function cleanMapping(handler, mapping) {
 /** Save a mapping under a name. Saving under a name that exists replaces it. */
 export async function saveMapping(db, { template_code, name, mapping }, user) {
   const handler = handlerFor(template_code);
-  if (isBlank(name) || !String(name).trim()) throw badRequest('Give the mapping a name', [{ path: 'name', message: 'Required' }]);
-  return one(
+  if (isBlank(name) || typeof name === 'object' || !String(name).trim()) throw badRequest('Give the mapping a name', [{ path: 'name', message: 'Required' }]);
+  if (String(name).trim().length > 120) throw badRequest('The name is too long', [{ path: 'name', message: 'At most 120 characters' }]);
+  const saved = await one(
     db,
     `insert into import_mapping (template_code, name, mapping, created_by, updated_by) values ($1, $2, $3::jsonb, $4, $4)
      on conflict (template_code, lower(name)) do update set mapping = excluded.mapping, name = excluded.name, updated_at = now(), updated_by = excluded.updated_by
      returning *`,
     [handler.code, String(name).trim(), JSON.stringify(cleanMapping(handler, mapping)), user?.id ?? null],
   );
+  await audit(db, user, 'import_mapping', saved.id, 'save', null, { template_code: saved.template_code, name: saved.name, mapping: saved.mapping });
+  return saved;
 }
 
 export async function updateMapping(db, id, { name, mapping }, user) {
   const existing = await one(db, 'select * from import_mapping where id = $1', [Number(id) || 0]);
   if (!existing) throw notFound('Saved mapping');
   const handler = handlerFor(existing.template_code);
-  return one(
+  if (!isBlank(name) && (typeof name === 'object' || String(name).trim().length > 120)) throw badRequest('The name is not valid', [{ path: 'name', message: 'At most 120 characters of text' }]);
+  const updated = await one(
     db,
     'update import_mapping set name = $2, mapping = $3::jsonb, updated_at = now(), updated_by = $4 where id = $1 returning *',
     [existing.id, isBlank(name) ? existing.name : String(name).trim(), JSON.stringify(mapping === undefined ? existing.mapping : cleanMapping(handler, mapping)), user?.id ?? null],
   );
+  await audit(db, user, 'import_mapping', existing.id, 'update', { name: existing.name, mapping: existing.mapping }, { name: updated.name, mapping: updated.mapping });
+  return updated;
 }
 
-export async function deleteMapping(db, id) {
-  const { rowCount } = await db.query('delete from import_mapping where id = $1', [Number(id) || 0]);
-  if (!rowCount) throw notFound('Saved mapping');
+export async function deleteMapping(db, id, user = null) {
+  const existing = await one(db, 'delete from import_mapping where id = $1 returning *', [Number(id) || 0]);
+  if (!existing) throw notFound('Saved mapping');
+  await audit(db, user, 'import_mapping', existing.id, 'delete', { template_code: existing.template_code, name: existing.name, mapping: existing.mapping }, null);
 }

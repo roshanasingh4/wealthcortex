@@ -19,7 +19,7 @@ takes about 20 seconds on a laptop.
 |---|---|---|
 | `SEED_AS_OF` | the last business day before today | The date the demo "is at": the firm's processing date, the last price date, the end of every history. Everything else is derived from it |
 | `SEED_PROFILE` | `full` | `full`, or `tiny` (3 accounts, 8 listed equities plus one of each other instrument, 3 months; used by the test). `--profile=tiny` does the same |
-| `SEED_PASSWORD` | `demo-password` | Password of every demo sign-in. Printed in the summary |
+| `SEED_PASSWORD` | `demo-password` | Password of every demo sign-in. The default is printed in the summary with a warning; a password you set is not printed. With `NODE_ENV=production` the seeder refuses to run unless `--allow-production` is passed and `SEED_PASSWORD` is set to a strong password of your own |
 | `SEED_NUMBER` | `20240501` | Seed of the random number generator |
 
 Sign-ins: `admin`, `ops` (operations), `checker`, `fm` (fund manager and dealer), `rm`

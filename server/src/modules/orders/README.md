@@ -161,7 +161,32 @@ nextRunDate(plan, after, holidays = new Set())   // engine.js, pure
 holdings. When it is left out the routes use today, except that the firm's processing date is used when it is later
 than today or when none of the securities concerned has a price on or before today (`checkDate` in `index.js`).
 
-Admin passes every role check. Writes on accounts outside the user's coverage return 403.
+Admin passes every role check.
+
+## Access rules
+
+- **Roles.** Every route that changes anything is guarded by `requireRole` before any other work; a viewer changes
+  nothing. `POST /check` writes nothing and is open to any signed-in user for the accounts they cover.
+- **Per-client isolation.** A user with access rules (`user_scope`) sees and changes only their clients' records;
+  anything else answers 404, the same as a record that does not exist. An order belongs to its account. A block,
+  and every deal on it, belongs to every account with an order in the block or an allocation from it
+  (`blockAccountIds`): a limited user gets the block or deal only when all of those accounts are theirs, and a
+  block that touches no account (emptied by cancellation) is hidden from them. `listBlocks(db, filters, accountIds)`
+  applies the same rule to the list. `POST /plans/run-due` works on the whole firm and is refused (403) for limited
+  users. `systematic-plans` is isolated by its `account_id` by the CRUD engine.
+- **What a caller may set.** On an order: `account_id`, `security_id`, `side`, `quantity`, `amount`, `order_type`,
+  `limit_price`, `reason_id` / `reason`, `note`; on `PUT /:id`: `quantity`, `amount`, `order_type`, `limit_price`,
+  `reason_id`, `note`. Status, batch, source, checks, estimates, fills and the people columns are the server's and
+  are ignored if sent. At most 500 orders per request and 1,000 ids per bulk action; notes and reasons are text of
+  at most 1,000 characters.
+- **Override.** `overrideOrder` refuses (403) the user who created the order and every user who changed it
+  (`mayDecideOn`, so only the administrator's `allow_self_approval` parameter lifts it), and refuses a second
+  override of the same order. It runs on the order row locked `for update`.
+- **Audit.** `trade_order`: `create`, `update`, `verify`, `unverify` (a re-check sent a verified order back to
+  draft), `override`, `cancel`. `order_block`: `create`, `send`, `cancel`. `deal`: `create`, `allocate`, `post`,
+  `cancel`. `job_run`: `plan_orders`. Each row is written in the transaction of the change, with the acting user.
+- **Files.** The broker file passes its text through `safeRow` (a cell starting with `=`, `+`, `-` or `@` gets a
+  leading apostrophe; numbers are untouched) and both downloads are sent with `downloadHeaders`.
 
 ## Reports (category "Operations")
 
@@ -171,7 +196,7 @@ Admin passes every role check. Writes on accounts outside the user's coverage re
 
 - Orders are for BUY and SELL in equity, fund, debt, discounted and other securities. Derivatives, switches
   and IPO applications are not ordered here.
-- No four-eyes rule between the creator and the verifier of an order.
+- No four-eyes rule between the creator and the verifier of an order (the override of a constraint error does have one).
 - The pre-trade date defaults to today; holdings and cash dated after it are not seen.
 - Accrued interest on debt trades is not entered on deals.
 - Cancelling a posted deal on a block that was closed short re-opens the fills of that block.

@@ -4,9 +4,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { registerAuthRoutes, requireAuth } from './auth.js';
 import * as dbApi from './db.js';
-import { errorMiddleware, HttpError } from './http.js';
+import { config } from './config.js';
+import { errorMiddleware, HttpError, setDeniedHandler } from './http.js';
 import { allResources, clearResources, publicResource, registerResource } from './lib/crud.js';
 import { getParam } from './lib/params.js';
+import { cors, securityEvent, securityHeaders } from './lib/security.js';
+
+// Routes whose JSON bodies are legitimately large (many rows in one call). Everything else gets the small default.
+// A module can add its own with `largeBodyRoutes: ['/things/bulk']` (paths under /api, exact match).
+const LARGE_JSON_ROUTES = ['/transactions/batch', '/prices/bulk', '/corporate-actions/bulk', '/recon/breaks/bulk'];
 
 const modulesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'modules');
 
@@ -27,9 +33,24 @@ export async function loadModules() {
 
 export async function createApp() {
   clearResources();
+  const mods = await loadModules();
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '5mb' }));
+  app.disable('etag'); // responses are never cached, and ETags of client data are fingerprints of it
+  app.set('trust proxy', config.trustProxy);
+  app.set('query parser', 'simple'); // flat keys only: no nested objects built from query strings
+  app.use(securityHeaders());
+  app.use(cors());
+
+  // Refused actions are part of the audit trail.
+  setDeniedHandler((req, err) => {
+    if (req.user) securityEvent('permission_denied', { req, detail: { message: String(err.message).slice(0, 200) } });
+  });
+
+  const largeRoutes = new Set([...LARGE_JSON_ROUTES, ...mods.flatMap((m) => m.largeBodyRoutes || [])].map((p) => `/api${p}`));
+  const jsonSmall = express.json({ limit: config.jsonLimit });
+  const jsonLarge = express.json({ limit: config.jsonLimitLarge });
+  app.use((req, res, next) => (largeRoutes.has(req.path.replace(/\/+$/, '')) ? jsonLarge : jsonSmall)(req, res, next));
 
   const pub = express.Router();
   pub.get('/health', (req, res) => res.json({ ok: true }));
@@ -43,7 +64,6 @@ export async function createApp() {
     next();
   });
 
-  const mods = await loadModules();
   const ctx = { db: dbApi, modules: mods };
   // Resources first so that ref labels resolve regardless of module order.
   for (const mod of mods) for (const def of mod.resources || []) registerResource(router, def);
@@ -60,9 +80,11 @@ export async function createApp() {
     }
   });
   router.get('/meta/resources', (req, res) => res.json(allResources().map(publicResource)));
-  router.use((req, res, next) => next(new HttpError(404, 'not_found', `No such endpoint: ${req.method} ${req.originalUrl.split('?')[0]}`)));
+  router.use((req, res, next) => next(new HttpError(404, 'not_found', `No such endpoint: ${req.method} ${req.originalUrl.split('?')[0].slice(0, 200)}`)));
 
   app.use('/api', router);
+  // Nothing but the API lives here: any other path is a JSON 404, not Express's HTML page.
+  app.use((req, res, next) => next(new HttpError(404, 'not_found', 'Not found')));
   app.use(errorMiddleware);
   return app;
 }

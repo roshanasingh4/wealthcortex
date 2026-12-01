@@ -43,6 +43,8 @@ export function grouped(v, dp = 2) {
 }
 
 const lower = (s) => String(s ?? '').trim().toLowerCase();
+/** A value from a fixed table by its own key only: names such as "constructor" or "__proto__" find nothing. */
+const pick = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
 
 /**
  * The rules that apply to one account on a date. Firm, strategy and family-group rules reach every account under
@@ -66,8 +68,8 @@ export function applicableRules(rules, account, asOf = null) {
   });
   const best = new Map();
   const keyOf = (r) => `${r.kind}|${r.target_kind || 'none'}|${r.target_id ?? ''}|${lower(r.target_text)}`;
-  for (const r of scoped) best.set(keyOf(r), Math.max(best.get(keyOf(r)) ?? 0, SPECIFICITY[r.scope_kind]));
-  return scoped.filter((r) => SPECIFICITY[r.scope_kind] === best.get(keyOf(r)));
+  for (const r of scoped) best.set(keyOf(r), Math.max(best.get(keyOf(r)) ?? 0, pick(SPECIFICITY, r.scope_kind) ?? 0));
+  return scoped.filter((r) => (pick(SPECIFICITY, r.scope_kind) ?? 0) === best.get(keyOf(r)));
 }
 
 /** Does a rule's target cover this security (a position or a trade)? */
@@ -216,7 +218,7 @@ function message(rule, m, future) {
 }
 
 const violation = (rule, fields) => ({
-  rule_id: rule.id ?? null, kind: rule.kind, severity: rule.severity || 'error', limit_unit: rule.limit_unit ?? RULE_KINDS[rule.kind]?.unit ?? null,
+  rule_id: rule.id ?? null, kind: rule.kind, severity: rule.severity || 'error', limit_unit: rule.limit_unit ?? pick(RULE_KINDS, rule.kind)?.unit ?? null,
   subject_key: null, subject_name: null, security_id: null, ...fields, rule,
 });
 
@@ -299,7 +301,7 @@ export function evaluate(rules, portfolio, proposedTrades = []) {
  */
 export function utilisation(rules, portfolio) {
   return rules.map((rule) => {
-    const base = { rule_id: rule.id ?? null, kind: rule.kind, limit_unit: rule.limit_unit ?? RULE_KINDS[rule.kind]?.unit ?? null, rule };
+    const base = { rule_id: rule.id ?? null, kind: rule.kind, limit_unit: rule.limit_unit ?? pick(RULE_KINDS, rule.kind)?.unit ?? null, rule };
     const items = measure(rule, portfolio);
     if (!items.length) return { ...base, subject_name: null, actual: null, limit: rule.limit_value == null ? null : D(rule.limit_value).toFixed(6), utilisation_pct: null, breached: false };
     const isMin = MIN_KINDS.has(rule.kind);
@@ -333,7 +335,7 @@ const targetPhrase = (rule) => {
  */
 export function ruleSentence(rule) {
   const scopeName = rule.scope_label || 'the chosen scope';
-  const who = { firm: 'Every account', strategy: `Accounts in ${scopeName}`, family_group: `Accounts of ${scopeName}`, account: `Account ${scopeName}` }[rule.scope_kind] || 'Accounts';
+  const who = pick({ firm: 'Every account', strategy: `Accounts in ${scopeName}`, family_group: `Accounts of ${scopeName}`, account: `Account ${scopeName}` }, rule.scope_kind) || 'Accounts';
   const l = rule.limit_value === null || rule.limit_value === undefined || rule.limit_value === '' ? '…' : plain(rule.limit_value, 6);
   const amount = l === '…' ? l : grouped(rule.limit_value);
   const t = rule.target_label || rule.target_text;
@@ -351,7 +353,7 @@ export function ruleSentence(rule) {
     case 'min_cash_amount': text = `${who} must keep at least ${amount} in cash`; break;
     case 'freeze_quantity': text = `${who} must keep ${l} units of ${t || 'the chosen security'}; they are frozen and may not be sold`; break;
     case 'max_order_value': text = `${who} may not place a single order above ${amount}`; break;
-    default: text = `${who}: ${rule.kind}`;
+    default: text = `${who}: ${pick(RULE_KINDS, rule.kind) ? rule.kind : 'unknown rule'}`;
   }
   return rule.severity === 'warning' ? `${text} (warning only)` : text;
 }

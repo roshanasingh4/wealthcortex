@@ -1,9 +1,11 @@
 import { z } from 'zod';
-import { ROLES, hashPassword, requireRole } from '../../auth.js';
+import { ROLES, hashPassword, requireRole, revokeTokens } from '../../auth.js';
 import { insert, many, one, update, withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound, rule, validate } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { allResources, labelExpr } from '../../lib/crud.js';
+import { requireUnrestricted, visibility } from '../../lib/access.js';
+import { allResources, labelExpr, paging, scopeCondition } from '../../lib/crud.js';
+import { assertPassword, passwordProblem } from '../../lib/password.js';
 import { SCOPE_KINDS } from '../../lib/coverage.js';
 import { isDate } from '../../lib/dates.js';
 import { getParam } from '../../lib/params.js';
@@ -13,12 +15,13 @@ const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_login
 
 const rolesSchema = z.array(z.enum(ROLES)).min(1, 'Choose at least one role');
 const createSchema = z.object({
-  login: z.string().trim().min(3, 'Use at least 3 characters').regex(/^[a-z0-9._-]+$/i, 'Use letters, digits, dot, dash or underscore'),
-  name: z.string().trim().min(1, 'Required'),
+  login: z.string().trim().min(3, 'Use at least 3 characters').max(60, 'Use at most 60 characters').regex(/^[a-z0-9._-]+$/i, 'Use letters, digits, dot, dash or underscore'),
+  name: z.string().trim().min(1, 'Required').max(200),
   email: z.string().email('Not a valid email').nullish().or(z.literal('')),
   roles: rolesSchema,
   staff_id: z.number().int().positive().nullish(),
-  password: z.string().min(8, 'Use at least 8 characters'),
+  // Length and content are checked by the shared policy (lib/password.js), which depends on the roles.
+  password: z.string().min(1, 'Required').max(1000),
 });
 const updateSchema = createSchema.omit({ password: true, login: true }).partial().extend({ active: z.boolean().optional() });
 
@@ -75,6 +78,12 @@ const resources = [
   },
   {
     name: 'user-scopes', table: 'user_scope', label: 'User access rule', group: 'Administration', labelField: 'scope_kind', hidden: true, writeRoles: ['admin'],
+    readRoles: ['admin'], scope: false,
+    async beforeSave(db, data, { existing }) {
+      const row = { ...(existing || {}), ...data };
+      if (row.scope_kind !== 'firm' && !row.scope_id) throw badRequest('Choose which one this access rule covers', [{ path: 'scope_id', message: 'Required' }]);
+      if (!(await one(db, 'select id from app_user where id = $1', [row.user_id]))) throw badRequest('Unknown user', [{ path: 'user_id', message: 'Unknown user' }]);
+    },
     fields: [
       { name: 'user_id', label: 'User', type: 'integer', required: true },
       { name: 'scope_kind', label: 'Covers', type: 'select', required: true, options: SCOPE_KINDS.map((k) => ({ value: k, label: k.replaceAll('_', ' ') })) },
@@ -110,11 +119,20 @@ function register(router) {
   }));
 
   router.post('/admin/users', adminOnly, asyncHandler(async (req, res) => {
-    const body = validate(createSchema, req.body);
+    // The password policy is reported together with the other field errors.
+    const parsed = createSchema.safeParse(req.body);
+    const raw = req.body && typeof req.body === 'object' ? req.body : {};
+    const problem = passwordProblem(raw.password, { login: raw.login, email: raw.email, roles: Array.isArray(raw.roles) ? raw.roles : [] });
+    if (!parsed.success || problem) {
+      const details = parsed.success ? [] : parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })).filter((d) => d.path !== 'password');
+      if (problem) details.push({ path: 'password', message: problem });
+      throw badRequest('Some fields are not valid', details);
+    }
+    const body = parsed.data;
     const user = await withTx(async (tx) => {
       const created = await insert(tx, 'app_user', {
         login: body.login, name: body.name, email: body.email || null, roles: body.roles, staff_id: body.staff_id ?? null,
-        password_hash: await hashPassword(body.password), created_by: req.user.id, updated_by: req.user.id,
+        password_hash: await hashPassword(body.password), password_changed_at: new Date(), created_by: req.user.id, updated_by: req.user.id,
       });
       await audit(tx, req.user, 'app_user', created.id, 'create', null, { login: created.login, roles: created.roles });
       return created;
@@ -132,7 +150,16 @@ function register(router) {
         throw rule('You cannot deactivate yourself or remove your own administrator role');
       }
       if (body.email === '') body.email = null;
-      const updated = await update(tx, 'app_user', id, { ...body, updated_by: req.user.id });
+      // The firm must always keep one administrator who can sign in.
+      const losesAdmin = existing.active && existing.roles.includes('admin') && (body.active === false || (body.roles && !body.roles.includes('admin')));
+      if (losesAdmin) {
+        const others = await one(tx, "select count(*)::int as n from app_user where active and 'admin' = any(roles) and id <> $1", [id]);
+        if (!others.n) throw rule('This is the last active administrator');
+      }
+      let updated = await update(tx, 'app_user', id, { ...body, updated_by: req.user.id });
+      // Deactivating a user, or changing what they may do, ends their sessions at once.
+      const rolesChanged = body.roles && [...body.roles].sort().join() !== [...existing.roles].sort().join();
+      if ((existing.active && updated.active === false) || rolesChanged) updated = await revokeTokens(tx, id);
       // Before and after carry the same fields, so the audit log can show what changed.
       const shown = ({ login, name, email, roles, staff_id, active }) => ({ login, name, email, roles, staff_id, active });
       await audit(tx, req.user, 'app_user', id, 'update', shown(existing), shown(updated));
@@ -142,9 +169,16 @@ function register(router) {
 
   router.post('/admin/users/:id/reset-password', adminOnly, asyncHandler(async (req, res) => {
     const id = Number(req.params.id) || 0;
-    const body = validate(z.object({ password: z.string().min(8, 'Use at least 8 characters') }), req.body);
+    const body = validate(z.object({ password: z.string().min(1, 'Required').max(1000) }), req.body);
+    // Your own password is changed with the current one (POST /auth/change-password), so a borrowed session cannot take the account over.
+    if (id === req.user.id) throw rule('Change your own password from your profile, with your current password');
+    const target = await one(req.db, 'select login, email, roles from app_user where id = $1', [id]);
+    if (!target) throw notFound('User');
+    assertPassword(body.password, target);
+    // Every session of that user ends: token_version moves on.
     const { rowCount } = await req.db.query(
-      'update app_user set password_hash = $2, failed_logins = 0, locked_until = null, updated_at = now(), updated_by = $3 where id = $1',
+      `update app_user set password_hash = $2, password_changed_at = now(), token_version = token_version + 1,
+         failed_logins = 0, locked_until = null, updated_at = now(), updated_by = $3 where id = $1`,
       [id, await hashPassword(body.password), req.user.id],
     );
     if (!rowCount) throw notFound('User');
@@ -163,32 +197,53 @@ function register(router) {
   router.put('/admin/users/:id/scopes', adminOnly, asyncHandler(async (req, res) => {
     const id = Number(req.params.id) || 0;
     const body = validate(z.object({
-      scopes: z.array(z.object({ scope_kind: z.enum(SCOPE_KINDS), scope_id: z.number().int().positive().nullish() })),
+      scopes: z.array(z.object({ scope_kind: z.enum(SCOPE_KINDS), scope_id: z.number().int().positive().nullish() })).max(500),
     }), req.body);
     for (const s of body.scopes) if (s.scope_kind !== 'firm' && !s.scope_id) throw badRequest('Choose which one for every access rule');
     await withTx(async (tx) => {
       if (!(await one(tx, 'select id from app_user where id = $1 for update', [id]))) throw notFound('User');
       const before = await many(tx, 'select scope_kind, scope_id from user_scope where user_id = $1 order by id', [id]);
       await tx.query('delete from user_scope where user_id = $1', [id]);
-      for (const s of body.scopes) await insert(tx, 'user_scope', { user_id: id, scope_kind: s.scope_kind, scope_id: s.scope_id ?? null, created_by: req.user.id });
+      for (const s of body.scopes) await insert(tx, 'user_scope', { user_id: id, scope_kind: s.scope_kind, scope_id: s.scope_kind === 'firm' ? null : s.scope_id, created_by: req.user.id, updated_by: req.user.id });
       const after = body.scopes.map((s) => ({ scope_kind: s.scope_kind, scope_id: s.scope_id ?? null }));
       await audit(tx, req.user, 'app_user', id, 'set_scopes', { scopes: before }, { scopes: after });
     });
     res.json(await many(req.db, 'select id, scope_kind, scope_id from user_scope where user_id = $1 order by id', [id]));
   }));
 
-  router.get('/admin/audit-log', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+  // The audit trail is read-only: there is no route that changes or removes it, and the database refuses updates and
+  // deletes (migration 085). It spans every client, so users limited to some clients cannot read it.
+  router.get('/admin/security-events', requireRole('admin', 'compliance'), requireUnrestricted, asyncHandler(async (req, res) => {
+    const { page, pageSize } = paging(req.query, { maxPageSize: 200 });
     const where = [];
     const params = [];
     const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
-    if (req.query.entity) add('l.entity = ?', req.query.entity);
-    if (req.query.entity_id) add('l.entity_id = ?', Number(req.query.entity_id));
-    if (req.query.user_id) add('l.user_id = ?', Number(req.query.user_id));
-    if (req.query.action) add('l.action = ?', req.query.action);
-    if (req.query.from) add('l.at >= ?::date', req.query.from);
-    if (req.query.to) add("l.at < (?::date + interval '1 day')", req.query.to);
+    const text = (v) => String(Array.isArray(v) ? v[v.length - 1] : v).slice(0, 200);
+    if (req.query.kind) add('e.kind = ?', text(req.query.kind));
+    if (req.query.user_id) add('e.user_id = ?', Number(req.query.user_id) || 0);
+    if (req.query.login) add('e.login = ?', text(req.query.login).toLowerCase());
+    if (req.query.from) { if (!isDate(req.query.from)) throw badRequest('Dates must be YYYY-MM-DD'); add('e.at >= ?::date', req.query.from); }
+    if (req.query.to) { if (!isDate(req.query.to)) throw badRequest('Dates must be YYYY-MM-DD'); add("e.at < (?::date + interval '1 day')", req.query.to); }
+    const w = where.length ? `where ${where.join(' and ')}` : '';
+    const total = (await one(req.db, `select count(*)::int as n from security_event e ${w}`, params)).n;
+    const rows = await many(req.db,
+      `select e.*, u.name as user_name from security_event e left join app_user u on u.id = e.user_id ${w}
+       order by e.at desc, e.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
+    res.json({ rows, total, page, pageSize });
+  }));
+
+  router.get('/admin/audit-log', requireRole('admin', 'compliance'), requireUnrestricted, asyncHandler(async (req, res) => {
+    const { page, pageSize } = paging(req.query, { maxPageSize: 200 });
+    const where = [];
+    const params = [];
+    const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
+    const text = (v) => String(Array.isArray(v) ? v[v.length - 1] : v).slice(0, 200);
+    if (req.query.entity) add('l.entity = ?', text(req.query.entity));
+    if (req.query.entity_id) add('l.entity_id = ?', Number(req.query.entity_id) || 0);
+    if (req.query.user_id) add('l.user_id = ?', Number(req.query.user_id) || 0);
+    if (req.query.action) add('l.action = ?', text(req.query.action));
+    if (req.query.from) { if (!isDate(req.query.from)) throw badRequest('Dates must be YYYY-MM-DD'); add('l.at >= ?::date', req.query.from); }
+    if (req.query.to) { if (!isDate(req.query.to)) throw badRequest('Dates must be YYYY-MM-DD'); add("l.at < (?::date + interval '1 day')", req.query.to); }
     const w = where.length ? `where ${where.join(' and ')}` : '';
     const total = (await one(req.db, `select count(*)::int as n from audit_log l ${w}`, params)).n;
     const rows = await many(req.db,
@@ -197,16 +252,17 @@ function register(router) {
     res.json({ rows, total, page, pageSize });
   }));
 
-  router.get('/admin/audit-log/entities', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+  router.get('/admin/audit-log/entities', requireRole('admin', 'compliance'), requireUnrestricted, asyncHandler(async (req, res) => {
     res.json((await many(req.db, 'select distinct entity from audit_log order by 1')).map((r) => r.entity));
   }));
 
-  router.get('/admin/audit-log/actions', requireRole('admin', 'compliance'), asyncHandler(async (req, res) => {
+  router.get('/admin/audit-log/actions', requireRole('admin', 'compliance'), requireUnrestricted, asyncHandler(async (req, res) => {
     const entity = req.query.entity || null;
     res.json((await many(req.db, 'select distinct action from audit_log where ($1::text is null or entity = $1) order by 1', [entity])).map((r) => r.action));
   }));
 
-  router.get('/admin/jobs', asyncHandler(async (req, res) => {
+  // Job parameters, summaries and errors name accounts across the firm.
+  router.get('/admin/jobs', requireUnrestricted, asyncHandler(async (req, res) => {
     const rows = await many(req.db,
       `select j.*, u.name as started_by from job_run j left join app_user u on u.id = j.created_by
        where ($1::text is null or j.job = $1) order by j.started_at desc limit 200`, [req.query.job || null]);
@@ -217,11 +273,14 @@ function register(router) {
   router.get('/approvals/pending', asyncHandler(async (req, res) => {
     const out = [];
     const selfApproval = (await getParam(req.db, 'allow_self_approval', false)) === true;
+    const vis = await visibility(req.db, req.user);
     for (const def of allResources().filter((d) => d.approval)) {
+      const params = [];
+      const scoped = scopeCondition(def, vis, (v) => { params.push(v); return `$${params.length}`; });
       const rows = await many(req.db,
         `select t.id, ${labelExpr(def)} as label, t.updated_at, t.updated_by, u.name as changed_by
          from ${def.table} t left join app_user u on u.id = t.updated_by
-         where t.approval_status = 'pending' order by t.updated_at limit 200`);
+         where t.approval_status = 'pending' ${scoped ? `and ${scoped}` : ''} order by t.updated_at limit 200`, params);
       for (const r of rows) out.push({ resource: def.name, resource_label: def.label, resource_label_plural: def.labelPlural || `${def.label}s`, ...r, can_decide: selfApproval || r.updated_by !== req.user.id });
     }
     out.sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at));
@@ -230,8 +289,11 @@ function register(router) {
 
   router.get('/approvals/summary', asyncHandler(async (req, res) => {
     const out = [];
+    const vis = await visibility(req.db, req.user);
     for (const def of allResources().filter((d) => d.approval)) {
-      const { n } = await one(req.db, `select count(*)::int as n from ${def.table} where approval_status = 'pending'`);
+      const params = [];
+      const scoped = scopeCondition(def, vis, (v) => { params.push(v); return `$${params.length}`; });
+      const { n } = await one(req.db, `select count(*)::int as n from ${def.table} t where t.approval_status = 'pending' ${scoped ? `and ${scoped}` : ''}`, params);
       if (n) out.push({ resource: def.name, label: def.labelPlural || `${def.label}s`, pending: n });
     }
     res.json(out);

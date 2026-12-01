@@ -175,7 +175,7 @@ METHODS   METHOD_LABELS   SEGMENT_LEVELS   PERIODS
 
 | Resource | Table | Notes |
 |---|---|---|
-| `composites` | `composite` | `code`, `name`, `strategy_id`, `benchmark_id`, `inception_date`, `description`, `active`. Writes: admin, operations, fund_manager |
+| `composites` | `composite` | `code`, `name`, `strategy_id`, `benchmark_id`, `inception_date`, `description`, `active`. Writes: admin, operations, fund_manager. A user limited to some clients sees a composite only when every member account is theirs (or it is an empty one they created) |
 | `composite-members` | `composite_member` | `composite_id`, `account_id`, `entry_date`, `exit_date`. Filter with `?composite_id=`. 400 if exit is before entry; 422 if the account already has an overlapping membership |
 
 Both are hidden from the generic screens; the web module has its own pages.
@@ -227,3 +227,20 @@ WC_TEST_DB=wealthcortex_test_perf WC_ONLY_MODULES=org,admin,clients,securities,t
   into it; a merger posted as `CA_OUT` at cost plus `CA_IN` moves value between the two securities at
   cost, not market value.
 - One currency.
+
+## Security
+
+| Route | Roles | Coverage rule |
+|---|---|---|
+| `GET /api/performance/summary`, `returns`, `history`, `by-asset-class`, `by-security`, `contribution`, `attribution`, `risk`, `audit` | any signed-in user | computed from the accounts the coverage resolves to for the caller |
+| `GET /api/performance/series` | any signed-in user | stored rows are read only when the whole scope is the caller's: another client's account, owner or family group is a 404; for anything wider a limited user gets the series computed from their own accounts (`stored: false`) |
+| `GET /api/performance/composites/:id/returns` | any signed-in user | every member account must be visible, else 404 (`assertCompositeVisible`); the `composite-performance` report applies the same check |
+| `POST /api/performance/batch` | admin, operations; never a user limited to some clients (403) | firm-wide. Writes an audit row (`job_run`, `performance_batch`) |
+| `composites`, `composite-members` (CRUD) | reads: any; writes: admin, operations, fund_manager | composites: see above (`scope.where`); members: by `account_id`, and the composite must be visible |
+
+- Periods are capped: ten years on every screen route and report, twenty years for a composite.
+- `method`, `level`, `frequency` and the coverage kind come from fixed lists. `benchmark_weights` is
+  at most 200 entries of a short asset-class code and bounded numbers; only those fields are passed on.
+- The CSV download goes through `safeRows` and `downloadHeaders` from `lib/safeCell.js`.
+
+Exported for this: `assertCompositeVisible(db, user, compositeId, { orOwnEmpty? })`, `MAX_COMPOSITE_DAYS`.

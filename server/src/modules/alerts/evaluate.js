@@ -1,6 +1,7 @@
 // Gathers the figures a rule needs, runs the pure evaluators and stores what fired.
 
 import { insert, many, one } from '../../db.js';
+import { badRequest } from '../../http.js';
 import { resolveAccounts, scopeLabel } from '../../lib/coverage.js';
 import { addDays, isDate, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
@@ -155,6 +156,7 @@ const SUBJECTS = { portfolio: portfolioSubjects, market: marketSubjects, account
  * @returns [{ account_id, security_id, value, threshold, message }]
  */
 export async function evaluateRule(db, rule, date, { user = null, cache = newCache() } = {}) {
+  if (typeof rule?.kind !== 'string' || !Object.prototype.hasOwnProperty.call(SUBJECTS, rule.kind)) throw badRequest('Unknown kind of alert rule', [{ path: 'kind', message: 'Unknown' }]);
   const clean = { ...rule, condition: normalizeCondition(rule.kind, rule.condition) };
   const accounts = (await coverageAccounts(db, clean, user, cache)).filter((a) => !a.inception_date || a.inception_date <= date);
   const subjects = await SUBJECTS[clean.kind](db, clean, date, accounts, cache);

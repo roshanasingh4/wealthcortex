@@ -2,6 +2,7 @@
 
 import { insert, many, one, update } from '../../db.js';
 import { badRequest } from '../../http.js';
+import { audit } from '../../lib/audit.js';
 import { addDays } from '../../lib/dates.js';
 import { nextRunDate } from './engine.js';
 import { createOrders } from './service.js';
@@ -97,5 +98,6 @@ export async function generatePlanOrders(db, date, user = null) {
     }
   }
   await db.query("update job_run set status = 'done', finished_at = now(), summary = $2 where id = $1", [job.id, JSON.stringify(summary)]);
+  await audit(db, user, 'job_run', job.id, 'plan_orders', null, { date, plans: summary.plans, orders: summary.orders, completed: summary.completed, failed: summary.failed.length });
   return { job_run_id: job.id, ...summary };
 }

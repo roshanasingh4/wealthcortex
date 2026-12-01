@@ -114,3 +114,17 @@ WC_TEST_DB=wealthcortex_test_masters npx vitest run src/modules/securities
 
 `asset_class`, `security_type` and `security_subtype` are reference tables that `resetDb()`
 keeps, so tests that add rows to them must use fresh codes and delete what they create.
+
+## Security
+
+- Every resource of this module is declared `scope: false`: securities, prices, ratings, benchmarks and
+  exchange rates are reference data, the same for every client, and readable by every signed-in user.
+  Writing them takes admin or operations (the CRUD default); securities are maker-checker.
+- `POST /prices/bulk` (admin, operations): at most 10,000 rows (and the 5 MB body limit) in one
+  transaction. Only `security_id` / `security_code` / `isin`, `date`, `close`, `settle` and `source` are
+  read from a row; figures are bounded (14 digits before the point), `source` is at most 40 characters,
+  and anything that is not text or a number is a row error, never a server error. One `bulk_upsert` audit
+  row with the counts is written in the same transaction; each price row carries who last changed it.
+- `GET /securities/search`, `/securities/price-grid`: the search text is one value of at most 200
+  characters, matched with `%`, `_` and `\` taken literally (in the ranking as well); `limit` is 1 to 200,
+  `pageSize` is capped at 200, at most 20 families. Nothing from the request reaches SQL text.

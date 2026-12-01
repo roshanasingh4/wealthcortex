@@ -2,7 +2,9 @@
 import { requireRole } from '../../auth.js';
 import { many, one, withTx } from '../../db.js';
 import { asyncHandler, notFound } from '../../http.js';
+import { requireUnrestricted } from '../../lib/access.js';
 import { registerReport } from '../../lib/reports.js';
+import { downloadHeaders } from '../../lib/safeCell.js';
 import { BREAK_STATUSES, KINDS, breakLabel, breaksCsv, getRun, holdingsStatement, listBreaks, listRuns, rerunRecon, runRecon, setBreakStatus } from './service.js';
 import './templates.js';
 
@@ -11,6 +13,9 @@ export { compareBalances, matchTransactions } from './match.js';
 export { TEMPLATE_FOR_KIND } from './templates.js';
 
 const WRITE = ['admin', 'operations'];
+// The reports below list every client's breaks: for the roles that work on reconciliation, and (being reports
+// without a coverage) refused by the report runner to users whose access is limited to some clients.
+const REPORT_ROLES = ['operations', 'checker', 'compliance'];
 
 function registerReports() {
   registerReport({
@@ -19,6 +24,7 @@ function registerReports() {
     category: 'Operations',
     description: 'Differences against custodian and bank statements that nobody has explained or resolved yet.',
     coverage: false,
+    roles: REPORT_ROLES,
     params: [
       { name: 'from', label: 'Runs made from', type: 'date', required: true, default: 'month_start' },
       { name: 'kind', label: 'Reconciliation', type: 'select', options: KINDS.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) })) },
@@ -55,6 +61,7 @@ function registerReports() {
     category: 'Operations',
     description: 'Every holding on a custodian statement beside the books: quantity held, quantity reported and the difference.',
     coverage: false,
+    roles: REPORT_ROLES,
     params: [{ name: 'recon_run_id', label: 'Reconciliation run', type: 'integer', help: 'Leave empty for the latest holdings reconciliation' }],
     async run(db, { params }) {
       let id = Number(params.recon_run_id) || null;
@@ -87,31 +94,37 @@ export default {
 
     router.get('/recon/meta', (req, res) => res.json({ kinds: KINDS, break_statuses: BREAK_STATUSES }));
 
-    router.post('/recon/runs', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const run = await withTx((tx) => runRecon(tx, req.body || {}, req.user));
+    // A run compares one whole statement file (every client on it) with the books, and its counts and its export
+    // cover all of them. It cannot be cut down to one client, so runs are for users who see every client: the
+    // others get a 403 here and work from the list of breaks, which is cut down to their own accounts.
+    const whole = requireUnrestricted;
+    const runInput = (body) => ({ kind: body?.kind, batch_id: body?.batch_id ?? body?.batchId, as_of: body?.as_of ?? body?.asOf, from: body?.from, to: body?.to, tolerance: body?.tolerance });
+
+    router.post('/recon/runs', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
+      const run = await withTx((tx) => runRecon(tx, runInput(req.body), req.user));
       res.status(201).json(await getRun(req.db, run.id));
     }));
-    router.get('/recon/runs', asyncHandler(async (req, res) => res.json(await listRuns(req.db, req.query))));
-    router.get('/recon/runs/:id', asyncHandler(async (req, res) => res.json(await getRun(req.db, req.params.id))));
-    router.post('/recon/runs/:id/rerun', requireRole(...WRITE), asyncHandler(async (req, res) => {
+    router.get('/recon/runs', whole, asyncHandler(async (req, res) => res.json(await listRuns(req.db, req.query))));
+    router.get('/recon/runs/:id', whole, asyncHandler(async (req, res) => res.json(await getRun(req.db, req.params.id))));
+    router.post('/recon/runs/:id/rerun', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
       const run = await withTx((tx) => rerunRecon(tx, req.params.id, req.user));
       res.json(await getRun(req.db, run.id));
     }));
-    router.get('/recon/runs/:id/breaks.csv', asyncHandler(async (req, res) => {
+    router.get('/recon/runs/:id/breaks.csv', whole, asyncHandler(async (req, res) => {
       const text = await breaksCsv(req.db, req.params.id);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="reconciliation-${Number(req.params.id) || 0}-breaks.csv"`);
+      res.set(downloadHeaders(`reconciliation-${Number(req.params.id) || 0}-breaks.csv`, 'text/csv; charset=utf-8'));
       res.send(text);
     }));
 
-    router.get('/recon/breaks', asyncHandler(async (req, res) => res.json(await listBreaks(req.db, req.query))));
+    // Breaks belong to one account each: lists are cut down to the user's coverage and a break outside it is a 404.
+    router.get('/recon/breaks', asyncHandler(async (req, res) => res.json(await listBreaks(req.db, req.query, req.user))));
     // Several breaks at once: { ids: [..], status, note }.
     router.post('/recon/breaks/bulk', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const rows = await withTx((tx) => setBreakStatus(tx, req.body?.ids, req.body || {}, req.user));
+      const rows = await withTx((tx) => setBreakStatus(tx, req.body?.ids, { status: req.body?.status, note: req.body?.note }, req.user));
       res.json({ updated: rows.length, rows });
     }));
     router.put('/recon/breaks/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const [row] = await withTx((tx) => setBreakStatus(tx, [Number(req.params.id) || 0], req.body || {}, req.user));
+      const [row] = await withTx((tx) => setBreakStatus(tx, [Number(req.params.id) || 0], { status: req.body?.status, note: req.body?.note }, req.user));
       res.json(row);
     }));
   },

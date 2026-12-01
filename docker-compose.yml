@@ -1,4 +1,6 @@
-# Optional: a PostgreSQL for development if you do not have one installed locally.
+# Optional: a PostgreSQL for DEVELOPMENT ONLY if you do not have one installed locally.
+# The password below is a well-known default, so the port is published on this machine only.
+# Never use this file, or these credentials, for a database that holds real data.
 services:
   db:
     image: postgres:16
@@ -7,7 +9,7 @@ services:
       POSTGRES_PASSWORD: wealthcortex
       POSTGRES_DB: wealthcortex
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - wealthcortex-db:/var/lib/postgresql/data
 volumes:

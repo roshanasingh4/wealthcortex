@@ -289,7 +289,8 @@ paid in (+) or received (−).
 | `PUT /api/transactions/:id` (full input, optional `reason`) | admin, operations | amend result |
 | `GET /api/txn-types` | any | list of types with flags |
 
-Writes to an account outside the user's coverage return 403; reads return 404.
+Reads and writes outside the user's coverage return 404, the same answer as a transaction or an
+account that does not exist. See "Security" at the end.
 
 ## Known limits
 
@@ -307,3 +308,33 @@ Writes to an account outside the user's coverage return 403; reads return 404.
 - If a position bought with accrued interest is sold in full without accrued interest on the
   sale, the unrecovered part stays in RECEIVABLE.
 - No maker-checker on transactions yet: a posted transaction takes effect immediately.
+
+## Security
+
+| Route | Roles | Coverage rule |
+|---|---|---|
+| `GET /api/txn-types` | any signed-in user | reference data |
+| `GET /api/transactions` | any signed-in user | limited to the accounts the coverage resolves to for the caller; every filter is an extra AND |
+| `GET /api/transactions/:id` | any signed-in user | 404 outside coverage |
+| `POST /api/transactions`, `/preview`, `/batch` | admin, operations | every account written to must be visible, else 404 (the whole batch is refused) |
+| `POST /api/transactions/:id/reverse`, `PUT /api/transactions/:id` | admin, operations | 404 outside coverage; an amendment cannot move a transaction to an account outside it |
+
+- **What a body may set.** The routes pass on the transaction's own fields only (`INPUT_FIELDS`
+  without `source`, `source_ref` and `batch_id`). Where a transaction came from is set by the
+  server: a posting through the API is always `manual`, and an amendment keeps the original's
+  origin. `status`, ids, authors, `reverses_txn_id` and timestamps are worked out by `prepare()` and
+  never read from input. Other modules post through the service functions, which do take `source`,
+  `source_ref` and `batch_id`.
+- **Bank and custody records.** `account_bank_id` and `account_custody_id` must belong to the
+  account of the transaction (422 otherwise).
+- **Audit.** `postTransaction`, `postTransactions` and the replacement written by
+  `amendTransaction` write one `audit_log` row per transaction (`txn`, `post`) naming the user, in
+  the caller's database transaction; reversals and amendments write `reverse` / `amend` as before.
+  A posting that is refused, rolled back or only previewed leaves none.
+- **Limits.** A batch takes at most 500 rows. Text is capped (`narration` 2,000, `external_ref` and
+  `source_ref` 200, a reversal or amendment reason 500). List filters are checked (`status`,
+  `source`, ids and dates give a 400 when malformed), search text is matched literally, `page` and
+  `pageSize` are clamped, and the sort column and direction come from fixed lists looked up as own
+  properties. A repeated query parameter counts once (the last value).
+
+Exported for this: `SOURCES`, `STATUSES`, `REASON_MAX`.

@@ -22,26 +22,92 @@ const SQL = {
   firm: 'select a.id from account a',
 };
 
+const OWNER_SQL = {
+  owner: 'select o.id from owner o where o.id = $1',
+  family_group: 'select o.id from owner o where o.family_group_id = $1',
+  advisor: 'select o.id from owner o join family_group g on g.id = o.family_group_id where g.advisor_id = $1',
+  relationship_manager: 'select o.id from owner o join family_group g on g.id = o.family_group_id where g.relationship_manager_id = $1',
+};
+const GROUP_SQL = {
+  family_group: 'select g.id from family_group g where g.id = $1',
+  advisor: 'select g.id from family_group g where g.advisor_id = $1',
+  relationship_manager: 'select g.id from family_group g where g.relationship_manager_id = $1',
+};
+
+const UNRESTRICTED = Object.freeze({ restricted: false, accountIds: null, ownerIds: null, familyGroupIds: null });
+const VISIBILITY = Symbol('visibility');
+
+async function loadVisibility(db, userId) {
+  const scopes = (await db.query('select scope_kind, scope_id from user_scope where user_id = $1', [userId])).rows;
+  if (!scopes.length || scopes.some((s) => s.scope_kind === 'firm')) return UNRESTRICTED;
+  const accounts = new Set();
+  const owners = new Set();
+  const groups = new Set();
+  const collect = async (sql, id, into) => {
+    if (!sql || !id) return; // an unknown kind or a rule without a target grants nothing
+    (await db.query(sql, [id])).rows.forEach((r) => into.add(r.id));
+  };
+  for (const s of scopes) {
+    await collect(SQL[s.scope_kind], s.scope_id, accounts);
+    await collect(OWNER_SQL[s.scope_kind], s.scope_id, owners);
+    await collect(GROUP_SQL[s.scope_kind], s.scope_id, groups);
+  }
+  const accountIds = [...accounts].sort((a, b) => a - b);
+  // Owners and family groups are visible when the user's rules name them, or when they hold a visible account.
+  if (accountIds.length) {
+    const { rows } = await db.query(
+      'select distinct a.owner_id, o.family_group_id from account a join owner o on o.id = a.owner_id where a.id = any($1::bigint[])', [accountIds]);
+    rows.forEach((r) => { owners.add(r.owner_id); groups.add(r.family_group_id); });
+  }
+  if (owners.size) {
+    const { rows } = await db.query('select distinct family_group_id from owner where id = any($1::bigint[])', [[...owners]]);
+    rows.forEach((r) => groups.add(r.family_group_id));
+  }
+  return {
+    restricted: true,
+    userId,
+    accountIds,
+    ownerIds: [...owners].sort((a, b) => a - b),
+    familyGroupIds: [...groups].sort((a, b) => a - b),
+    accountSet: accounts,
+  };
+}
+
+/**
+ * What a user may see. Users without rows in user_scope (and users with a `firm` rule) are unrestricted:
+ * `{ restricted: false, accountIds: null, ownerIds: null, familyGroupIds: null }`. Everyone else gets the ids
+ * their rules cover: `{ restricted: true, accountIds: [...], ownerIds: [...], familyGroupIds: [...] }`.
+ * The answer is remembered on the user object, which lives for one request.
+ */
+/** How often visibility() was asked (tooling: which routes consult a user's coverage). */
+export const visibilityStats = { calls: 0 };
+
+export function visibility(db, user) {
+  visibilityStats.calls += 1;
+  if (!user?.id) return Promise.resolve(UNRESTRICTED); // system work (jobs without a user)
+  if (!user[VISIBILITY]) {
+    Object.defineProperty(user, VISIBILITY, { value: loadVisibility(db, user.id), enumerable: false, configurable: true, writable: true });
+    user[VISIBILITY].catch(() => { user[VISIBILITY] = null; });
+  }
+  return user[VISIBILITY];
+}
+
+/** Forget what was remembered for this user (after their access rules changed inside the same request). */
+export function forgetVisibility(user) {
+  if (user && user[VISIBILITY]) user[VISIBILITY] = null;
+}
+
 /**
  * Resolve a coverage selection to the account ids the user may see.
  * Users with rows in user_scope are limited to those; users without any see everything.
  */
 export async function resolveAccounts(db, user, scopeKind = 'firm', scopeId = null) {
-  if (!SQL[scopeKind]) throw badRequest(`Unknown coverage type "${scopeKind}"`);
+  if (!Object.prototype.hasOwnProperty.call(SQL, scopeKind)) throw badRequest(`Unknown coverage type "${String(scopeKind).slice(0, 40)}"`);
   if (scopeKind !== 'firm' && !scopeId) throw badRequest('Choose what to cover', [{ path: 'scope_id', message: 'Required' }]);
   const { rows } = await db.query(SQL[scopeKind], scopeKind === 'firm' ? [] : [scopeId]);
   let ids = rows.map((r) => r.id);
-  if (user?.id) {
-    const scopes = (await db.query('select scope_kind, scope_id from user_scope where user_id = $1', [user.id])).rows;
-    if (scopes.length) {
-      const allowed = new Set();
-      for (const s of scopes) {
-        const res = await db.query(SQL[s.scope_kind], s.scope_kind === 'firm' ? [] : [s.scope_id]);
-        res.rows.forEach((r) => allowed.add(r.id));
-      }
-      ids = ids.filter((id) => allowed.has(id));
-    }
-  }
+  const vis = await visibility(db, user);
+  if (vis.restricted) ids = ids.filter((id) => vis.accountSet.has(id));
   return [...new Set(ids)].sort((a, b) => a - b);
 }
 
@@ -66,6 +132,7 @@ const LABEL_SQL = {
 
 export async function scopeLabel(db, scopeKind, scopeId) {
   if (scopeKind === 'firm' || !scopeKind) return 'All clients';
+  if (!Object.prototype.hasOwnProperty.call(LABEL_SQL, scopeKind)) return 'Unknown';
   const { rows } = await db.query(LABEL_SQL[scopeKind], [scopeId]);
   return rows[0]?.label ?? 'Unknown';
 }

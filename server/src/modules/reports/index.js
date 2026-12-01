@@ -2,16 +2,19 @@
 // Report definitions come from the registry in lib/reports.js; this module's own are in ./definitions.
 
 import { z } from 'zod';
-import { requireRole } from '../../auth.js';
+import { requireRole, ROLES } from '../../auth.js';
 import { many, one, withTx } from '../../db.js';
-import { asyncHandler, badRequest, notFound, validate } from '../../http.js';
+import { asyncHandler, badRequest, forbidden, notFound, validate } from '../../http.js';
+import { requireUnrestricted, visibility } from '../../lib/access.js';
+import { audit } from '../../lib/audit.js';
 import { SCOPE_KINDS, scopeLabel } from '../../lib/coverage.js';
 import { getReport } from '../../lib/reports.js';
+import { downloadHeaders } from '../../lib/safeCell.js';
 import './definitions/index.js';
 import { FORMATS } from './export/index.js';
-import { canRun, catalogue, CONSOLIDATE_LEVELS, resolveParams, resolvedDefaults, runReport } from './runner.js';
-import { FREQUENCIES, nextRunAt, runDueSchedules, startScheduler } from './schedule.js';
-import { deleteRun, generatePackRuns, generateRun, getPack, getRun, listPacks, listRuns, savePack } from './store.js';
+import { canRun, catalogue, CONSOLIDATE_LEVELS, isFirmWide, resolveCoverage, resolveParams, resolvedDefaults, runReport } from './runner.js';
+import { FREQUENCIES, MAX_SCHEDULES_PER_USER, nextRunAt, runDueSchedules, startScheduler } from './schedule.js';
+import { deleteRun, generatePackRuns, generateRun, getPack, getRun, listPacks, listRuns, MAX_PACK_ITEMS, savePack } from './store.js';
 
 export * from './runner.js';
 export * from './store.js';
@@ -20,19 +23,26 @@ export * from './format.js';
 export { exportReport, exportContext, fileName, FORMATS, renderCsv, renderPdf, renderXlsx } from './export/index.js';
 export { couponDates, projectCashFlows, yieldToMaturity } from './bond.js';
 
+// Running a report is reading: every role may, and each report's own `roles` and the user's coverage decide the rest.
+const RUN_ROLES = ROLES;
+// Everything else changes something that outlives the request, so a viewer never gets there.
+const LIBRARY_ROLES = ROLES.filter((r) => r !== 'viewer');
 const PACK_ROLES = ['operations', 'relationship_manager', 'fund_manager', 'compliance'];
 const SCHEDULE_ROLES = ['operations'];
+
+const isAdmin = (user) => !!user?.roles?.includes('admin');
+const NOT_OWNER = 'Only the person who made this, or an administrator, can change it';
 
 const packSchema = z.object({
   name: z.string().trim().min(1, 'Required').max(120),
   description: z.string().trim().max(500).nullish(),
   active: z.boolean().default(true),
-  items: z.array(z.object({ report_code: z.string().min(1), params: z.record(z.string(), z.any()).default({}) })).min(1, 'Add at least one report'),
+  items: z.array(z.object({ report_code: z.string().min(1).max(100), params: z.record(z.string(), z.any()).default({}) })).min(1, 'Add at least one report').max(MAX_PACK_ITEMS, `At most ${MAX_PACK_ITEMS} reports`),
 });
 
 const scheduleSchema = z.object({
   name: z.string().trim().min(1, 'Required').max(120),
-  report_code: z.string().trim().min(1).nullish(),
+  report_code: z.string().trim().min(1).max(100).nullish(),
   report_pack_id: z.coerce.number().int().positive().nullish(),
   params: z.record(z.string(), z.any()).default({}),
   scope_kind: z.enum(SCOPE_KINDS).default('firm'),
@@ -44,7 +54,13 @@ const scheduleSchema = z.object({
   active: z.boolean().default(true),
 });
 
-/** Cross-field rules of a schedule; returns the row to store. */
+/** Does the schedule's report (or pack) take a coverage at all? */
+const takesCoverage = (s) => !s.report_code || getReport(s.report_code)?.coverage !== false;
+
+/**
+ * Cross-field rules of a schedule; returns the row to store. Only the fields of scheduleSchema are read: who a
+ * schedule runs as, when it next runs and how its last run went are never taken from a request.
+ */
 async function checkSchedule(db, input, user) {
   const s = validate(scheduleSchema, input);
   const details = [];
@@ -58,12 +74,20 @@ async function checkSchedule(db, input, user) {
     const def = getReport(s.report_code);
     if (!def) throw badRequest('Unknown report', [{ path: 'report_code', message: 'Unknown report' }]);
     if (!canRun(def, user)) throw badRequest('Your role does not allow running this report', [{ path: 'report_code', message: 'Not allowed for your role' }]);
-    params = Object.fromEntries(Object.entries(s.params).filter(([k, v]) => v !== '' && v !== null && (k === 'consolidate_by' || def.params.some((p) => p.name === k))));
-    await resolveParams(db, def, params);
-    if (params.consolidate_by && !CONSOLIDATE_LEVELS.includes(params.consolidate_by)) throw badRequest('consolidate_by is not valid', [{ path: 'consolidate_by', message: 'Unknown level' }]);
+    if (isFirmWide(def) && (await visibility(db, user)).restricted) throw badRequest('This report covers every client, and your access is limited to some of them', [{ path: 'report_code', message: 'Not allowed' }]);
+    params = Object.fromEntries(Object.entries(s.params).filter(([k, v]) => v !== '' && v !== null && typeof v !== 'object' && (k === 'consolidate_by' || def.params.some((p) => p.name === k))));
+    // What is stored is the typed value of each parameter that was given; defaults stay unresolved so that
+    // "as of the processing date" still means the date of each run.
+    const resolved = await resolveParams(db, def, params);
+    for (const k of Object.keys(params)) if (k !== 'consolidate_by') params[k] = resolved[k];
+    if (params.consolidate_by !== undefined && !CONSOLIDATE_LEVELS.includes(params.consolidate_by)) throw badRequest('consolidate_by is not valid', [{ path: 'consolidate_by', message: 'Unknown level' }]);
   } else {
-    await getPack(db, s.report_pack_id);
+    const pack = await getPack(db, s.report_pack_id);
+    const denied = pack.items.find((i) => i.available && !canRun(getReport(i.report_code), user));
+    if (denied) throw badRequest(`Your role does not allow running "${denied.report_name}"`, [{ path: 'report_pack_id', message: 'Not allowed for your role' }]);
   }
+  // A user limited to some clients cannot aim a schedule at somebody else's account, owner or family (404).
+  if (takesCoverage(s)) await resolveCoverage(db, user, s.scope_kind, s.scope_kind === 'firm' ? null : s.scope_id);
   return {
     name: s.name, report_code: s.report_code || null, report_pack_id: s.report_pack_id || null, params: JSON.stringify(params),
     scope_kind: s.scope_kind, scope_id: s.scope_kind === 'firm' ? null : s.scope_id, output: s.report_pack_id ? s.output : 'merged',
@@ -71,60 +95,74 @@ async function checkSchedule(db, input, user) {
   };
 }
 
+// The columns checkSchedule returns, spelled out: column names in the statements below never come from a request.
+const SCHEDULE_COLUMNS = ['name', 'report_code', 'report_pack_id', 'params', 'scope_kind', 'scope_id', 'output', 'frequency', 'run_day', 'format', 'active'];
+const scheduleSummary = (s) => ({ name: s.name, report_code: s.report_code, report_pack_id: s.report_pack_id, scope_kind: s.scope_kind, scope_id: s.scope_id, frequency: s.frequency, run_day: s.run_day, format: s.format, active: s.active, run_as: s.run_as });
+
 const SCHEDULE_SELECT = `
   select s.*, p.name as pack_name, u.name as run_as_name
   from report_schedule s left join report_pack p on p.id = s.report_pack_id left join app_user u on u.id = s.run_as`;
 const decorate = async (db, s) => ({
   ...s, report_name: s.report_code ? getReport(s.report_code)?.name ?? s.report_code : null, coverage_label: await scopeLabel(db, s.scope_kind, s.scope_id),
 });
+const ownerOf = (s) => s.run_as ?? s.created_by;
+const ownsSchedule = (s, user) => isAdmin(user) || (ownerOf(s) !== null && Number(ownerOf(s)) === Number(user.id));
 
+// Stored and generated files always leave as downloads that a browser will not render or sniff.
 function sendFile(res, { id, file_name: name, content_type: type, buffer }) {
-  res.set('Content-Type', type);
-  res.set('Content-Disposition', `attachment; filename="${String(name).replace(/[^\w.\- ]/g, '_')}"`);
+  res.set(downloadHeaders(name, Object.values(FORMATS).some((f) => f.contentType === type) ? type : 'application/octet-stream'));
   res.set('Content-Length', String(buffer.length));
   if (id) res.set('X-Report-Run-Id', String(id));
   res.end(buffer);
 }
+
+const flat = (source) => Object.fromEntries(Object.entries(source && typeof source === 'object' && !Array.isArray(source) ? source : {}).filter(([, v]) => v === null || typeof v !== 'object'));
 
 export default {
   name: 'reports',
   register(router, ctx) {
     // ---- catalogue ----
     router.get('/reports', asyncHandler(async (req, res) => {
-      res.json({ categories: catalogue(req.user), defaults: await resolvedDefaults(req.db), consolidate_levels: CONSOLIDATE_LEVELS, formats: Object.keys(FORMATS) });
+      const { restricted } = await visibility(req.db, req.user);
+      res.json({ categories: catalogue(req.user, { restricted }), defaults: await resolvedDefaults(req.db), consolidate_levels: CONSOLIDATE_LEVELS, formats: Object.keys(FORMATS) });
     }));
 
     // ---- library (before /reports/:code so "runs" is never read as a report code) ----
-    router.get('/reports/runs', asyncHandler(async (req, res) => res.json(await listRuns(req.db, req.query, req.user))));
+    // Who may open a stored run is decided in store.js (mayOpenRun): its creator, or operations and administrators,
+    // and for a user limited to some clients only while every account in the file is inside their coverage.
+    router.get('/reports/runs', asyncHandler(async (req, res) => res.json(await listRuns(req.db, flat(req.query), req.user))));
     router.get('/reports/runs/:id/download', asyncHandler(async (req, res) => {
       const run = await getRun(req.db, req.params.id, req.user);
       if (run.status !== 'done' || !run.file) throw notFound('Report file');
       sendFile(res, { id: run.id, file_name: run.file_name, content_type: run.content_type, buffer: run.file });
     }));
-    router.delete('/reports/runs/:id', asyncHandler(async (req, res) => {
-      await deleteRun(req.db, req.params.id, req.user);
+    router.delete('/reports/runs/:id', requireRole(...LIBRARY_ROLES), asyncHandler(async (req, res) => {
+      await withTx((tx) => deleteRun(tx, req.params.id, req.user));
       res.status(204).end();
     }));
 
     // ---- run ----
     // POST takes the parameters in the body; GET takes them in the query string so that a browser download
-    // (which can only GET with the app's download helper) uses the same endpoint.
+    // (which can only GET with the app's download helper) uses the same endpoint. Only the parameters the report
+    // declares, the coverage, consolidate_by and format are read from either; everything else is ignored.
     const run = asyncHandler(async (req, res) => {
-      const raw = { ...req.query, ...(req.body && typeof req.body === 'object' ? req.body : {}) };
-      delete raw.token;
-      const format = raw.format;
+      const raw = { ...flat(req.query), ...flat(req.body) };
+      const format = Array.isArray(req.query.format) || Array.isArray(req.body?.format) ? 'unknown' : raw.format;
       if (format === undefined || format === null || format === '' || format === 'json') return res.json(await runReport(req.db, req.params.code, raw, req.user));
       sendFile(res, await generateRun(req.db, req.params.code, raw, format, req.user));
     });
-    router.post('/reports/:code/run', run);
+    router.post('/reports/:code/run', requireRole(...RUN_ROLES), run);
     router.get('/reports/:code/run', run);
     router.get('/reports/:code', asyncHandler(async (req, res) => {
-      const def = catalogue(req.user).flatMap((c) => c.reports).find((r) => r.code === req.params.code);
+      const { restricted } = await visibility(req.db, req.user);
+      const def = catalogue(req.user, { restricted }).flatMap((c) => c.reports).find((r) => r.code === req.params.code);
       if (!def) throw notFound('Report');
       res.json({ ...def, defaults: await resolvedDefaults(req.db) });
     }));
 
     // ---- packs ----
+    // A pack is a named list of report codes with fixed parameters: configuration, not client data. Anyone may
+    // read it; it is changed by its maker or an administrator, and run under the coverage and roles of whoever runs it.
     router.get('/report-packs', asyncHandler(async (req, res) => {
       const rows = await listPacks(req.db);
       res.json({ rows, total: rows.length });
@@ -134,70 +172,110 @@ export default {
       const body = validate(packSchema, req.body);
       res.status(201).json(await withTx((tx) => savePack(tx, null, body, req.user)));
     }));
+    const ownPack = async (db, id, user) => {
+      const pack = await getPack(db, id);
+      if (!isAdmin(user) && (pack.created_by === null || Number(pack.created_by) !== Number(user.id))) throw forbidden(NOT_OWNER);
+      return pack;
+    };
     router.put('/report-packs/:id', requireRole(...PACK_ROLES), asyncHandler(async (req, res) => {
       const body = validate(packSchema, req.body);
-      const pack = await getPack(req.db, req.params.id);
+      const pack = await ownPack(req.db, req.params.id, req.user);
       res.json(await withTx((tx) => savePack(tx, pack.id, body, req.user)));
     }));
     router.delete('/report-packs/:id', requireRole(...PACK_ROLES), asyncHandler(async (req, res) => {
-      const pack = await getPack(req.db, req.params.id);
-      await req.db.query('delete from report_pack where id = $1', [pack.id]);
+      const pack = await ownPack(req.db, req.params.id, req.user);
+      await withTx(async (tx) => {
+        await tx.query('delete from report_pack where id = $1', [pack.id]);
+        await audit(tx, req.user, 'report_pack', pack.id, 'delete', { name: pack.name, reports: pack.items.map((i) => i.report_code) }, null);
+      });
       res.status(204).end();
     }));
-    router.post('/report-packs/:id/run', asyncHandler(async (req, res) => {
-      const body = { ...req.query, ...(req.body || {}) };
-      const runs = await generatePackRuns(req.db, req.params.id, { scope_kind: body.scope_kind || 'firm', scope_id: body.scope_id || null, output: body.output || 'merged' }, req.user);
-      res.status(201).json({ output: body.output || 'merged', runs, run_ids: runs.map((r) => r.id) });
+    // Produces one PDF per coverage, or one per account: not for every role.
+    router.post('/report-packs/:id/run', requireRole(...PACK_ROLES), asyncHandler(async (req, res) => {
+      const body = { ...flat(req.query), ...flat(req.body) };
+      const output = body.output || 'merged';
+      const runs = await generatePackRuns(req.db, req.params.id, { scope_kind: body.scope_kind || 'firm', scope_id: body.scope_id || null, output }, req.user);
+      res.status(201).json({ output, runs, run_ids: runs.map((r) => r.id) });
     }));
 
     // ---- schedules ----
-    router.get('/report-schedules', asyncHandler(async (req, res) => {
-      const rows = [];
-      for (const row of await many(req.db, `${SCHEDULE_SELECT} order by lower(s.name), s.id`)) rows.push(await decorate(req.db, row));
-      res.json({ rows, total: rows.length });
-    }));
-    // Declared before /:id so "run-due" is not read as an id.
-    router.post('/report-schedules/run-due', requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
-      res.json(await runDueSchedules(req.db, new Date(), req.user));
-    }));
-    const loadSchedule = async (db, id) => {
-      const row = Number.isSafeInteger(Number(id)) ? await one(db, `${SCHEDULE_SELECT} where s.id = $1`, [Number(id)]) : null;
+    // Operations staff (and administrators) only, for reading too: a schedule names a client and the user it runs
+    // as. A user limited to some clients sees their own schedules only. Changing one is for its owner or an
+    // administrator; it always runs as its owner (see runDueSchedules).
+    const reads = requireRole(...SCHEDULE_ROLES);
+    const loadSchedule = async (db, id, user) => {
+      const row = /^\d{1,15}$/.test(String(id)) ? await one(db, `${SCHEDULE_SELECT} where s.id = $1`, [Number(id)]) : null;
       if (!row) throw notFound('Report schedule');
+      if (user && !ownsSchedule(row, user) && (await visibility(db, user)).restricted) throw notFound('Report schedule');
       return decorate(db, row);
     };
-    router.get('/report-schedules/:id', asyncHandler(async (req, res) => res.json(await loadSchedule(req.db, req.params.id))));
+    const ownSchedule = async (db, id, user) => {
+      const row = await loadSchedule(db, id, user);
+      if (!ownsSchedule(row, user)) throw forbidden(NOT_OWNER);
+      return row;
+    };
+    router.get('/report-schedules', reads, asyncHandler(async (req, res) => {
+      const { restricted } = await visibility(req.db, req.user);
+      const rows = [];
+      for (const row of await many(req.db, `${SCHEDULE_SELECT} where ($1::bigint is null or coalesce(s.run_as, s.created_by) = $1) order by lower(s.name), s.id`, [restricted && !isAdmin(req.user) ? req.user.id : null])) {
+        rows.push(await decorate(req.db, row));
+      }
+      res.json({ rows, total: rows.length });
+    }));
+    // Declared before /:id so "run-due" is not read as an id. It runs whatever is due, each schedule as its own
+    // owner; the caller chooses nothing. Firm-wide work, so not for a user limited to some clients.
+    router.post('/report-schedules/run-due', requireRole(...SCHEDULE_ROLES), requireUnrestricted, asyncHandler(async (req, res) => {
+      res.json(await runDueSchedules(req.db, new Date(), req.user));
+    }));
+    router.get('/report-schedules/:id', reads, asyncHandler(async (req, res) => res.json(await loadSchedule(req.db, req.params.id, req.user))));
     router.post('/report-schedules', requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
       const row = await checkSchedule(req.db, req.body, req.user);
-      const keys = Object.keys(row);
-      const { id } = await one(req.db, `
-        insert into report_schedule (${keys.join(', ')}, run_as, next_run_at, created_by, updated_by)
-        values (${keys.map((_, i) => `$${i + 1}`).join(', ')}, $${keys.length + 1}, $${keys.length + 2}, $${keys.length + 1}, $${keys.length + 1}) returning id`,
-      [...keys.map((k) => row[k]), req.user.id, row.active ? nextRunAt(row) : null]);
-      res.status(201).json(await loadSchedule(req.db, id));
+      const id = await withTx(async (tx) => {
+        const { n } = await one(tx, 'select count(*)::int as n from report_schedule where run_as = $1', [req.user.id]);
+        if (n >= MAX_SCHEDULES_PER_USER) throw badRequest(`You already have ${MAX_SCHEDULES_PER_USER} schedules. Delete one you no longer need first.`);
+        const keys = SCHEDULE_COLUMNS;
+        const created = await one(tx, `
+          insert into report_schedule (${keys.join(', ')}, run_as, next_run_at, created_by, updated_by)
+          values (${keys.map((_, i) => `$${i + 1}`).join(', ')}, $${keys.length + 1}, $${keys.length + 2}, $${keys.length + 1}, $${keys.length + 1}) returning *`,
+        [...keys.map((k) => row[k]), req.user.id, row.active ? nextRunAt(row) : null]);
+        await audit(tx, req.user, 'report_schedule', created.id, 'create', null, scheduleSummary(created));
+        return created.id;
+      });
+      res.status(201).json(await loadSchedule(req.db, id, req.user));
     }));
     router.put('/report-schedules/:id', requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
-      const existing = await loadSchedule(req.db, req.params.id);
+      const existing = await ownSchedule(req.db, req.params.id, req.user);
       const row = await checkSchedule(req.db, req.body, req.user);
-      const keys = Object.keys(row);
-      await req.db.query(`
-        update report_schedule set ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, run_as = coalesce(run_as, $${keys.length + 2}), next_run_at = $${keys.length + 3},
-          updated_at = now(), updated_by = $${keys.length + 2} where id = $1`,
-      [existing.id, ...keys.map((k) => row[k]), req.user.id, row.active ? nextRunAt(row) : null]);
-      res.json(await loadSchedule(req.db, existing.id));
+      const keys = SCHEDULE_COLUMNS;
+      await withTx(async (tx) => {
+        const updated = await one(tx, `
+          update report_schedule set ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, run_as = coalesce(run_as, $${keys.length + 2}), next_run_at = $${keys.length + 3},
+            updated_at = now(), updated_by = $${keys.length + 2} where id = $1 returning *`,
+        [existing.id, ...keys.map((k) => row[k]), req.user.id, row.active ? nextRunAt(row) : null]);
+        if (!updated) throw notFound('Report schedule');
+        await audit(tx, req.user, 'report_schedule', existing.id, 'update', scheduleSummary(existing), scheduleSummary(updated));
+      });
+      res.json(await loadSchedule(req.db, existing.id, req.user));
     }));
     // Pause or resume without resending the whole schedule.
     for (const action of ['pause', 'resume']) {
       router.post(`/report-schedules/:id/${action}`, requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
-        const existing = await loadSchedule(req.db, req.params.id);
+        const existing = await ownSchedule(req.db, req.params.id, req.user);
         const active = action === 'resume';
-        await req.db.query('update report_schedule set active = $2, next_run_at = $3, updated_at = now(), updated_by = $4 where id = $1',
-          [existing.id, active, active ? nextRunAt(existing) : null, req.user.id]);
-        res.json(await loadSchedule(req.db, existing.id));
+        await withTx(async (tx) => {
+          await tx.query('update report_schedule set active = $2, next_run_at = $3, updated_at = now(), updated_by = $4 where id = $1',
+            [existing.id, active, active ? nextRunAt(existing) : null, req.user.id]);
+          await audit(tx, req.user, 'report_schedule', existing.id, action, { active: existing.active }, { active });
+        });
+        res.json(await loadSchedule(req.db, existing.id, req.user));
       }));
     }
     router.delete('/report-schedules/:id', requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
-      const existing = await loadSchedule(req.db, req.params.id);
-      await req.db.query('delete from report_schedule where id = $1', [existing.id]);
+      const existing = await ownSchedule(req.db, req.params.id, req.user);
+      await withTx(async (tx) => {
+        await tx.query('delete from report_schedule where id = $1', [existing.id]);
+        await audit(tx, req.user, 'report_schedule', existing.id, 'delete', scheduleSummary(existing), null);
+      });
       res.status(204).end();
     }));
 

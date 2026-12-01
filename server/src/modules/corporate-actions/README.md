@@ -150,3 +150,26 @@ WC_TEST_DB=wealthcortex_test_ca WC_ONLY_MODULES=org,admin,clients,securities,tra
 - A name change writes straight to the `security` row (with an audit entry) and does not send the
   security back for approval.
 - The bulk route takes JSON rows; reading a vendor file format is left to the imports module.
+
+## Access rules
+
+- **Roles.** Define, bulk load, apply and reverse: admin, operations. Approve and reject: checker, never anyone who
+  created or edited the action since its last approval (CRUD maker-checker). Editing an approved action sends it
+  back to `draft` / `pending`, and only an approved action can be applied.
+- **A corporate action is firm-wide**: it is about a security and reaches every holder. A user with access rules
+  (`user_scope`) cannot create, change, delete, bulk load, apply or reverse one (403). They read the definition,
+  and get per-account figures for their own clients only: `entitlements` rows and totals, `applications`, and the
+  `accounts_applied` / `accounts_failed` counts on `/full` and `/search`
+  (`getCorporateActionFull(db, id, accountIds)`, `listApplications(db, id, accountIds)`,
+  `searchCorporateActions(db, filters, accountIds)`).
+- **What a caller may set.** The declared, writable fields of the resource; `status`, `system_generated`, `result`
+  and the approval, application and people columns are the server's, on the single and the bulk route alike.
+  `payload` is kept only for a name change and only as `{ name?, code?, isin? }` (trimmed text, at most 200
+  characters each); every other key is dropped before it is stored. `account_ids` on apply: at most 5,000 ids. A
+  reversal reason is text of at most 1,000 characters.
+- **Audit.** `corporate_action`: `create`, `update`, `approve`, `reject`, `delete`, `apply` (once every eligible
+  account is done), `reverse`. `corporate_action_application`: `apply` and `reverse`, one row per account, written
+  in the transaction that posted or reversed that account's transactions. `security`:
+  `corporate_action_name_change` and `..._reversed`.
+- **Races.** Applying takes a row lock per account, so two requests cannot post twice. Reversing a name change
+  locks the action row and marks it reversed in the same transaction that restores the security.

@@ -113,3 +113,24 @@ matchTransactions(ours, theirs, { tolerance })      // -> { pairs, unmatched_our
 ```
 WC_TEST_DB=wealthcortex_test_imports WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,imports,reconciliation WC_MIGRATION_PREFIXES=00,03 npx vitest run src/modules/reconciliation
 ```
+
+## Security
+
+| Route | Roles | Coverage |
+|---|---|---|
+| `GET /recon/meta` | any | none (constants) |
+| `GET /recon/runs`, `/recon/runs/:id`, `/recon/runs/:id/breaks.csv` | any | users who see every client only (403 otherwise) |
+| `POST /recon/runs`, `POST /recon/runs/:id/rerun` | admin, operations | users who see every client only |
+| `GET /recon/breaks` | any | cut down to the accounts the user covers |
+| `PUT /recon/breaks/:id`, `POST /recon/breaks/bulk` | admin, operations | a break of an account outside the coverage is a 404, and nothing in the call is changed |
+
+- A run compares one whole statement file with the books: its counts, its summary and its export cover
+  every client on the statement, so runs are not available to users limited to some clients. Breaks
+  belong to one account each and are isolated per account.
+- `setBreakStatus` reads `status` and `note` only (note at most 2,000 characters, at most 5,000 ids);
+  `runRecon` reads `kind`, `batch_id`, `as_of`, `from`, `to`, `tolerance` only.
+- `breaks.csv` is an attachment with `nosniff`; statement references and notes go through `safeRows`.
+- The two reports (`recon-open-breaks`, `recon-holdings-statement`) are limited to operations, checker
+  and compliance and, having no coverage, are refused by the report runner to restricted users.
+- Audit: `run` and `rerun` on `recon_run`, `explain` / `resolve` / `reopen` on `recon_break`, in the
+  transaction of the change.

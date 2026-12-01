@@ -112,19 +112,62 @@ Rules for `run`:
 | `GET /api/reports/:code` | any | One definition plus `defaults`; 404 when unknown or not allowed |
 | `POST /api/reports/:code/run` | per report | Body: the report's params plus `scope_kind`, `scope_id`, `consolidate_by` (`account`, `owner`, `family_group`, `strategy`, `firm`). Returns the JSON result. With `format` = `csv`, `xlsx` or `pdf` (body or query) it stores a `report_run` and returns the file (`Content-Disposition: attachment; filename="<title>_<coverage>_<date>.<ext>"`, header `X-Report-Run-Id`) |
 | `GET /api/reports/:code/run?…` | per report | The same, with everything in the query string. The web app uses this for downloads |
-| `GET /api/reports/runs?code&requested_by&status&from&to&page&pageSize` | any | Library: `{ rows, total, page, pageSize }`, newest first, without file bytes. `from` / `to` filter on the day generated. Admin and operations see every run; everyone else sees their own |
+| `GET /api/reports/runs?code&requested_by&status&from&to&page&pageSize` | any | Library: `{ rows, total, page, pageSize }`, newest first, without file bytes. `from` / `to` filter on the day generated. Admin and operations see every run; everyone else sees their own; see Security for users limited to some clients |
 | `GET /api/reports/runs/:id/download` | owner, admin, operations | The stored file |
 | `DELETE /api/reports/runs/:id` | owner, admin, operations | 204 |
 | `GET /api/report-packs`, `GET /api/report-packs/:id` | any | Packs with their ordered `items: [{ position, report_code, report_name, params, available }]` |
 | `POST /api/report-packs`, `PUT /api/report-packs/:id`, `DELETE …` | admin, operations, relationship_manager, fund_manager, compliance | Body `{ name, description?, active?, items: [{ report_code, params }] }`; `PUT` replaces the items in the order given. 400 with `details` paths like `items.1.params.top_n` |
-| `POST /api/report-packs/:id/run` | any (needs every report's role) | Body `{ scope_kind, scope_id, output }`. `merged`: one PDF with every report for the coverage. `per_account`: one merged PDF per account in the coverage. 201 `{ output, runs: [{ id, file_name, coverage_label, account_id? }], run_ids }`; fetch the files from the library |
-| `GET /api/report-schedules`, `GET …/:id` | any | Schedules with `report_name` or `pack_name`, `coverage_label`, `last_run_at`, `last_status`, `last_error`, `next_run_at` |
+| `POST /api/report-packs/:id/run` | admin, operations, relationship_manager, fund_manager, compliance (and every report's role) | Body `{ scope_kind, scope_id, output }`. `merged`: one PDF with every report for the coverage. `per_account`: one merged PDF per account in the coverage. 201 `{ output, runs: [{ id, file_name, coverage_label, account_id? }], run_ids }`; fetch the files from the library |
+| `GET /api/report-schedules`, `GET …/:id` | admin, operations | Schedules with `report_name` or `pack_name`, `coverage_label`, `last_run_at`, `last_status`, `last_error`, `next_run_at` |
 | `POST /api/report-schedules`, `PUT …/:id`, `DELETE …/:id` | admin, operations | Body `{ name, report_code \| report_pack_id, params?, scope_kind, scope_id, frequency, run_day, format, output, active }` |
 | `POST /api/report-schedules/:id/pause`, `…/resume` | admin, operations | Sets `active`; a paused schedule has no `next_run_at` |
 | `POST /api/report-schedules/run-due` | admin, operations | Runs every active schedule due now. `{ job_run_id, due, succeeded, failed, runs: [{ schedule_id, name, status, run_ids, error }] }` |
 
 Errors follow the usual shape: 400 `validation` with one `details` entry per bad parameter, 403 when the
 report is restricted to other roles, 404 for an unknown report, run, pack or schedule.
+
+## Security
+
+| Route | Roles | Coverage and ownership |
+|---|---|---|
+| `GET /reports`, `GET /reports/:code` | any | only reports the user's roles allow; firm-wide reports are left out for users limited to some clients |
+| `POST` / `GET /reports/:code/run` | any, then the report's own `roles` | see below |
+| `GET /reports/runs`, `GET /reports/runs/:id/download` | any | `mayOpenRun` |
+| `DELETE /reports/runs/:id` | every role but viewer | `mayOpenRun` |
+| `GET /report-packs`, `GET /report-packs/:id` | any | configuration, no client data |
+| `POST /report-packs` | operations, relationship_manager, fund_manager, compliance | |
+| `PUT` / `DELETE /report-packs/:id` | same | the pack's maker or an administrator (403 otherwise) |
+| `POST /report-packs/:id/run` | same | every report's `roles`; coverage as for a run; at most 500 files per call |
+| `GET /report-schedules`, `GET /report-schedules/:id` | operations | users limited to some clients see their own only (404 otherwise) |
+| `POST /report-schedules` | operations | the report's `roles`, the coverage rules of a run, at most 100 schedules per user |
+| `PUT` / `DELETE /report-schedules/:id`, `/pause`, `/resume` | operations | the schedule's owner or an administrator (403 otherwise) |
+| `POST /report-schedules/run-due` | operations | users who see every client only |
+
+- **Coverage of a run.** `resolveCoverage` cuts every selection down to the accounts the user may see. An
+  account, owner or family group outside a restricted user's coverage is a 404 (it used to produce an empty
+  report labelled with that client's name). A report with `coverage: false` is firm-wide and is refused
+  (403) to users limited to some clients, unless its definition says `referenceData: true` (nothing in it
+  belongs to a client outside the user's coverage: reference data, or the report filters by `user` itself).
+- **Stored files.** Each `report_run` records `account_ids`, the accounts its figures are about (migration
+  088; null for firm-wide reports and for files made before the column existed). `mayOpenRun`: the creator,
+  or operations and administrators; and a user limited to some clients only while every one of those
+  accounts is inside their coverage today. Anything else is a 404, in the list, the download and the delete.
+- **Schedules.** A schedule runs as its owner (`run_as`, set from the session when it is created and never
+  from a request). At each run the owner is read again: inactive means nothing is produced; the owner's
+  roles and access rules of that moment decide what may run and which accounts it covers. Before it runs, a
+  schedule is claimed by moving its `next_run_at` on, so two runners never produce it twice. Frequencies are
+  daily at most.
+- **Requests.** Only declared parameters, `scope_kind`, `scope_id`, `consolidate_by` and `format` are read
+  from a run request; packs and schedules store only declared parameters, as typed values. `format` and
+  `consolidate_by` are checked against their lists as own values (`constructor` is not a format).
+- **Exports.** CSV cells go through `safeRows`; in XLSX numeric columns are written as numbers and all text
+  through `safeCell`, never as formula objects. Files are sent with `downloadHeaders` (attachment, a
+  `safeFileName` name, `nosniff`).
+- **Errors.** A failed run or schedule shows our own messages only (`publicError`); the text of a database
+  error stays in the server log.
+- **Audit.** `create` / `update` / `pause` / `resume` / `delete` on `report_schedule`, `create` / `update`
+  / `delete` on `report_pack`, `delete` on `report_run`, each in the transaction of the change. Running a
+  report writes a `report_run` row; a run-due writes a `job_run` row.
 
 ## Behaviour to know
 

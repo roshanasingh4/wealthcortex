@@ -74,3 +74,15 @@ while it has open tax lots, a cash balance that is not zero (to 2 decimals), ope
 message names what is left, for example "Account AC01 cannot be closed: it still has 1 holding
 (ALPHA) and a cash balance of 89,540.00. ...". `accountLeftovers(db, accountId)` returns the
 phrases on their own.
+
+## Security
+
+| Route | Roles | Coverage rule |
+|---|---|---|
+| `GET /api/valuation/holdings`, `summary`, `accounts`, `series` | any signed-in user | the accounts the coverage resolves to for the caller; another client's scope gives nothing |
+| `POST /api/valuation/rebuild` | admin, operations | cut down to the accounts the caller may see |
+
+A rebuild writes an `audit_log` row (`valuation`, `rebuild`) in the same transaction. `group_by` is
+looked up as an own property of the fixed list; `series` and `rebuild` take at most ten years.
+The close check runs inside the clients module's closing transaction, on an account that module has
+already checked the caller may see; its message names that account only.

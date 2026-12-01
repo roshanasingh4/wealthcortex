@@ -1,25 +1,55 @@
 // The report library (report_run), report packs and the code that turns a run into a stored file.
 
 import { many, one } from '../../db.js';
-import { badRequest, forbidden, notFound } from '../../http.js';
-import { resolveAccounts, scopeLabel } from '../../lib/coverage.js';
+import { badRequest, forbidden, HttpError, notFound } from '../../http.js';
+import { audit } from '../../lib/audit.js';
+import { SCOPE_KINDS, visibility } from '../../lib/coverage.js';
 import { getReport } from '../../lib/reports.js';
 import { exportContext, exportReport, fileName, FORMATS } from './export/index.js';
 import { slug } from './format.js';
-import { canRun, resolveParams, runReport, STANDARD_KEYS } from './runner.js';
+import { canRun, CONSOLIDATE_LEVELS, resolveCoverage, resolveParams, runReport, STANDARD_KEYS } from './runner.js';
+
+export const MAX_PACK_ITEMS = 50;
+/** "One file per account" stops here: a pack run for more accounts than this has to be narrowed. */
+export const MAX_PACK_TARGETS = 500;
+
+const isFormat = (format) => typeof format === 'string' && Object.prototype.hasOwnProperty.call(FORMATS, format);
+
+/** What a failed run may say about itself: our own messages, never the text of a database or library error. */
+export const publicError = (err) => (err instanceof HttpError ? String(err.message).slice(0, 500) : 'The report could not be produced');
 
 const RUN_COLUMNS = `r.id, r.code, r.title, r.params, r.scope_kind, r.scope_id, r.coverage_label, r.requested_by, r.report_pack_id, r.report_schedule_id,
   r.status, r.format, r.file_name, r.content_type, r.file_size, r.row_count, r.error, r.started_at, r.finished_at, r.duration_ms, r.created_at`;
 
-/** Operations staff and administrators see every stored run; everyone else sees their own. */
+/**
+ * Operations staff and administrators see every stored run; everyone else sees their own. On top of that, a
+ * user whose access is limited to some clients only ever sees a run whose every account is inside their
+ * coverage today (see mayOpenRun), whoever produced it.
+ */
 export const seesAllRuns = (user) => !!user?.roles?.some((r) => r === 'admin' || r === 'operations');
+
+/** May this user open this stored run (a report_run row with requested_by and account_ids)? */
+export async function mayOpenRun(db, user, run) {
+  if (!user?.id) return false;
+  if (!seesAllRuns(user) && Number(run.requested_by) !== Number(user.id)) return false;
+  const vis = await visibility(db, user);
+  if (!vis.restricted) return true;
+  // No recorded accounts means firm-wide (or produced before accounts were recorded): not for a restricted user.
+  return Array.isArray(run.account_ids) && run.account_ids.every((id) => vis.accountSet.has(Number(id)));
+}
 
 async function insertRun(db, row) {
   const keys = Object.keys(row);
   return one(db, `insert into report_run (${keys.join(', ')}) values (${keys.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, keys.map((k) => row[k]));
 }
 
-const withoutStandard = (raw) => Object.fromEntries(Object.entries(raw || {}).filter(([k]) => !STANDARD_KEYS.includes(k) || k === 'consolidate_by'));
+/** The request values a definition declares (plus consolidate_by), as scalars: what is worth keeping of a request. */
+function declaredParams(def, raw) {
+  const names = new Set([...(def?.params || []).map((p) => p.name), 'consolidate_by']);
+  return Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {})
+    .filter(([k, v]) => names.has(k) && !STANDARD_KEYS.filter((s) => s !== 'consolidate_by').includes(k) && v !== '' && v !== null && v !== undefined && typeof v !== 'object')
+    .map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 500) : v]));
+}
 
 /**
  * Run a report, render it and store the file in the library.
@@ -27,11 +57,12 @@ const withoutStandard = (raw) => Object.fromEntries(Object.entries(raw || {}).fi
  * @returns { id, file_name, content_type, buffer, result }
  */
 export async function generateRun(db, code, rawParams, format, user, extra = {}) {
-  if (!FORMATS[format]) throw badRequest('format must be csv, xlsx or pdf', [{ path: 'format', message: 'Unknown format' }]);
+  if (!isFormat(format)) throw badRequest('format must be csv, xlsx or pdf', [{ path: 'format', message: 'Unknown format' }]);
   const started = new Date();
+  const scopeKind = SCOPE_KINDS.includes(rawParams?.scope_kind) ? rawParams.scope_kind : null;
   const base = {
     code, format, requested_by: user?.id ?? null, created_by: user?.id ?? null, report_schedule_id: extra.scheduleId ?? null, report_pack_id: extra.packId ?? null,
-    scope_kind: rawParams?.scope_kind ?? null, scope_id: rawParams?.scope_id ?? null, started_at: started,
+    scope_kind: scopeKind, scope_id: scopeKind && Number.isSafeInteger(Number(rawParams.scope_id)) && Number(rawParams.scope_id) > 0 ? Number(rawParams.scope_id) : null, started_at: started,
   };
   try {
     const result = await runReport(db, code, rawParams, user);
@@ -41,7 +72,7 @@ export async function generateRun(db, code, rawParams, format, user, extra = {})
     const { id } = await insertRun(db, {
       ...base, title: result.title, params: JSON.stringify({ ...result.params, ...(result.consolidate_by ? { consolidate_by: result.consolidate_by } : {}) }),
       scope_kind: result.coverage?.scope_kind ?? null, scope_id: result.coverage?.scope_id ?? null, coverage_label: result.coverage_label,
-      status: 'done', file: buffer, file_name: name, content_type: FORMATS[format].contentType, file_size: buffer.length, row_count: result.row_count,
+      account_ids: result.accountIds ?? null, status: 'done', file: buffer, file_name: name, content_type: FORMATS[format].contentType, file_size: buffer.length, row_count: result.row_count,
       finished_at: finished, duration_ms: finished - started,
     });
     return { id, file_name: name, content_type: FORMATS[format].contentType, buffer, result };
@@ -49,7 +80,8 @@ export async function generateRun(db, code, rawParams, format, user, extra = {})
     if (extra.recordFailure) {
       const finished = new Date();
       await insertRun(db, {
-        ...base, title: getReport(code)?.name ?? code, params: JSON.stringify(withoutStandard(rawParams)), status: 'failed', error: err.message,
+        ...base, code: getReport(code)?.code ?? String(code).slice(0, 100), title: getReport(code)?.name ?? String(code).slice(0, 100),
+        params: JSON.stringify(declaredParams(getReport(code), rawParams)), account_ids: [], status: 'failed', error: publicError(err),
         finished_at: finished, duration_ms: finished - started,
       });
     }
@@ -66,12 +98,15 @@ export async function listRuns(db, filters = {}, user = null) {
   const where = [];
   const params = [];
   const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
+  const text = (v) => (typeof v === 'string' ? v.slice(0, 200) : '');
   if (!seesAllRuns(user)) add('r.requested_by = ?', user?.id ?? 0);
-  if (filters.code) add('r.code = ?', filters.code);
-  if (filters.requested_by) add('r.requested_by = ?', Number(filters.requested_by));
-  if (filters.status) add('r.status = ?', filters.status);
-  if (filters.from) add('r.created_at >= ?::date', filters.from);
-  if (filters.to) add("r.created_at < ?::date + interval '1 day'", filters.to);
+  const vis = await visibility(db, user);
+  if (vis.restricted) add('(r.account_ids is not null and r.account_ids <@ ?::bigint[])', vis.accountIds);
+  if (text(filters.code)) add('r.code = ?', text(filters.code));
+  if (text(filters.requested_by)) add('r.requested_by = ?', Number.isSafeInteger(Number(filters.requested_by)) ? Number(filters.requested_by) : 0);
+  if (text(filters.status)) add('r.status = ?', text(filters.status));
+  if (text(filters.from)) add('r.created_at >= ?::date', text(filters.from));
+  if (text(filters.to)) add("r.created_at < ?::date + interval '1 day'", text(filters.to));
   const page = Math.max(1, Number(filters.page) || 1);
   const pageSize = Math.min(200, Math.max(1, Number(filters.pageSize) || 50));
   const clause = where.length ? `where ${where.join(' and ')}` : '';
@@ -87,13 +122,16 @@ export async function listRuns(db, filters = {}, user = null) {
 /** One stored run with its file, checked against who may see it. Throws 404. */
 export async function getRun(db, id, user) {
   const run = Number.isSafeInteger(Number(id)) ? await one(db, 'select * from report_run where id = $1', [Number(id)]) : null;
-  if (!run || (!seesAllRuns(user) && run.requested_by !== user?.id)) throw notFound('Report run');
+  // Not theirs, or about a client outside their coverage: the same answer as "does not exist".
+  if (!run || !(await mayOpenRun(db, user, run))) throw notFound('Report run');
   return run;
 }
 
+/** Delete a stored run the user may open. Call inside withTx: the audit row is written with it. */
 export async function deleteRun(db, id, user) {
   const run = await getRun(db, id, user);
   await db.query('delete from report_run where id = $1', [run.id]);
+  await audit(db, user, 'report_run', run.id, 'delete', { code: run.code, title: run.title, file_name: run.file_name, requested_by: run.requested_by, format: run.format }, null);
 }
 
 // ---- packs ----
@@ -102,17 +140,22 @@ export async function deleteRun(db, id, user) {
 export async function validatePackItems(db, items, user) {
   const details = [];
   const clean = [];
+  if ((items || []).length > MAX_PACK_ITEMS) throw badRequest('The pack is not valid', [{ path: 'items', message: `At most ${MAX_PACK_ITEMS} reports` }]);
   for (const [i, item] of (items || []).entries()) {
-    const def = getReport(item?.report_code);
+    const def = typeof item?.report_code === 'string' ? getReport(item.report_code) : null;
     if (!def) {
-      details.push({ path: `items.${i}.report_code`, message: `Unknown report "${item?.report_code ?? ''}"` });
+      details.push({ path: `items.${i}.report_code`, message: `Unknown report "${String(item?.report_code ?? '').slice(0, 60)}"` });
       continue;
     }
     if (!canRun(def, user)) details.push({ path: `items.${i}.report_code`, message: `Your role does not allow running "${def.name}"` });
-    const params = withoutStandard(Object.fromEntries(Object.entries(item.params || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined)));
+    // Only what the report declares is kept, and as the typed value: nothing else of the request is stored.
+    const params = declaredParams(def, item.params);
+    if (params.consolidate_by !== undefined && !CONSOLIDATE_LEVELS.includes(params.consolidate_by)) details.push({ path: `items.${i}.params.consolidate_by`, message: `${def.name}: Unknown level` });
     try {
-      await resolveParams(db, def, params);
+      const resolved = await resolveParams(db, def, params);
+      for (const k of Object.keys(params)) if (k !== 'consolidate_by') params[k] = resolved[k];
     } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
       for (const d of err.details || [{ path: '', message: err.message }]) details.push({ path: `items.${i}.params.${d.path}`, message: `${def.name}: ${d.message}` });
     }
     clean.push({ report_code: def.code, params });
@@ -144,6 +187,7 @@ export async function savePack(db, id, { name, description = null, active = true
     ? await one(db, 'update report_pack set name = $2, description = $3, active = $4, updated_at = now(), updated_by = $5 where id = $1 returning id', [id, name, description, active, user?.id ?? null])
     : await one(db, 'insert into report_pack (name, description, active, created_by, updated_by) values ($1, $2, $3, $4, $4) returning id', [name, description, active, user?.id ?? null]);
   if (!pack) throw notFound('Report pack');
+  await audit(db, user, 'report_pack', pack.id, id ? 'update' : 'create', null, { name, active, reports: clean.map((c) => c.report_code) });
   await db.query('delete from report_pack_item where report_pack_id = $1', [pack.id]);
   for (const [i, item] of clean.entries()) {
     await db.query('insert into report_pack_item (report_pack_id, position, report_code, params, created_by) values ($1, $2, $3, $4, $5)',
@@ -159,23 +203,24 @@ export async function savePack(db, id, { name, description = null, active = true
  * @returns [{ id, file_name, account_id? }]
  */
 export async function generatePackRuns(db, packId, { scope_kind: scopeKind = 'firm', scope_id: scopeId = null, output = 'merged' } = {}, user = null, extra = {}) {
-  if (!['merged', 'per_account'].includes(output)) throw badRequest('output must be merged or per_account', [{ path: 'output', message: 'Unknown output' }]);
+  if (typeof output !== 'string' || !['merged', 'per_account'].includes(output)) throw badRequest('output must be merged or per_account', [{ path: 'output', message: 'Unknown output' }]);
   const pack = await getPack(db, packId);
   if (!pack.items.length) throw badRequest('This pack has no reports');
   const missing = pack.items.find((i) => !i.available);
   if (missing) throw badRequest(`The pack refers to a report that no longer exists: ${missing.report_code}`);
   const denied = pack.items.find((i) => !canRun(getReport(i.report_code), user));
   if (denied) throw forbidden(`Your role does not allow running "${denied.report_name}"`);
-  const id = scopeKind === 'firm' || !scopeId ? null : Number(scopeId);
   const ctx = await exportContext(db);
 
+  // Validates the coverage before any work; an account, owner or family outside a restricted user's clients is a 404.
+  const chosen = await resolveCoverage(db, user, scopeKind, scopeId);
   const targets = [];
   if (output === 'merged') {
-    await resolveAccounts(db, user, scopeKind, id); // validates the coverage before any work
-    targets.push({ scope_kind: scopeKind, scope_id: id, label: await scopeLabel(db, scopeKind, id) });
+    targets.push({ scope_kind: chosen.scopeKind, scope_id: chosen.scopeId, label: chosen.label });
   } else {
-    const ids = await resolveAccounts(db, user, scopeKind, id);
+    const ids = chosen.accountIds;
     if (!ids.length) throw badRequest('There are no accounts in this coverage');
+    if (ids.length > MAX_PACK_TARGETS) throw badRequest(`This would produce ${ids.length} files. Choose a coverage of at most ${MAX_PACK_TARGETS} accounts.`, [{ path: 'scope_id', message: 'Too many accounts' }]);
     for (const a of await many(db, 'select id, code, name from account where id = any($1) order by code', [ids])) {
       targets.push({ scope_kind: 'account', scope_id: a.id, label: `${a.code} - ${a.name}`, account_id: a.id, code: a.code });
     }
@@ -189,10 +234,12 @@ export async function generatePackRuns(db, packId, { scope_kind: scopeKind = 'fi
     const buffer = await exportReport(results, 'pdf', ctx);
     const finished = new Date();
     const name = `${[slug(pack.name), slug(target.code ?? target.label), finished.toISOString().slice(0, 10)].filter(Boolean).join('_')}.pdf`;
+    // Every account any of the reports was about; null as soon as one of them is firm-wide.
+    const accountIds = results.some((r) => !Array.isArray(r.accountIds)) ? null : [...new Set(results.flatMap((r) => r.accountIds))];
     const { id: runId } = await insertRun(db, {
       code: `pack:${pack.id}`, title: pack.name, params: JSON.stringify({ output, reports: pack.items.map((i) => i.report_code) }),
       scope_kind: target.scope_kind, scope_id: target.scope_id, coverage_label: target.label, requested_by: user?.id ?? null, created_by: user?.id ?? null,
-      report_pack_id: pack.id, report_schedule_id: extra.scheduleId ?? null, status: 'done', format: 'pdf', file: buffer, file_name: name,
+      report_pack_id: pack.id, report_schedule_id: extra.scheduleId ?? null, account_ids: accountIds, status: 'done', format: 'pdf', file: buffer, file_name: name,
       content_type: FORMATS.pdf.contentType, file_size: buffer.length, row_count: results.reduce((n, r) => n + r.row_count, 0),
       started_at: started, finished_at: finished, duration_ms: finished - started,
     });

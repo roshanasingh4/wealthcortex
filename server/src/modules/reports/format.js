@@ -9,9 +9,13 @@ export const isBlank = (v) => v === null || v === undefined || v === '';
 
 function toDecimal(v) {
   if (isBlank(v)) return null;
+  // Nothing a report prints has more digits than this. Longer text, or an exponent that would expand to
+  // thousands of digits ("1e9000000"), is not a figure.
+  if (typeof v === 'string' && v.length > 80) return null;
+  if (typeof v !== 'string' && typeof v !== 'number' && !(v instanceof Decimal)) return null;
   try {
     const d = new Decimal(typeof v === 'string' ? v.trim() : v);
-    return d.isFinite() ? d : null;
+    return d.isFinite() && Math.abs(d.e) <= 60 ? d : null;
   } catch {
     return null;
   }

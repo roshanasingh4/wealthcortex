@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { many, one, withTx } from '../../db.js';
 import { badRequest, conflict, rule } from '../../http.js';
-import { addDays, eachDay, isDate, isWeekend } from '../../lib/dates.js';
+import { addDays, daysBetween, eachDay, isDate, isWeekend } from '../../lib/dates.js';
 import { D, ZERO, formatInr } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
 import { applyCorporateAction, dueCorporateActions } from '../corporate-actions/service.js';
@@ -30,7 +30,7 @@ export const STEPS = [
   { step: 'advance_processing_date', label: 'Advance the processing date', phase: 'end_of_day' },
 ];
 export const STEP_NAMES = STEPS.map((s) => s.step);
-const MAX_RANGE_DAYS = 366;
+export const MAX_RANGE_DAYS = 366;
 const RUNNING_WINDOW = "interval '30 minutes'";
 
 /** A step that cannot finish throws this; `summary` is kept on the step row beside the error. */
@@ -246,7 +246,10 @@ const OPTIONAL = {
  * null to behave as if the module were not installed (tests use both).
  */
 async function optionalFunction(key, ctx = {}) {
-  if (ctx[key] !== undefined) return ctx[key];
+  // `key` is always one of the names written in OPTIONAL above, and the file that gets imported is built from that
+  // table and this module's own folder: nothing from a request, the database or the environment reaches the path.
+  if (!Object.prototype.hasOwnProperty.call(OPTIONAL, key)) throw new Error(`Unknown optional step function "${key}"`);
+  if (Object.prototype.hasOwnProperty.call(ctx, key) && ctx[key] !== undefined) return ctx[key];
   const spec = OPTIONAL[key];
   const only = process.env.WC_ONLY_MODULES?.split(',').map((x) => x.trim());
   if (only && !only.includes(spec.module)) return null;
@@ -340,7 +343,12 @@ async function stepAdvanceDate(db, date, user) {
   if (firm.processing_date && firm.processing_date >= date) {
     return { processing_date: firm.processing_date, previous: firm.processing_date, text: `Processing date stays at ${firm.processing_date}` };
   }
-  await db.query('update firm set processing_date = $2, updated_at = now(), updated_by = $3 where id = $1', [firm.id, date, user?.id ?? null]);
+  // The date and its audit row are written together, whether or not the caller already holds a transaction.
+  await db.query(`
+    with moved as (update firm set processing_date = $2, updated_at = now(), updated_by = $3 where id = $1 returning id)
+    insert into audit_log (entity, entity_id, action, before, after, user_id)
+    select 'firm', id, 'processing_date', $4::jsonb, $5::jsonb, $3 from moved`,
+  [firm.id, date, user?.id ?? null, JSON.stringify({ processing_date: firm.processing_date }), JSON.stringify({ processing_date: date })]);
   return { processing_date: date, previous: firm.processing_date, text: `Processing date is now ${date}` };
 }
 
@@ -378,8 +386,10 @@ async function markStep(db, date, step, status, { summary, error = null, user } 
  */
 export async function runStep(db, date, step, user = null, ctx = {}) {
   if (!isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
-  const runner = ctx.runners?.[step] ?? RUNNERS[step];
-  if (!runner) throw badRequest(`Unknown step "${step}"`, [{ path: 'step', message: `Must be one of ${STEP_NAMES.join(', ')}` }]);
+  // Step names are looked up as own properties of fixed tables: `constructor`, `__proto__` and the like are not steps.
+  const own = (table, key) => (table && typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+  const runner = STEP_NAMES.includes(step) ? own(ctx.runners, step) ?? own(RUNNERS, step) : null;
+  if (typeof runner !== 'function') throw badRequest(`Unknown step "${step}"`, [{ path: 'step', message: `Must be one of ${STEP_NAMES.join(', ')}` }]);
   await markStep(db, date, step, 'running', { user });
   try {
     const summary = await runner(db, date, user, ctx);
@@ -396,12 +406,18 @@ export async function runStep(db, date, step, user = null, ctx = {}) {
 }
 
 async function startJob(db, job, date, params, user) {
-  const running = await one(db, `
-    select id from job_run where job in ('daily_processing', 'daily_processing_range') and status = 'running' and started_at > now() - ${RUNNING_WINDOW} limit 1`);
-  if (running) throw conflict('Daily processing is already running. Wait for it to finish');
-  return one(db, `
-    insert into job_run (job, business_date, params, status, created_by, updated_by) values ($1, $2, $3, 'running', $4, $4) returning id`,
-  [job, date, JSON.stringify(params), user?.id ?? null]);
+  // Check for a running job and record the new one under one advisory lock, in a short transaction of its own, so
+  // that two requests arriving together take turns: the second sees the first one's row and is refused.
+  void db;
+  return withTx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext('wc_daily_processing'))");
+    const running = await one(tx, `
+      select id from job_run where job in ('daily_processing', 'daily_processing_range') and status = 'running' and started_at > now() - ${RUNNING_WINDOW} limit 1`);
+    if (running) throw conflict('Daily processing is already running. Wait for it to finish');
+    return one(tx, `
+      insert into job_run (job, business_date, params, status, created_by, updated_by) values ($1, $2, $3, 'running', $4, $4) returning id`,
+    [job, date, JSON.stringify(params), user?.id ?? null]);
+  });
 }
 
 const finishJob = (db, id, status, summary, error = null) => db.query(
@@ -428,8 +444,9 @@ async function runSteps(db, date, user, steps, ctx) {
  */
 export async function runDay(db, date, user = null, { steps = null, ...ctx } = {}) {
   if (!isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
-  const unknown = (steps || []).filter((s) => !STEP_NAMES.includes(s));
-  if (unknown.length) throw badRequest(`Unknown step "${unknown[0]}"`, [{ path: 'steps', message: `Must be among ${STEP_NAMES.join(', ')}` }]);
+  if (steps !== null && !Array.isArray(steps)) throw badRequest('steps must be a list of step names', [{ path: 'steps', message: 'Not a list' }]);
+  const unknown = (steps || []).filter((s) => typeof s !== 'string' || !STEP_NAMES.includes(s));
+  if (unknown.length) throw badRequest(`Unknown step "${String(unknown[0]).slice(0, 60)}"`, [{ path: 'steps', message: `Must be among ${STEP_NAMES.join(', ')}` }]);
   const chosen = steps?.length ? STEP_NAMES.filter((s) => steps.includes(s)) : STEP_NAMES;
   const job = await startJob(db, 'daily_processing', date, { date, steps: chosen }, user);
   try {
@@ -458,7 +475,7 @@ export async function businessDays(db, from, to) {
 export async function runRange(db, from, to, user = null, ctx = {}) {
   for (const [k, v] of Object.entries({ from, to })) if (!isDate(v)) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
-  if (eachDay(from, to).length > MAX_RANGE_DAYS) throw badRequest(`Run at most ${MAX_RANGE_DAYS} days at a time`, [{ path: 'to', message: 'Range too long' }]);
+  if (daysBetween(from, to) >= MAX_RANGE_DAYS) throw badRequest(`Run at most ${MAX_RANGE_DAYS} days at a time`, [{ path: 'to', message: 'Range too long' }]);
   const dates = await businessDays(db, from, to);
   const job = await startJob(db, 'daily_processing_range', to, { from, to }, user);
   const days = [];
@@ -531,7 +548,7 @@ export async function processingStatus(db, date) {
 export async function processingCalendar(db, from, to) {
   for (const [k, v] of Object.entries({ from, to })) if (!isDate(v)) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Required date' }]);
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
-  if (eachDay(from, to).length > MAX_RANGE_DAYS) throw rule(`Ask for at most ${MAX_RANGE_DAYS} days`);
+  if (daysBetween(from, to) >= MAX_RANGE_DAYS) throw rule(`Ask for at most ${MAX_RANGE_DAYS} days`);
   const rows = await many(db, 'select business_date, step, status from processing_step_run where business_date between $1 and $2', [from, to]);
   const holidays = new Map((await many(db, 'select date, description from holiday where exchange_id is null and date between $1 and $2', [from, to])).map((r) => [r.date, r.description]));
   const firm = await one(db, 'select processing_date from firm order by id limit 1');

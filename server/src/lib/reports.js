@@ -11,6 +11,10 @@
 //     { name: 'as_of', label: 'As of', type: 'date', required: true, default: 'processing_date' },
 //   ],
 //   roles: [],                            // optional: restrict to these roles (admin always allowed)
+//   referenceData: true,                  // only with coverage: false. A report that is not about a set of accounts is
+//                                         // refused (403) to users limited to some clients, unless it says here that it
+//                                         // shows reference data only, or `selfScoped: true`: its run() limits what it
+//                                         // returns to what `user` may see (lib/access.js) by itself.
 //   async run(db, { accountIds, params, user, coverage }) {
 //     return {
 //       title: 'Holdings statement',

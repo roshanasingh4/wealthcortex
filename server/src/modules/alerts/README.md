@@ -80,9 +80,8 @@ today and approximate for a past date. `value_change_pct` values the coverage a 
 
 ## Routes
 
-Writers are every role except `viewer`. A user limited by `user_scope` sees events on their own
-accounts, market events, and coverage-level events of rules they created; they cannot save a rule
-whose coverage includes accounts outside their scope (403).
+Writers are every role except `viewer`. See "Security" at the end for what a user limited by
+`user_scope` may see and change.
 
 | Route | Roles | Result |
 |---|---|---|
@@ -94,7 +93,7 @@ whose coverage includes accounts outside their scope (403).
 | `DELETE /api/alert-rules/:id` | writers | 204; the rule's events go with it |
 | `POST /api/alert-rules/:id/test` `{ date? }` | any | `{ rule_id, date, count, would_fire: [{ account_id, security_id, value, threshold, message }] }`. Nothing is stored. Limited to what the caller may see |
 | `POST /api/alert-rules/test` | writers | the same for an unsaved rule (a create body plus optional `date`) |
-| `POST /api/alerts/evaluate` `{ date?, rule_ids?, force? }` | admin, operations, compliance, fund_manager | the `evaluateAlerts` result |
+| `POST /api/alerts/evaluate` `{ date?, rule_ids?, force? }` | admin, operations; never a user limited to some clients (403) | the `evaluateAlerts` result. At most 1,000 rule ids. Writes an audit row (`job_run`, `alerts_evaluate`) |
 | `GET /api/alerts?status=&kind=&rule_id=&account_id=&security_id=&from=&to=&page=&pageSize=` | any | `{ rows, total, page, pageSize }`, newest first. `status` may be a comma list. Rows carry `rule_name`, `rule_kind`, `account_code/name`, `security_code/name`, `acknowledged_by_name`, `closed_by_name` |
 | `GET /api/alerts/summary` | any | `{ open, by_kind: { portfolio, market, account }, acknowledged }` (open counts by rule kind) |
 | `POST /api/alerts/:id/acknowledge` `{ note? }` | writers | the event; 422 unless it is open |
@@ -144,3 +143,33 @@ WC_TEST_DB=wealthcortex_test_alerts WC_ONLY_MODULES=org,admin,clients,securities
 
 `conditions.test.js` needs no database rows; `alerts.test.js` uses the scenario in
 `../dashboard/scenario.js`.
+
+## Security
+
+**Per-client isolation.** For a user limited by `user_scope` (see `lib/access.js`):
+
+- A rule is theirs to read and change only when its coverage is one of their accounts, owners or
+  family groups and every account it resolves to is visible to them. Firm-level market rules (kind
+  `market` over the firm: prices, not client data) can be read but not changed (403). Every other
+  rule is left out of the list and answers 404 by id, on `GET`, `PUT`, `DELETE` and `/test`.
+- Saving a rule over a client outside their coverage is a 404 (the same answer whether or not the
+  record exists); coverage that spans clients (the firm, a strategy, a list...) is a 403.
+- Events: those on their accounts, and events without an account (a coverage as a whole, a market
+  price) only when the rule itself is visible to them. The same applies to acknowledge and close
+  (404 otherwise, and a bulk acknowledge is all or nothing) and to the `alert-events` report.
+
+**Rule JSON.** A condition is data, never code. `normalizeCondition` looks the type up as an own
+property of `CONDITION_TYPES` (so `constructor`, `__proto__` and the like are not types), reads
+only that type's own fields, and returns a new flat object of text and numbers: anything else in
+the body, however deeply nested, is dropped before it is stored. Figures are bounded (amounts and
+prices at most 15 digits and 6 decimals, percentages 7 digits and 6 decimals, days 1 to 3660) so a
+stored event always fits its columns. `evaluateCondition` calls one of the functions in the fixed
+`EVALUATORS` table and nothing else; there is no expression language and no property path. Stored
+rules are normalized again on every evaluation, so a row that could not have been created through
+the API is reported as failed and the run carries on.
+
+**Other limits.** Rule name 200 characters, e-mail 254, note 2,000; a bulk acknowledge takes at
+most 500 ids; `page` and `pageSize` are clamped; list filters (`kind`, `status`, ids, dates) are
+checked and search text is matched literally. `PUT` starts from the stored rule's own fields and a
+body can replace those only: ids, authors, timestamps and `last_evaluated_on` never come from a
+request. Rule changes, the evaluation job, and every acknowledge and close are audited.

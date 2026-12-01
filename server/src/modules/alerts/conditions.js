@@ -40,17 +40,35 @@ const ordinal = (n) => {
 
 // ---- condition definitions ----
 
-const DECIMAL = /^\d+(\.\d+)?$/;
+// Figures are bounded so that what a rule stores (alert_event.value / threshold are numeric(28,6)) always fits,
+// and only plain text or numbers are read: a list or an object is never turned into a figure.
+const AMOUNT = /^\d{1,15}(\.\d{1,6})?$/;
+const PCT = /^\d{1,7}(\.\d{1,6})?$/;
+const SIGNED_PCT = /^-?\d{1,7}(\.\d{1,6})?$/;
+const scalar = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : null);
+const matching = (re, v, message) => {
+  const text = scalar(v);
+  return text !== null && re.test(text) ? text : fail(message);
+};
+const oneOf = (list, v, message) => (typeof v === 'string' && list.includes(v) ? v : fail(message));
+const wholeNumber = (v) => {
+  const text = scalar(v);
+  return text !== null && /^\d{1,9}$/.test(text) ? Number(text) : NaN;
+};
 const FIELD_CHECKS = {
-  amount: (v) => (DECIMAL.test(String(v)) ? String(v) : fail('Enter an amount of zero or more')),
-  pct: (v) => (DECIMAL.test(String(v)) ? String(v) : fail('Enter a percentage of zero or more')),
-  price: (v) => (DECIMAL.test(String(v)) && D(v).gt(0) ? String(v) : fail('Enter a price above zero')),
-  days: (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 3660 ? Number(v) : fail('Enter a whole number of days from 1 to 3660')),
-  security: (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : fail('Choose a security')),
-  direction: (v) => (['down', 'up', 'either'].includes(v) ? v : fail('Choose down, up or either')),
-  flow_direction: (v) => (['in', 'out', 'either'].includes(v) ? v : fail('Choose in, out or either')),
-  level: (v) => (['account', 'coverage'].includes(v) ? v : fail('Choose each account or the coverage as a whole')),
-  kyc_status: (v) => (['pending', 'verified', 'expired'].includes(v) ? v : fail('Choose pending, verified or expired')),
+  amount: (v) => matching(AMOUNT, v, 'Enter an amount of zero or more (at most 15 digits and 6 decimals)'),
+  pct: (v) => matching(PCT, v, 'Enter a percentage of zero or more'),
+  signed_pct: (v) => matching(SIGNED_PCT, v, 'Enter a percentage (it may be negative)'),
+  price: (v) => {
+    const text = matching(AMOUNT, v, 'Enter a price above zero');
+    return D(text).gt(0) ? text : fail('Enter a price above zero');
+  },
+  days: (v) => (wholeNumber(v) >= 1 && wholeNumber(v) <= 3660 ? wholeNumber(v) : fail('Enter a whole number of days from 1 to 3660')),
+  security: (v) => (wholeNumber(v) > 0 ? wholeNumber(v) : fail('Choose a security')),
+  direction: (v) => oneOf(['down', 'up', 'either'], v, 'Choose down, up or either'),
+  flow_direction: (v) => oneOf(['in', 'out', 'either'], v, 'Choose in, out or either'),
+  level: (v) => oneOf(['account', 'coverage'], v, 'Choose each account or the coverage as a whole'),
+  kyc_status: (v) => oneOf(['pending', 'verified', 'expired'], v, 'Choose pending, verified or expired'),
 };
 function fail(message) {
   throw new Error(message);
@@ -81,23 +99,32 @@ export const CONDITION_TYPES = {
   no_activity_days: { kind: 'account', fields: { days: req('days') } },
   lots_turning_long_term_within_days: { kind: 'account', fields: { days: req('days') } },
 };
-FIELD_CHECKS.signed_pct = (v) => (/^-?\d+(\.\d+)?$/.test(String(v)) ? String(v) : fail('Enter a percentage (it may be negative)'));
+
+const own = (object, key) => (Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined);
+
+/** The definition of a condition type, or null. Only the names listed in CONDITION_TYPES are types: `constructor`, `__proto__` and the like are not. */
+export function conditionType(type) {
+  return typeof type === 'string' && Object.prototype.hasOwnProperty.call(CONDITION_TYPES, type) ? CONDITION_TYPES[type] : null;
+}
 
 /**
  * Check a condition against its type and return a clean copy (decimals as strings, days as integers).
+ * The copy holds the type and that type's own fields and nothing else: whatever else the input carries, however
+ * deeply nested, is dropped, so a stored rule is always a small flat object of text and numbers.
  * Throws a 400 with one detail per bad field, paths prefixed `condition.`.
  */
 export function normalizeCondition(kind, raw) {
-  const type = raw && typeof raw === 'object' ? raw.type : null;
-  const def = CONDITION_TYPES[type];
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const type = own(input, 'type');
+  const def = conditionType(type);
   if (!def) throw badRequest('Choose what the alert watches for', [{ path: 'condition.type', message: 'Unknown condition' }]);
   if (def.kind !== kind) {
-    throw badRequest(`"${type}" is not a ${kind} condition`, [{ path: 'condition.type', message: `Belongs to ${def.kind} alerts` }]);
+    throw badRequest(`"${type}" is not a ${String(kind).slice(0, 40)} condition`, [{ path: 'condition.type', message: `Belongs to ${def.kind} alerts` }]);
   }
   const out = { type };
   const details = [];
   for (const [name, field] of Object.entries(def.fields)) {
-    const value = raw[name];
+    const value = own(input, name);
     if (value === undefined || value === null || value === '') {
       if (field.required) details.push({ path: `condition.${name}`, message: 'Required' });
       else if (field.fallback !== undefined) out[name] = field.fallback;
@@ -276,7 +303,8 @@ export function nextAnniversary(inception, date) {
  * @returns [{ security_id, value, threshold, message }] - one entry per thing that fires (several for per-holding conditions)
  */
 export function evaluateCondition(condition, subject, context = {}) {
-  const fn = EVALUATORS[condition?.type];
-  if (!fn) throw new Error(`Unknown alert condition "${condition?.type}"`);
-  return fn(condition, subject, context);
+  const type = condition && typeof condition === 'object' ? condition.type : undefined;
+  // A fixed table of functions written here: a rule only ever names one of them.
+  if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(EVALUATORS, type)) throw new Error(`Unknown alert condition "${String(type).slice(0, 40)}"`);
+  return EVALUATORS[type](condition, subject, context);
 }
