@@ -1,0 +1,74 @@
+.portfolio-note {
+  margin-top: var(--wc-2);
+  font-size: var(--wc-text-sm);
+  max-width: 90ch;
+}
+
+/* Allocation: one stacked bar, then the figures as a table */
+.portfolio-allocation {
+  max-width: 720px;
+}
+
+.portfolio-allocation__bar {
+  display: flex;
+  height: 14px;
+  gap: 1px;
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-ink);
+}
+
+.portfolio-allocation__bar span {
+  flex-basis: 0;
+  min-width: 2px;
+}
+
+.portfolio-allocation__legend {
+  width: 100%;
+  margin-top: var(--wc-2);
+  border-collapse: collapse;
+  font-size: var(--wc-text-sm);
+}
+
+.portfolio-allocation__legend th,
+.portfolio-allocation__legend td {
+  padding: 5px var(--wc-2) 5px 0;
+  text-align: left;
+  font-weight: 400;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.portfolio-allocation__legend thead th {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  font-weight: 560;
+}
+
+.portfolio-allocation__legend .num {
+  text-align: right;
+  padding-right: 0;
+}
+
+.portfolio-allocation__swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--wc-2);
+  border: 1px solid var(--wc-ink);
+}
+
+/* Value over time */
+.portfolio-chart {
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+  padding: var(--wc-4) var(--wc-4) var(--wc-2);
+}
+
+.portfolio-chart figcaption {
+  padding-top: var(--wc-1);
+  font-size: var(--wc-text-xs);
+}
+
+.portfolio-presets {
+  display: inline-flex;
+  gap: var(--wc-1);
+}

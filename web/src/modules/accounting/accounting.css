@@ -1,0 +1,22 @@
+.accounting-asof {
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.accounting-desc {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-sm);
+}
+
+/* The line under the trial balance */
+.accounting-balance {
+  margin-top: var(--wc-3);
+  padding-left: var(--wc-3);
+  border-left: 3px solid var(--wc-green);
+  font-weight: 560;
+}
+
+.accounting-balance.is-out {
+  border-left-color: var(--wc-brick);
+  color: var(--wc-brick);
+}

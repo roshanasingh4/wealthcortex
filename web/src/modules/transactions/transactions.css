@@ -1,0 +1,379 @@
+/* Shared pickers */
+.transactions-picker__list {
+  max-width: min(520px, 90vw);
+}
+
+.transactions-picker__code {
+  font-weight: 620;
+}
+
+.transactions-picker__security {
+  display: flex;
+  flex-direction: column;
+}
+
+.transactions-picker__meta {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+}
+
+/* Date range: preset, from, to on one line */
+.transactions-daterange {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+}
+
+.transactions-daterange .wc-input {
+  width: auto;
+}
+
+/* Ledger table: group headings, opening and subtotal lines inside one ruled table */
+.transactions-ledger__group th {
+  position: static;
+  height: var(--wc-row-h);
+  padding-top: var(--wc-2);
+  color: var(--wc-ink);
+  font-size: var(--wc-text-sm);
+  font-weight: 620;
+  border-bottom: 1px solid var(--wc-rule-strong);
+}
+
+.transactions-ledger__opening td {
+  color: var(--wc-muted);
+}
+
+.transactions-ledger__subtotal td {
+  font-weight: 620;
+  border-top: 1px solid var(--wc-rule-strong);
+  border-bottom: 1px solid var(--wc-ink);
+}
+
+.transactions-ledger tbody tr:last-child td {
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+/* Several footer lines: only the last carries the double rule, and they do not stick. */
+.transactions-ledger tfoot td {
+  position: static;
+  border-top: 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.transactions-ledger tfoot tr:first-child td {
+  border-top: 1px solid var(--wc-ink);
+}
+
+.transactions-ledger tfoot tr:last-child td {
+  border-bottom: 3px double var(--wc-ink);
+}
+
+.transactions-ledger__line td {
+  font-weight: 400;
+}
+
+/* Entry screen: form on the left, live summary on the right */
+.transactions-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 640px) minmax(340px, 580px);
+  gap: var(--wc-8);
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .transactions-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.transactions-entry__form > * + * {
+  margin-top: var(--wc-3);
+}
+
+.transactions-entry__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--wc-3) var(--wc-4);
+  align-items: start;
+  padding-top: var(--wc-4);
+  margin-top: var(--wc-4);
+  border-top: 1px solid var(--wc-ink);
+}
+
+.transactions-entry__grid > * {
+  grid-column: span 2;
+}
+
+.transactions-entry__grid > .transactions-entry__wide {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 720px) {
+  /* Figures sit four to a line so quantity, price, amount and charges read across. */
+  .transactions-entry__grid > .wc-field:has(.wc-input--num),
+  .transactions-entry__grid > div:not(.transactions-entry__wide):has(.wc-input--num),
+  .transactions-entry__grid > .wc-field:has(.wc-input--date) {
+    grid-column: span 1;
+  }
+}
+
+.transactions-entry__gap {
+  display: none;
+}
+
+@media (min-width: 720px) {
+  .transactions-entry__grid > .transactions-entry__gap {
+    display: block;
+    grid-column: span 2;
+  }
+}
+
+.transactions-entry__label {
+  margin-bottom: var(--wc-1);
+  font-size: var(--wc-text-sm);
+  font-weight: 560;
+}
+
+.transactions-entry__alert {
+  padding-left: var(--wc-3);
+  border-left: 3px solid var(--wc-brick);
+  color: var(--wc-brick);
+  font-weight: 560;
+}
+
+.transactions-entry__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+  padding-top: var(--wc-4);
+  margin-top: var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}
+
+/* Segmented control: radios drawn as one ruled strip */
+.transactions-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.transactions-segmented__item {
+  position: relative;
+  margin: 0 -1px -1px 0;
+  cursor: pointer;
+}
+
+.transactions-segmented__item input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.transactions-segmented__item span {
+  display: flex;
+  align-items: center;
+  height: var(--wc-control-h);
+  padding: 0 var(--wc-3);
+  border: 1px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+  white-space: nowrap;
+}
+
+.transactions-segmented__item:first-of-type span {
+  border-radius: var(--wc-radius) 0 0 var(--wc-radius);
+}
+
+.transactions-segmented__item:last-of-type span {
+  border-radius: 0 var(--wc-radius) var(--wc-radius) 0;
+}
+
+.transactions-segmented__item:hover span {
+  background: var(--wc-hover);
+}
+
+.transactions-segmented__item.is-selected {
+  z-index: 1;
+}
+
+.transactions-segmented__item.is-selected span {
+  border-color: var(--wc-green);
+  background: var(--wc-green);
+  color: var(--wc-surface);
+  font-weight: 560;
+}
+
+.transactions-segmented__item input:focus-visible + span {
+  outline: var(--wc-focus);
+  outline-offset: 2px;
+}
+
+/* Live summary */
+.transactions-preview {
+  position: sticky;
+  top: var(--wc-4);
+  padding-left: var(--wc-6);
+  border-left: 1px solid var(--wc-ink);
+  font-size: var(--wc-text-sm);
+}
+
+@media (max-width: 1100px) {
+  .transactions-preview {
+    position: static;
+    padding: var(--wc-4) 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--wc-ink);
+  }
+}
+
+.transactions-preview > * + * {
+  margin-top: var(--wc-4);
+}
+
+.transactions-preview.is-refreshing > :not(h2) {
+  opacity: 0.55;
+}
+
+.transactions-preview section {
+  overflow-x: auto;
+}
+
+.transactions-preview section > h3 {
+  margin-bottom: var(--wc-1);
+}
+
+.transactions-preview__figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-3) var(--wc-6);
+}
+
+.transactions-preview__figures dt {
+  color: var(--wc-muted);
+}
+
+.transactions-preview__figures dd {
+  font-size: var(--wc-text-lg);
+  font-weight: 560;
+  text-align: left;
+}
+
+.transactions-preview__figures .transactions-preview__net {
+  font-size: var(--wc-text-2xl);
+  line-height: 1.2;
+}
+
+.transactions-preview__error {
+  padding-left: var(--wc-3);
+  border-left: 3px solid var(--wc-brick);
+}
+
+.transactions-preview__errortitle {
+  color: var(--wc-brick);
+  font-size: var(--wc-text-md);
+  font-weight: 620;
+}
+
+.transactions-preview__warn {
+  color: var(--wc-brick);
+  font-weight: 560;
+}
+
+/* Small hairline tables for lots and ledger entries */
+.transactions-mini {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+  border-top: 1px solid var(--wc-ink);
+}
+
+.transactions-mini th,
+.transactions-mini td {
+  padding: 6px var(--wc-2);
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.transactions-mini th {
+  color: var(--wc-muted);
+  font-size: var(--wc-text-xs);
+  font-weight: 560;
+}
+
+.transactions-mini .num {
+  text-align: right;
+}
+
+.transactions-mini tfoot td {
+  font-weight: 620;
+  border-top: 1px solid var(--wc-ink);
+  border-bottom: 3px double var(--wc-ink);
+}
+
+/* Detail page */
+.transactions-detail__note {
+  margin-bottom: var(--wc-3);
+  padding-left: var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+}
+
+.transactions-detail__history {
+  font-size: var(--wc-text-sm);
+}
+
+.transactions-detail__history li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.transactions-detail__history li > span:first-child {
+  font-weight: 560;
+}
+
+.transactions-reverse__reason {
+  margin-top: var(--wc-4);
+}
+
+/* Batch grid: inputs fill their cells like a spreadsheet */
+.transactions-batch .wc-table td {
+  padding: 2px;
+  overflow: visible;
+}
+
+.transactions-batch .wc-table td.is-right,
+.transactions-batch .wc-table td.transactions-batch__status {
+  padding: 0 var(--wc-3);
+}
+
+.transactions-batch .wc-input {
+  height: calc(var(--wc-row-h) - 5px);
+  border-color: transparent;
+  border-radius: 0;
+}
+
+.transactions-batch .wc-input:hover:not(:focus-visible) {
+  border-color: var(--wc-rule-strong);
+}
+
+.transactions-batch__status {
+  max-width: none;
+  white-space: normal;
+  min-width: 260px;
+}
+
+.transactions-batch__foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-3);
+  padding-top: var(--wc-3);
+  font-size: var(--wc-text-sm);
+}

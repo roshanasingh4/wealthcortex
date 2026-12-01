@@ -1,0 +1,154 @@
+// One entry per book: where it comes from, whether it covers a period or a date,
+// and how its { columns, rows, totals, groups } shape is laid out by LedgerTable.
+import { formatMoney, humanize } from '../../lib/format.js';
+import { abs, isZero } from '../transactions/lib/decimal.js';
+
+const TERM = { short: 'Short term', long: 'Long term' };
+const SECTIONS = { income: 'Income', expense: 'Expenses', asset: 'Assets', liability: 'Liabilities', capital: 'Capital' };
+const sectionLabel = (g) => SECTIONS[g.key] || humanize(g.key);
+
+/**
+ * The line under the trial balance: debits and credits agree, or by how much they do not.
+ * Returns { ok, text }.
+ */
+export function balanceLine(totals) {
+  if (!totals) return null;
+  const difference = totals.difference ?? '0';
+  if (isZero(difference)) return { ok: true, text: `In balance: debits and credits both total ${formatMoney(totals.debit)}.` };
+  return { ok: false, text: `Out of balance by ${formatMoney(abs(difference))}. Tell an administrator; the ledger should never be out of balance.` };
+}
+
+export const BOOKS = [
+  {
+    id: 'bank-book',
+    label: 'Bank book',
+    path: '/accounting/bank-book',
+    period: 'range',
+    description: 'Cash in and out of each account with a running balance.',
+    options: {
+      group: {
+        opening: (g) => ({ balance: g.opening }),
+        closing: (g) => ({ receipt: g.receipts, payment: g.payments, balance: g.closing }),
+      },
+      closingLabel: 'Closing balance',
+      totals: false,
+      lines: ({ totals: t = {} }) => [
+        { label: 'All accounts, opening', values: { balance: t.opening } },
+        { label: 'All accounts, closing', values: { receipt: t.receipts, payment: t.payments, balance: t.closing }, strong: true },
+      ],
+    },
+  },
+  {
+    id: 'security-ledger',
+    label: 'Security ledger',
+    path: '/accounting/security-ledger',
+    period: 'range',
+    security: true,
+    description: 'Quantity and cost movements of each security. Pick one security, or leave it empty for all.',
+    options: {
+      signed: ['realized_gain'],
+      group: {
+        opening: (g) => ({ quantity_balance: g.opening_quantity, cost_balance: g.opening_cost }),
+        closing: (g) => ({ quantity_balance: g.closing_quantity, cost_balance: g.closing_cost }),
+      },
+      closingLabel: 'Closing balance',
+      totals: { label: 'Total movements', values: (t) => ({ quantity_in: t.quantity_in, quantity_out: t.quantity_out, realized_gain: t.realized_gain }) },
+    },
+  },
+  {
+    id: 'capital-register',
+    label: 'Capital register',
+    path: '/accounting/capital-register',
+    period: 'range',
+    description: 'Capital brought in and taken out by investors, with running contributed capital.',
+    options: {
+      group: {
+        opening: (g) => ({ balance: g.opening }),
+        closing: (g) => ({ capital_in: g.capital_in, capital_out: g.capital_out, balance: g.closing }),
+      },
+      closingLabel: 'Closing balance',
+      totals: false,
+      lines: ({ totals: t = {} }) => [
+        { label: 'All accounts, opening', values: { balance: t.opening } },
+        { label: 'All accounts, closing', values: { capital_in: t.capital_in, capital_out: t.capital_out, balance: t.closing }, strong: true },
+      ],
+    },
+  },
+  {
+    id: 'open-lots',
+    label: 'Open lots',
+    path: '/accounting/open-lots',
+    period: 'as_of',
+    description: 'Every open tax lot valued at the latest price on or before the date.',
+    options: {
+      signed: ['unrealized_gain'],
+      format: { term: (v) => TERM[v] || v },
+      totals: { label: 'Total', values: (t) => ({ cost: t.cost, market_value: t.market_value, unrealized_gain: t.unrealized_gain }) },
+      lines: (data) => [
+        { label: 'Of which short term', values: { unrealized_gain: data.totals?.short_term_gain } },
+        { label: 'Of which long term', values: { unrealized_gain: data.totals?.long_term_gain } },
+      ],
+    },
+  },
+  {
+    id: 'trial-balance',
+    label: 'Trial balance',
+    path: '/accounting/trial-balance',
+    period: 'as_of',
+    description: 'Net debit or credit balance of every ledger account.',
+    options: { format: { kind: (v) => humanize(v) }, totals: { label: 'Total', values: (t) => ({ debit: t.debit, credit: t.credit }) } },
+    balance: true,
+  },
+  {
+    id: 'profit-loss',
+    label: 'Profit and loss',
+    path: '/accounting/profit-loss',
+    period: 'range',
+    description: 'Income and expenses recognised in the ledger over the period.',
+    options: {
+      hide: ['section'],
+      group: { by: 'section', label: sectionLabel },
+      closingLabel: 'Total',
+      totals: false,
+      lines: (data) => [{ label: 'Net profit', values: { amount: data.totals?.net_profit }, strong: true }],
+      signed: [],
+    },
+  },
+  {
+    id: 'balance-sheet',
+    label: 'Balance sheet',
+    path: '/accounting/balance-sheet',
+    period: 'as_of',
+    description: 'Assets, liabilities and capital, with investments carried at cost.',
+    options: {
+      hide: ['section'],
+      group: { by: 'section', label: sectionLabel },
+      closingLabel: 'Total',
+      totals: false,
+      lines: (data) => [
+        { label: 'Total assets', values: { amount: data.totals?.assets }, strong: true },
+        { label: 'Total liabilities and capital', values: { amount: data.totals?.liabilities_and_capital }, strong: true },
+        { label: 'Memo: investments at cost', values: { amount: data.memo?.investments_at_cost } },
+        { label: 'Memo: investments at market value', values: { amount: data.memo?.investments_market_value } },
+        { label: 'Memo: unrealized gain not in the books', values: { amount: data.memo?.unrealized_gain } },
+      ],
+    },
+  },
+  {
+    id: 'income',
+    label: 'Income',
+    path: '/accounting/income',
+    period: 'range',
+    kind: true,
+    description: 'Dividends, interest and other income received, gross and net of tax deducted.',
+    options: { totals: { label: 'Total', values: (t) => ({ gross: t.gross, tds: t.tds, charges: t.charges, net: t.net }) } },
+  },
+  {
+    id: 'expenses',
+    label: 'Expenses',
+    path: '/accounting/expenses',
+    period: 'range',
+    description: 'Fees, expenses and tax paid from the accounts.',
+    options: { totals: { label: 'Total', values: (t) => ({ amount: t.amount, taxes: t.taxes, total: t.total }) } },
+  },
+];
