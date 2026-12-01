@@ -17,6 +17,15 @@ export const ROLES = {
   staleFull: ['MALNAD', 'VAJRA'], staleTiny: ['AROGYAM', 'RATHIN'],
 };
 
+/**
+ * The demo sign-ins: [login, roles]. `compliance2` exists because a regulatory filing is reviewed by a second
+ * compliance user. The e-mail address of each is <login>@example.com.
+ */
+export const DEMO_USERS = [
+  ['admin', ['admin']], ['ops', ['operations']], ['checker', ['checker']], ['fm', ['fund_manager', 'dealer']], ['rm', ['relationship_manager']],
+  ['compliance', ['compliance']], ['compliance2', ['compliance']], ['viewer', ['viewer']],
+];
+
 /** Holiday dates between two dates from the month-day list, weekends left out. */
 export function holidayDates(from, to, skip = new Set()) {
   const out = [];
@@ -70,19 +79,15 @@ export async function seedOrg(S) {
 
   // Sign-ins. One password for all of them (SEED_PASSWORD); the summary prints it.
   const password_hash = await hashPassword(S.password);
-  const userDefs = [
-    ['admin', 'Demo Administrator', ['admin'], null],
-    ['ops', staffBy('operations')[0].name, ['operations'], staffBy('operations')[0].id],
-    ['checker', S.person().name, ['checker'], null],
-    ['fm', staffBy('fund_manager')[0].name, ['fund_manager', 'dealer'], staffBy('fund_manager')[0].id],
-    ['rm', staffBy('relationship_manager')[0].name, ['relationship_manager'], staffBy('relationship_manager')[0].id],
-    ['compliance', staffBy('compliance')[0].name, ['compliance'], staffBy('compliance')[0].id],
-    ['viewer', S.person().name, ['viewer'], null],
-  ];
+  const staffUser = { ops: 'operations', fm: 'fund_manager', rm: 'relationship_manager', compliance: 'compliance' };
+  const unnamed = { admin: 'Demo Administrator' };
+  for (const [login] of DEMO_USERS) if (!staffUser[login] && !unnamed[login]) unnamed[login] = S.person().name;
   S.users = {};
-  for (const [login, name, roles, staff_id] of userDefs) {
-    const row = await insert(db, 'app_user', { login, name, roles, staff_id, email: `${login}@example.com`, password_hash });
-    S.users[login] = { id: row.id, login, name, email: row.email, roles, staff_id };
+  for (const [login, roles] of DEMO_USERS) {
+    const member = staffUser[login] ? staffBy(staffUser[login])[0] : null;
+    const name = member?.name ?? unnamed[login];
+    const row = await insert(db, 'app_user', { login, name, roles, staff_id: member?.id ?? null, email: `${login}@example.com`, password_hash });
+    S.users[login] = { id: row.id, login, name, email: row.email, roles, staff_id: member?.id ?? null };
   }
   const by = S.users.admin.id;
 
@@ -241,6 +246,9 @@ export async function seedSecurities(S) {
   add({ kind: 'option', mult: 500, startIdx: Math.max(0, plan.optionIdx - 3) }, base('MERIDIANCE', `Meridian Bank ${monthName} Call`, 'OPT_STOCK', {
     underlying_code: ROLES.optionUnderlying, derivative_kind: 'call', expiry_date: expiry, strike: '100', multiplier: '500', lot_size: '1', exchange_id: exchanges[0].id,
   }));
+
+  // a second unlisted holding, valued by the manager (added last so the identifiers above do not move)
+  eq(SPECIAL_EQUITIES.unlistedMarked, 'unlisted', { subtype: 'EQ_UNLISTED', unlisted: true, model: { marked: true } });
 
   generatePrices(S, defs.map((d) => d.model), rng);
   // the option's strike and name depend on the generated price of its underlying
@@ -409,6 +417,16 @@ function generatePrices(S, models, rng) {
     m.decimals = 4;
   }
   for (const m of models.filter((x) => x.kind === 'deposit' || x.kind === 'unlisted')) m.prices = blank();
+  // the manager's own valuation of an unlisted holding: flat, revised about once a quarter
+  for (const m of models.filter((x) => x.marked)) {
+    const r = rng.child(`px:${m.code}`);
+    let mark = 180;
+    for (let d = 0; d < n; d += 1) {
+      if (d > 0 && d % 63 === 0) mark = Math.round(mark * (1 + r.range(-0.02, 0.09)));
+      m.prices[d] = mark;
+    }
+    m.manual = true;
+  }
   const etf = models.find((x) => x.kind === 'etf');
   const fut = models.find((x) => x.kind === 'future');
   fut.prices = blank();
@@ -457,6 +475,8 @@ export async function seedPrices(S) {
       [ids.slice(i, i + CHUNK), dates.slice(i, i + CHUNK), closes.slice(i, i + CHUNK), S.users.ops.id],
     );
   }
+  const manual = S.sec.all.filter((m) => m.manual).map((m) => m.id);
+  if (manual.length) await db.query("update price set source = 'manual' where security_id = any($1)", [manual]);
   // settlement prices for the derivatives
   await db.query("update price p set settle = p.close from security s join security_type t on t.id = s.security_type_id where s.id = p.security_id and t.family in ('future','option')");
 

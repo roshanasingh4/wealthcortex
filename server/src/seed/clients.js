@@ -1,19 +1,19 @@
 // Family groups, owners, accounts and everything attached to them.
 
-import { insert, withTx } from '../db.js';
+import { insert } from '../db.js';
 import { addDays, addYears } from '../lib/dates.js';
-import { generateDrawdownPayments, receiveDrawdownPayment } from '../modules/clients/drawdowns.js';
 import { CITIES, COMPANY_OWNERS, LAST_NAMES, NOTE_TEXTS, TASK_TEXTS } from './names.js';
 import { fakePhone, fakeTaxId } from './masters.js';
 import { insertAll, pad } from './util.js';
 
-const STRATEGY_PATTERN = { full: ['NCE', 'NEO', 'NMA', 'NSSF', 'NCE', 'NMA', 'NEO', 'NCE'], tiny: ['NCE', 'NMA', 'NSSF'] };
+// The two funds have no place here: their fund accounts and investors are created in funds.js.
+const STRATEGY_PATTERN = { full: ['NCE', 'NEO', 'NMA', 'NEO', 'NCE', 'NMA', 'NEO', 'NCE'], tiny: ['NCE', 'NMA', 'NEO'] };
 const RISK = { large: ['moderate', 'balanced', 'growth'], midsmall: ['growth', 'aggressive'], multi: ['conservative', 'moderate', 'balanced'], concentrated: ['aggressive', 'growth'] };
 
 export async function seedClients(S) {
   const { db, rng: root, profile, n, days } = S;
   const rng = root.child('clients');
-  const { staffBy, branches, strategies, distributors, pool, banks, custodians, brokers, benchmarkId } = S.org;
+  const { staffBy, branches, strategies, distributors, banks, custodians, brokers, benchmarkId } = S.org;
   const maker = S.users.ops.id;
   const checker = S.users.checker.id;
   const approved = { approval_status: 'approved', created_by: maker, updated_by: maker, approved_by: checker };
@@ -21,7 +21,8 @@ export async function seedClients(S) {
   const advisor = staffBy('advisor')[0];
 
   // family groups
-  const surnames = rng.shuffle(LAST_NAMES).slice(0, profile.groups);
+  const shuffled = rng.shuffle(LAST_NAMES);
+  const surnames = shuffled.slice(0, profile.groups);
   const groupRows = surnames.map((surname, i) => {
     const head = S.person(rng.chance(0.7) ? 'm' : 'f', surname);
     const [city, state, postal] = CITIES[i % CITIES.length];
@@ -82,8 +83,8 @@ export async function seedClients(S) {
     const pending = s.state === 'pending';
     return {
       owner_id: owner.id, code: `NF${pad(i + 1, 4)}`, name: `${owner.name} - ${s.strategy.code}`, strategy_id: s.strategy.id,
-      pool_id: flavour === 'concentrated' ? pool.id : null,
-      service_type: flavour === 'concentrated' ? 'fund_investor' : i % 7 === 3 ? 'non_discretionary' : i % 11 === 5 ? 'advisory' : 'discretionary',
+      pool_id: null,
+      service_type: i % 7 === 3 ? 'non_discretionary' : i % 11 === 5 ? 'advisory' : 'discretionary',
       holding_mode: joint ? 'joint' : 'single', status: pending ? 'pending' : 'active', inception_date: pending ? null : days[s.incIdx],
       performance_start_date: pending ? null : days[s.incIdx], taxable: owner.kind !== 'trust', residency: i % 13 === 6 ? 'nri' : 'resident',
       lot_method: i % 6 === 2 ? 'average' : i % 9 === 4 ? 'lifo' : i % 10 === 7 ? 'highest_cost' : 'fifo',
@@ -170,38 +171,8 @@ export async function seedClients(S) {
     owner_id: owners[(i * 3) % owners.length].id, description, asset_class_id: ac[cls], institution, value: String(value), as_of: addDays(S.asOf, -30 - i * 11), created_by: maker,
   })));
 
-  S.clients = { groups, owners, accounts };
+  S.clients = { groups, owners, accounts, spareSurnames: shuffled.slice(profile.groups) };
   S.log(`clients… ${groups.length} family groups, ${owners.length} owners, ${accounts.length} accounts`);
-}
-
-/** Commitments and drawdowns for the AIF-style accounts. Payments are received through the drawdown service. */
-export async function seedCommitments(S) {
-  const { db, days, plan } = S;
-  const aif = S.org.strategies.find((s) => s.kind === 'aif');
-  const accounts = S.clients.accounts.filter((a) => a.strategy.id === aif.id && a.state === 'active');
-  if (!accounts.length) return;
-  const ops = S.users.ops;
-  await insertAll(db, 'commitment', accounts.map((a) => ({ account_id: a.id, amount: String(a.opening * 2), date: days[a.incIdx], notes: 'Contribution agreement', created_by: ops.id })));
-  const first = accounts.filter((a) => a.incIdx < plan.at(0.3));
-  const calls = [
-    { date: days[plan.at(0.3)], pct: '25', purpose: 'investment', pay: (k) => (k % 3 === 2 ? 0.6 : 1) },
-    { date: addDays(S.asOf, -24), pct: '15', purpose: 'investment', pay: (k) => (k % 2 === 0 ? 1 : k % 4 === 1 ? 0.5 : 0) },
-    { date: addDays(S.asOf, 12), pct: '10', purpose: 'fees', pay: () => 0 },
-  ];
-  let payments = 0;
-  for (const call of calls) {
-    const d = await insert(db, 'drawdown', { scope_kind: 'strategy', scope_id: aif.id, date: call.date, notice_date: addDays(call.date, -15), pct: call.pct, purpose: call.purpose, created_by: ops.id });
-    const res = await withTx((tx) => generateDrawdownPayments(tx, d.id, ops));
-    const rows = (res.payments ?? (await db.query('select * from drawdown_payment where drawdown_id = $1 order by account_id', [d.id])).rows).sort((x, y) => x.account_id - y.account_id);
-    for (const [k, p] of rows.entries()) {
-      const share = call.pay(k);
-      if (share <= 0) continue;
-      const amount = (Number(p.amount_due) * share).toFixed(2);
-      await withTx((tx) => receiveDrawdownPayment(tx, p.id, { amount, paid_date: addDays(call.date, 3 + (k % 5)) }, ops));
-      payments += 1;
-    }
-  }
-  S.log(`commitments… ${accounts.length} commitments, ${calls.length} drawdowns, ${payments} payments received (${first.length} accounts in the first call)`);
 }
 
 export async function seedNotesAndTasks(S) {

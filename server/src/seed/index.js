@@ -7,7 +7,8 @@
 //                                             strong password of your own (the demo sign-ins include an administrator)
 //
 // Environment: SEED_AS_OF (YYYY-MM-DD, default: the last business day before today), SEED_PROFILE (full | tiny),
-// SEED_PASSWORD (default demo-password), SEED_NUMBER (the random seed, default 20240501).
+// SEED_PASSWORD (default northfield-demo-pass; must meet the password policy for every demo user, 14 characters for
+// the administrator), SEED_NUMBER (the random seed, default 20240501).
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +18,12 @@ import { addDays, addMonths, isDate, isWeekend } from '../lib/dates.js';
 import { passwordProblem } from '../lib/password.js';
 import { migrate } from '../migrate.js';
 import { accountValue } from '../modules/valuation/service.js';
-import { seedClients, seedCommitments, seedNotesAndTasks } from './clients.js';
-import { buildPlan, holidayDates, seedOrg, seedPrices, seedSecurities } from './masters.js';
-import { runProcessing, seedAlerts, seedImports, seedPendingCorporateActions, seedReconciliation, seedReports } from './operations.js';
+import { seedClients, seedNotesAndTasks } from './clients.js';
+import { seedDraftNav, seedFundClients, seedFundQueue } from './funds.js';
+import { buildPlan, DEMO_USERS, holidayDates, seedOrg, seedPrices, seedSecurities } from './masters.js';
+import { seedComposites, seedCreditNote, seedFxRates, seedSecurityEvents } from './extras.js';
+import { runProcessing, seedAlerts, seedImports, seedPendingCorporateActions, seedReconciliation, seedReports, seedReversedCorporateAction } from './operations.js';
+import { seedRegulatory } from './regulatory.js';
 import { makeRng } from './rng.js';
 import { closeAndSuspend, runStory, seedFeeTemplates } from './story.js';
 import { reviewConstraints, seedTrading } from './trading.js';
@@ -37,11 +41,26 @@ const MAJOR_TABLES = [
   'corporate_action', 'corporate_action_application', 'income_accrual', 'fee_run', 'invoice', 'fee_accrual', 'position_daily', 'account_value_daily', 'return_series',
   'processing_step_run', 'job_run', 'import_batch', 'import_row', 'recon_run', 'recon_break', 'alert_rule', 'alert_event', 'note', 'task', 'report_pack', 'report_schedule', 'report_run',
   'model', 'model_version', 'model_assignment', 'constraint_rule', 'constraint_breach', 'rebalance_run', 'rebalance_proposal', 'trade_order', 'order_block', 'deal', 'systematic_plan',
+  'commitment', 'drawdown', 'drawdown_payment', 'fund', 'fund_class', 'fund_nav', 'fund_unit_txn', 'fund_distribution', 'fund_distribution_payout',
+  'complaint', 'related_party', 'regulatory_filing', 'composite', 'composite_member', 'fx_rate', 'credit_note', 'security_event',
 ];
 
 export class SeedRefused extends Error {}
 
-export const DEMO_PASSWORD = 'demo-password';
+// Long enough for the administrator (14 characters), not a login name, not on the list of common passwords.
+export const DEMO_PASSWORD = 'northfield-demo-pass';
+
+/**
+ * Why a password cannot be given to the demo sign-ins, or null. It is one password for all of them, so it has to
+ * meet the policy of the strictest (the administrator) and must not contain any of the login names.
+ */
+export function demoPasswordProblem(password) {
+  for (const [login, roles] of DEMO_USERS) {
+    const problem = passwordProblem(password, { login, email: `${login}@example.com`, roles });
+    if (problem) return `"${login}": ${problem}`;
+  }
+  return null;
+}
 
 /**
  * The demo sign-ins share one password and include an administrator, so seeding is a way to plant well-known
@@ -50,19 +69,20 @@ export const DEMO_PASSWORD = 'demo-password';
  */
 export function checkSeedSafety({ production, allowProduction, password, passwordIsExplicit }) {
   const warnings = [];
-  if (production) {
-    if (!allowProduction) {
-      throw new SeedRefused('Refusing to seed demo data with NODE_ENV=production. Demo data creates sign-ins (one of them an administrator) that share one password. If this really is what you want, pass --allow-production and set SEED_PASSWORD.');
-    }
-    if (!passwordIsExplicit || password === DEMO_PASSWORD) {
-      throw new SeedRefused('Seeding with NODE_ENV=production needs SEED_PASSWORD set to a password of your own; the default demo password is never used there.');
-    }
-    const problem = passwordProblem(password, { roles: ['admin'] });
-    if (problem) throw new SeedRefused(`SEED_PASSWORD is not strong enough for production: ${problem}`);
-    warnings.push('Seeding a PRODUCTION database with demo data. Every demo sign-in shares SEED_PASSWORD: change or deactivate them before real use.');
-  } else if (password === DEMO_PASSWORD) {
-    warnings.push(`Demo sign-ins use the well-known password "${DEMO_PASSWORD}". Never expose this database or server beyond your own machine.`);
+  if (production && !allowProduction) {
+    throw new SeedRefused('Refusing to seed demo data with NODE_ENV=production. Demo data creates sign-ins (one of them an administrator) that share one password. If this really is what you want, pass --allow-production and set SEED_PASSWORD.');
   }
+  if (production && (!passwordIsExplicit || password === DEMO_PASSWORD)) {
+    throw new SeedRefused('Seeding with NODE_ENV=production needs SEED_PASSWORD set to a password of your own; the default demo password is never used there.');
+  }
+  // The application refuses these passwords when a user is created or changed; the seeder writes the hash directly, so it checks here.
+  const problem = demoPasswordProblem(password);
+  if (problem) {
+    throw new SeedRefused(`${passwordIsExplicit ? 'SEED_PASSWORD' : 'The demo password'} is not strong enough${production ? ' for production' : ''}: it does not meet the password policy for the demo sign-in ${problem}. `
+      + 'Every demo sign-in shares it, so it needs at least 14 characters (the administrator\'s minimum), must not contain a login name and must not be a common password.');
+  }
+  if (production) warnings.push('Seeding a PRODUCTION database with demo data. Every demo sign-in shares SEED_PASSWORD: change or deactivate them before real use.');
+  else if (password === DEMO_PASSWORD) warnings.push(`Demo sign-ins use the well-known password "${DEMO_PASSWORD}". Never expose this database or server beyond your own machine.`);
   return warnings;
 }
 
@@ -175,10 +195,13 @@ export async function runSeed({
   await seedSecurities(S);
   await seedPrices(S);
   await seedClients(S);
+  await seedFundClients(S);
   await seedFeeTemplates(S);
-  await seedCommitments(S);
   await runStory(S);
+  await seedFundQueue(S);
   await seedPendingCorporateActions(S);
+  await optional(S, 'reversed corporate action', () => seedReversedCorporateAction(S));
+  await optional(S, 'credit note', () => seedCreditNote(S));
   await seedImports(S);
   await seedTrading(S);
   await runProcessing(S);
@@ -187,7 +210,12 @@ export async function runSeed({
   await reviewConstraints(S);
   await seedNotesAndTasks(S);
   await closeAndSuspend(S);
+  await optional(S, 'composites', () => seedComposites(S));
+  await optional(S, 'exchange rates', () => seedFxRates(S));
+  await optional(S, 'regulatory', () => seedRegulatory(S));
+  await optional(S, 'security log', () => seedSecurityEvents(S));
   await optional(S, 'reports', () => seedReports(S));
+  await optional(S, 'draft NAV', () => seedDraftNav(S));
 
   const counts = await rowCounts(pool);
   const aum = await totalAum(asOf, pool);
@@ -200,6 +228,7 @@ export async function runSeed({
   log(`  ${counts.account} accounts, ${counts.owner} owners, ${counts.family_group} family groups; ${counts.security} securities; ${counts.price.toLocaleString('en-US')} prices`);
   log(`  ${counts.txn.toLocaleString('en-US')} transactions, ${counts.tax_lot.toLocaleString('en-US')} tax lots, ${counts.ledger_entry.toLocaleString('en-US')} ledger entries`);
   log(`  ${counts.corporate_action} corporate actions, ${counts.fee_run} fee runs (${counts.invoice} invoices), ${counts.alert_event} alert events, ${counts.report_run} stored reports`);
+  log(`  ${counts.fund} funds: ${counts.fund_nav} NAVs, ${counts.fund_unit_txn} unit transactions, ${counts.drawdown} drawdowns, ${counts.fund_distribution} distributions; ${counts.complaint} complaints, ${counts.related_party} related parties, ${counts.regulatory_filing} filings`);
   log(`  assets under management: INR ${inr(Number(aum))} (${aum})`);
   if (S.negativeCashAccount) log(`  left on purpose for the work queues: account ${S.negativeCashAccount.code} is overdrawn; two securities have stale prices and one has none`);
   // A password somebody chose is not repeated on the screen or in logs.

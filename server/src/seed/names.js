@@ -68,7 +68,8 @@ export const STRATEGIES = [
   { code: 'NCE', name: 'Northfield Core Equity', kind: 'pms', flavour: 'large', benchmark: 'NLC50', fm: 0, approach: 'Large-cap quality at a reasonable price', min_investment: '5000000' },
   { code: 'NEO', name: 'Northfield Emerging Opportunities', kind: 'pms', flavour: 'midsmall', benchmark: 'NBM500', fm: 1, approach: 'Mid and small caps, bottom-up', min_investment: '5000000' },
   { code: 'NMA', name: 'Northfield Multi-Asset', kind: 'pms', flavour: 'multi', benchmark: 'NBAL6535', fm: 0, approach: 'Equity, fixed income and gold', min_investment: '5000000' },
-  { code: 'NSSF', name: 'Northfield Special Situations Fund I', kind: 'aif', flavour: 'concentrated', benchmark: 'NBM500', fm: 1, approach: 'Concentrated special situations (AIF style, commitments and drawdowns)', min_investment: '10000000' },
+  { code: 'NSSF', name: 'Northfield Special Situations Fund I', kind: 'aif', flavour: 'concentrated', benchmark: 'NBM500', fm: 1, approach: 'Concentrated special situations (unitized fund, commitments and drawdowns)', min_investment: '10000000' },
+  { code: 'NIOF', name: 'Northfield Income Opportunities Fund', kind: 'aif', flavour: 'credit', benchmark: 'NSTB', fm: 0, approach: 'Bonds and debt funds held for income (unitized fund, two unit classes)', min_investment: '10000000' },
 ];
 
 const S = {
@@ -135,6 +136,8 @@ export const SPECIAL_EQUITIES = {
   ipo: ['ORBITAL', 'Orbital Payments Ltd', S.FIN, 'Mid'],
   demerged: ['TRIKUTARE', 'Trikuta Renewable Energy Ltd', S.ENE, 'Mid'],
   unlisted: ['NIMBUSLT', 'Nimbus Ledger Technologies Pvt Ltd (unlisted)', S.FIN, 'Small'],
+  // valued by the manager: a mark that moves once a quarter
+  unlistedMarked: ['HALCYONBIO', 'Halcyon Bioprocess Pvt Ltd (unlisted)', S.HC, 'Small'],
   etf: ['NLC50ETF', 'Northfield Large Cap 50 ETF', null, null],
   gold: ['SWARNAETF', 'Swarna Gold ETF', null, null],
 };
@@ -219,3 +222,6 @@ export const TASK_TEXTS = [
   ['Prepare the fee invoice clarification', 'Client asked how the average daily value was worked out'],
   ['Upload the signed fee schedule', null],
 ];
+
+// Appended to the note of a related-party entry.
+export const ROLES_NOTE = 'Purchases need the sign-off of the investment committee.';

@@ -145,6 +145,7 @@ function flavourPool(S, a) {
   const by = (cap) => all.filter((s) => s.cap === cap);
   if (a.flavour === 'large') return [...by('Large'), ...by('Mid').slice(0, 8)];
   if (a.flavour === 'multi') return [...by('Large'), ...S.sec.of('fund').filter((f) => !f.liquid)];
+  if (a.flavour === 'credit') return [...S.sec.of('fund').filter((f) => !f.equityFund), ...S.sec.of('tbill').slice(1)];
   return [...by('Mid'), ...by('Small'), ...by('Large').slice(0, 4)];
 }
 
@@ -178,6 +179,13 @@ function pickTargets(S, a) {
     add(a.i < 12 ? [...early, ...rng.sample(bonds.filter((b) => !early.includes(b)), 1)] : rng.sample(bonds.filter((b) => b.role !== 'matured'), 2), 1.2);
     add(rng.sample(S.sec.of('deposit'), 1), 0.9);
     add(S.sec.of('gold'), 0.8);
+  } else if (a.flavour === 'credit') {
+    // mostly instruments without a coupon date: interest paid to the seller of a bond is not an asset in the
+    // valuation until the coupon arrives (a known limit of the accruals), which would dent the NAV of a new fund
+    add([funds.find((f) => f.debtFund)], 1.3);
+    add([funds.find((f) => f.liquid), ...S.sec.of('tbill').slice(1)], 0.9);
+    add(S.sec.of('deposit'), 0.9);
+    add(S.sec.of('bond').filter((b) => b.role !== 'matured' && b.role !== 'maturing').slice(0, 1), 0.5);
   } else {
     add(rng.sample(forced, 2), 1.3);
     add(rng.sample(rest('Mid'), 6), 1.3);
@@ -190,7 +198,8 @@ function pickTargets(S, a) {
     return true;
   });
   const total = usable.reduce((s, p) => s + p.w, 0);
-  return usable.map((p) => ({ sec: p.sec, weight: p.w / total * 0.93, buyIdx: a.incIdx + 1 + rng.int(0, S.profile.buildDays - 1), done: false }));
+  // a fund account starts buying once the first subscriptions are in (buildFrom) and keeps more cash back (weightScale)
+  return usable.map((p) => ({ sec: p.sec, weight: p.w / total * (a.weightScale ?? 0.93), buyIdx: (a.buildFrom ?? a.incIdx) + 1 + rng.int(0, S.profile.buildDays - 1), done: false }));
 }
 
 function script(a, idx, fn) {
@@ -207,18 +216,19 @@ export function planAccount(S, a) {
   Object.assign(a, { cash: 0, margin: 0, application: 0, pos: new Map(), script: new Map(), posted: 0, lastIdx: a.endIdx ?? n - 1, quiet: false });
   a.targets = pickTargets(S, a);
   a.pool = flavourPool(S, a);
-  a.buildEnd = a.incIdx + profile.buildDays;
+  a.buildEnd = (a.buildFrom ?? a.incIdx) + profile.buildDays;
   a.nextTurn = a.buildEnd + rng.int(...profile.turnover);
   const life = a.lastIdx - a.incIdx;
 
   // further deposits and an occasional withdrawal
   a.flows = new Map();
-  const deposits = tiny ? rng.int(1, 2) : Math.min(rng.int(2, 4), Math.floor(life / 45));
+  // (a fund account has no flows of its own: its capital comes and goes through unit transactions, see funds.js)
+  const deposits = a.fund ? 0 : tiny ? rng.int(1, 2) : Math.min(rng.int(2, 4), Math.floor(life / 45));
   for (let k = 0; k < deposits; k += 1) {
     const idx = a.incIdx + rng.int(tiny ? 8 : 25, Math.max(tiny ? 9 : 26, life - 12));
     if (idx < a.lastIdx - 6) a.flows.set(idx, { kind: 'deposit', amount: Math.max(100000, Math.round(a.opening * rng.range(0.08, 0.3) / 100000) * 100000) });
   }
-  if (a.state === 'active' && (tiny ? a.i === 0 : life > 150 && rng.chance(0.45))) {
+  if (a.state === 'active' && !a.fund && (tiny ? a.i === 0 : life > 150 && rng.chance(0.45))) {
     const idx = a.incIdx + rng.int(Math.floor(life * 0.4), Math.floor(life * 0.9));
     if (!a.flows.has(idx)) a.flows.set(idx, { kind: 'withdrawal', fraction: rng.range(0.04, 0.08) });
   }
@@ -238,13 +248,19 @@ export function planAccount(S, a) {
       addPosition(a, sec, qty, cost, d);
     });
   }
-  // unlisted shares brought in by the fund investors: never priced, carried at cost
-  if (a.flavour === 'concentrated' && a.state === 'active' && a.i < 12) {
-    script(a, a.incIdx + 2, (d, out) => {
-      const sec = S.sec.of('unlisted')[0];
-      const qty = Math.max(100, Math.floor(a.opening * 0.03 / 240 / 100) * 100);
-      emit(S, a, d, out, { type: 'SEC_IN', security_id: sec.id, quantity: String(qty), price: '240.00', acquired_date: addDays(S.days[d], -400), narration: 'Unlisted shares contributed in kind' });
-      addPosition(a, sec, qty, qty * 240, d);
+  // unlisted shares bought by a fund account in private placements: one is never priced and carried at cost, the
+  // other is carried at the manager's own valuation
+  for (const u of a.unlistedBuys ?? []) {
+    script(a, u.idx, (d, out) => {
+      const sec = S.sec.of('unlisted')[u.which];
+      if (!sec) return;
+      const value = accountValue(S, a, d);
+      const price = Number.isFinite(sec.prices?.[d]) ? sec.prices[d] : 240;
+      const qty = Math.floor(Math.min(u.share * value, a.cash - 0.05 * value) / price / 100) * 100;
+      if (qty <= 0) return;
+      emit(S, a, d, out, { type: 'BUY', security_id: sec.id, quantity: String(qty), price: price.toFixed(2), counterparty_id: S.org.counterparties[2].id, narration: 'Unlisted shares bought in a private placement' });
+      addPosition(a, sec, qty, qty * price, d);
+      a.cash -= qty * price;
     });
   }
   // IPO: application, part allotment, refund
@@ -348,7 +364,7 @@ export function planAccount(S, a) {
 
 function simDay(S, a, d, out) {
   const { rng } = a;
-  if (d === a.incIdx) deposit(S, a, d, out, a.opening, 'Initial capital');
+  if (d === a.incIdx && !a.fund) deposit(S, a, d, out, a.opening, 'Initial capital');
 
   // coupons on bonds held
   for (const [id, pos] of a.pos) {
@@ -367,6 +383,16 @@ function simDay(S, a, d, out) {
     return;
   }
   if (a.quiet) return;
+
+  // money that is about to leave (a redemption, a distribution) is kept in cash until it has been paid
+  if (a.reserve) {
+    if (d > a.reserve.untilIdx) a.reserve = null;
+    else {
+      const need = a.reserve.amount + 0.03 * accountValue(S, a, d) - a.cash;
+      if (need > 0) raiseCash(S, a, d, out, need, a.reserve.narration);
+      a.holdCashUntil = Math.max(a.holdCashUntil ?? 0, a.reserve.untilIdx + 1);
+    }
+  }
 
   const flow = a.flows.get(d);
   if (flow?.kind === 'deposit') {

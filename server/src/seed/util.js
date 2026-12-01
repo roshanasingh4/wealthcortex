@@ -46,7 +46,7 @@ export function businessDays(from, to, holidays = new Set()) {
 
 /**
  * The real application served on a local port, so the seeder can go through the same routes (validation,
- * maker-checker, role checks) the screens use. `as(user)` returns { get, post, put, delete }.
+ * maker-checker, role checks) the screens use. `as(user)` returns { get, post, put, delete }; `login(name, password)` signs in.
  */
 export async function startApi(app) {
   const server = await new Promise((resolve, reject) => {
@@ -73,7 +73,12 @@ export async function startApi(app) {
     }
     return data;
   };
+  /** A sign-in attempt through the real route. Returns the HTTP status (200, or 401 for a wrong login or password). */
+  const login = async (loginName, password) => (await fetch(`${base}/auth/login`, {
+    method: 'post', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: loginName, password }),
+  })).status;
   return {
+    login,
     as: (user) => ({ get: call(user, 'get'), post: call(user, 'post'), put: call(user, 'put'), delete: call(user, 'delete') }),
     close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }),
   };

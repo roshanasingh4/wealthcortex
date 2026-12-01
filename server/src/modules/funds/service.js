@@ -648,7 +648,9 @@ export async function fundSummary(db, fundId) {
          group by investor_account_id, coalesce(fund_class_id, 0) having sum(${signedUnits}) > 0) h) as investors
     from fund_unit_txn where fund_id = $1`, [fund.id]);
   const drafts = await one(db, "select count(*)::int as n from fund_nav where fund_id = $1 and status = 'draft'", [fund.id]);
-  const commitments = await commitmentStatus(db, fund.id, null);
+  // As of the firm's processing date, so drawdowns not yet due are not counted and overdue amounts show.
+  const firmRow = await one(db, 'select processing_date from firm order by id limit 1');
+  const commitments = await commitmentStatus(db, fund.id, firmRow?.processing_date ?? null);
   return {
     fund, classes, nav_date: latest?.date ?? null,
     nav_per_unit: navs.length === 1 ? D(navs[0].nav_per_unit).toFixed(4) : null,

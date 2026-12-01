@@ -91,7 +91,7 @@ parameter switches the rule off; only an administrator can change it and the cha
 6. **Demo data**: never seed a production database. The seeder refuses under `NODE_ENV=production` unless
    `--allow-production` is passed and `SEED_PASSWORD` is a strong password of your own. If you seeded a server that
    later holds real data, deactivate or re-password every demo user (`admin`, `ops`, `checker`, `fm`, `rm`,
-   `compliance`, `viewer`). `docker-compose.yml` is for development only (well-known database password).
+   `compliance`, `compliance2`, `viewer`). `docker-compose.yml` is for development only (well-known database password).
 7. **First administrator**: create it deliberately, give every person their own login, give restricted staff
    (relationship managers, advisors) access rules, and keep `allow_self_approval` off.
 8. **Monitoring**: watch `security_event` for `login_failed`, `login_locked`, `rate_limited` and

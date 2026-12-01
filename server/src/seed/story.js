@@ -11,6 +11,7 @@ import { assignTemplate, decideTemplate, saveTemplate } from '../modules/fees/te
 import { accrueInterest } from '../modules/processing/accruals.js';
 import { postTransaction } from '../modules/transactions/service.js';
 import { planAccount, postRange, refreshState } from './activity.js';
+import { fundEvents } from './funds.js';
 import { ROLES } from './masters.js';
 
 // ---- fee templates ----
@@ -31,8 +32,8 @@ export async function seedFeeTemplates(S) {
         slabs: [slab('management', '0', null, '2', '30')], performance_terms: null },
     },
     {
-      key: 'fund', strategies: ['NSSF'], performance: true,
-      body: { ...common, name: 'Special Situations 1.50% + 15% over 6%', description: 'Management fee 1.50% plus 15% of gains above a 6% annual hurdle, with a high-water mark, charged each 31 March', min_annual: '0', fixed_annual: '0',
+      key: 'fund', strategies: ['NSSF', 'NIOF'], performance: true,
+      body: { ...common, name: 'Fund 1.50% + 15% over 6%', description: 'Management fee 1.50% plus 15% of gains above a 6% annual hurdle, with a high-water mark, charged each 31 March', min_annual: '0', fixed_annual: '0',
         slabs: [slab('management', '0', null, '1.5'), slab('performance', '0', null, '15')],
         performance_terms: { hurdle_rate_pct: '6', hurdle_type: 'fixed', benchmark_id: null, high_water_mark: true, hwm_reset: 'on_charge', charge_frequency: 'annual', catch_up: false, before_expenses: false, first_charge_after_months: 0, partial_withdrawal: 'crystallize_proportionally' } },
     },
@@ -44,7 +45,10 @@ export async function seedFeeTemplates(S) {
     S.fees.templates[def.key] = t.id;
     const accounts = S.clients.accounts.filter((a) => a.state === 'active' && def.strategies.includes(a.strategyCode));
     for (const a of accounts) { a.feeTemplate = def.key; a.performanceFee = !!def.performance; }
-    if (accounts.length) await withTx((tx) => assignTemplate(tx, { account_ids: accounts.map((a) => a.id), fee_template_id: t.id, valid_from: '2000-01-01' }, ops));
+    const plain = accounts.filter((a) => !a.feeFrom);
+    if (plain.length) await withTx((tx) => assignTemplate(tx, { account_ids: plain.map((a) => a.id), fee_template_id: t.id, valid_from: '2000-01-01' }, ops));
+    // a fund is charged from the day after its first NAV: before that it holds subscription money that has no units yet
+    for (const a of accounts.filter((x) => x.feeFrom)) await withTx((tx) => assignTemplate(tx, { account_ids: [a.id], fee_template_id: t.id, valid_from: a.feeFrom }, ops));
   }
   // one more template waiting for a checker
   await withTx((tx) => saveTemplate(tx, null, {
@@ -146,16 +150,18 @@ function buildEvents(S) {
     const idx = days.findLastIndex((d) => d <= q);
     events.push({ idx, through: idx, rank: 2, accrueThrough: q, label: `fees ${q}`, run: () => feeRuns(S, q, k === quarters.length - 1) });
   });
+  // the funds: drawdowns and subscriptions (rank 0, before the day's trading), fee accruals (1.5) and NAVs (3, after the fee run)
+  events.push(...fundEvents(S));
   return events.sort((a, b) => a.idx - b.idx || a.rank - b.rank);
 }
 
 async function feeRuns(S, quarterEnd, latest) {
   const { ops, checker } = S.users;
   const from = quarterStart(quarterEnd);
-  const eligible = S.clients.accounts.filter((a) => a.state === 'active' && a.feeTemplate && S.days[a.incIdx] <= quarterEnd);
+  const eligible = S.clients.accounts.filter((a) => a.state === 'active' && a.feeTemplate && (a.feeFrom ?? S.days[a.incIdx]) <= quarterEnd);
   // The latest quarter is billed strategy by strategy, and two of the runs are still in the queue.
   const groups = latest
-    ? [['post', eligible.filter((a) => ['NCE', 'NEO'].includes(a.strategyCode)), 'Equity strategies'], ['approve', eligible.filter((a) => a.strategyCode === 'NMA'), 'Northfield Multi-Asset'], ['draft', eligible.filter((a) => a.strategyCode === 'NSSF'), 'Northfield Special Situations Fund I']]
+    ? [['post', eligible.filter((a) => ['NCE', 'NEO'].includes(a.strategyCode)), 'Equity strategies'], ['approve', eligible.filter((a) => a.strategyCode === 'NMA'), 'Northfield Multi-Asset'], ['draft', eligible.filter((a) => a.fund), 'Fund accounts']]
     : [['post', eligible, 'All clients']];
   // The performance fee is annual: on 31 March it is billed on its own for the whole financial year.
   const yearEnd = quarterEnd.endsWith('-03-31');

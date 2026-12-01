@@ -51,8 +51,13 @@ export async function reviewConstraints(S) {
     const compliance = S.api.as(S.users.compliance);
     const res = await compliance.post('/constraints/review', { date: S.asOf });
     const open = (await S.db.query("select id from constraint_breach where status = 'open' order by id")).rows;
-    if (open.length > 3) await compliance.post(`/constraints/breaches/${open[0].id}/approve`, { note: 'Accepted until the next rebalance; position came in by transfer' });
-    S.log(`constraints… review found ${res.violations} violations, ${Math.max(0, open.length - (open.length > 3 ? 1 : 0))} breaches open`);
+    // one accepted as an exception, one closed by hand; the rest stay open
+    const decided = open.length >= 3 ? 2 : 0;
+    if (decided) {
+      await compliance.post(`/constraints/breaches/${open[0].id}/approve`, { note: 'Accepted by the investment committee until the next rebalance' });
+      await compliance.post(`/constraints/breaches/${open[1].id}/resolve`, { note: 'Sale placed with the dealer; holding back inside the limit once it settles' });
+    }
+    S.log(`constraints… review found ${res.violations} violations: ${open.length - decided} breaches open${decided ? ', 1 approved as an exception, 1 resolved' : ''}`);
   });
 }
 
@@ -118,7 +123,7 @@ async function orders(S, mod) {
   const fm = S.api.as(S.users.fm);
   const ops = S.api.as(S.users.ops);
   const { asOf, n } = S;
-  const live = S.clients.accounts.filter((a) => a.state === 'active' && !a.negativeCash && a.cash > 400000);
+  const live = S.clients.accounts.filter((a) => a.state === 'active' && !a.negativeCash && !a.fund && a.cash > 400000);
   const eq = S.sec.of('equity').filter((s) => !s.stale && s.endIdx === n - 1 && Number.isFinite(s.prices[n - 1]));
   if (live.length < 2 || eq.length < 3) { S.log('orders… skipped, not enough accounts or securities'); return; }
   const restricted = S.sec.all.find((s) => s.stale);
@@ -167,6 +172,27 @@ async function orders(S, mod) {
   await fm.post('/orders/cancel', { ids: [cancel.id], reason: 'Duplicate of an earlier order' });
   const fund = S.sec.of('fund')[0];
   if (fund) await optional(S, 'fund order', () => fm.post('/orders', { as_of: asOf, account_id: a2.id, security_id: fund.id, side: 'buy', amount: '200000', reason: 'DEPLOY', note: 'Park surplus cash' }));
+  // three more small buys, taken one step further each: blocked, sent to the broker, filled in full
+  const stages = ['blocked', 'sent', 'filled'];
+  const room = (a) => eq.filter((s) => s !== x && s !== y && s.code !== ROLES.demerger).sort((p, q) => weight(a, p) - weight(a, q) || p.id - q.id)[0];
+  const extra = [a3, a4, a2].map((a, k) => ({ a, s: room(a), stage: stages[k] })).filter((o) => o.s);
+  if (extra.length) {
+    const made = (await fm.post('/orders', { as_of: asOf, orders: extra.map(({ a, s }) => ({ account_id: a.id, security_id: s.id, side: 'buy', quantity: String(Math.max(1, affordable(a, s, 0.03))), reason: 'DEPLOY', note: 'Adding to an underweight position' })) })).orders;
+    const checked = await verify(made.map((o) => o.id));
+    for (const [k, order] of made.entries()) {
+      if (!checked.verified.some((v) => v.id === order.id)) { S.problems.push(`orders: the ${extra[k].stage} example was not verified: ${checked.failed.find((f) => f.id === order.id)?.message}`); continue; }
+      const { s, stage } = extra[k];
+      const { blocks } = await ops.post('/orders/blocks', { order_ids: [order.id], broker_id: S.org.brokers[1].id, exchange_id: S.org.exchanges[0].id });
+      if (stage === 'blocked') continue;
+      await ops.post(`/orders/blocks/${blocks[0].id}/send`, {});
+      if (stage === 'sent') continue;
+      const quantity = Number(blocks[0].total_quantity);
+      const gross = quantity * px(s);
+      const deal = await ops.post(`/orders/blocks/${blocks[0].id}/deals`, { trade_date: asOf, quantity: String(quantity), price: px(s).toFixed(2), brokerage: (gross * 0.001).toFixed(2), taxes: (gross * 0.0012).toFixed(2), deal_ref: `CN-Z${asOf.replace(/-/g, '')}-B${blocks[0].id}` });
+      await ops.post(`/orders/deals/${deal.id}/allocate`, {});
+      await ops.post(`/orders/deals/${deal.id}/post`, {});
+    }
+  }
   const counts = (await S.db.query('select status, count(*)::int as n from trade_order group by 1 order by 1')).rows.map((r) => `${r.n} ${r.status}`).join(', ');
   S.log(`orders… ${counts}${blockNote}`);
 }
@@ -174,7 +200,7 @@ async function orders(S, mod) {
 async function plans(S) {
   const ops = S.api.as(S.users.ops);
   const funds = S.sec.of('fund');
-  const live = S.clients.accounts.filter((a) => a.state === 'active' && !a.negativeCash);
+  const live = S.clients.accounts.filter((a) => a.state === 'active' && !a.negativeCash && !a.fund);
   if (funds.length < 2 || !live.length) { S.log('systematic plans… skipped, needs two funds and an account'); return; }
   const pick = (k) => live[k % live.length];
   const liquid = funds.find((f) => f.liquid) ?? funds[1];
