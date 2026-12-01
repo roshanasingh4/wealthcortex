@@ -1,0 +1,55 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import express from 'express';
+import { registerAuthRoutes, requireAuth } from './auth.js';
+import * as dbApi from './db.js';
+import { errorMiddleware, HttpError } from './http.js';
+import { allResources, clearResources, publicResource, registerResource } from './lib/crud.js';
+
+const modulesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'modules');
+
+export async function loadModules() {
+  const names = fs.readdirSync(modulesDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && fs.existsSync(path.join(modulesDir, d.name, 'index.js')))
+    .map((d) => d.name)
+    .sort();
+  const mods = [];
+  for (const name of names) {
+    const mod = (await import(pathToFileURL(path.join(modulesDir, name, 'index.js')).href)).default;
+    if (mod) mods.push(mod);
+  }
+  return mods;
+}
+
+export async function createApp() {
+  clearResources();
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '5mb' }));
+
+  const pub = express.Router();
+  pub.get('/health', (req, res) => res.json({ ok: true }));
+  registerAuthRoutes(pub);
+  app.use('/api', pub);
+
+  const router = express.Router();
+  router.use(requireAuth);
+  router.use((req, res, next) => {
+    req.db = dbApi.pool;
+    next();
+  });
+
+  const mods = await loadModules();
+  const ctx = { db: dbApi, modules: mods };
+  // Resources first so that ref labels resolve regardless of module order.
+  for (const mod of mods) for (const def of mod.resources || []) registerResource(router, def);
+  for (const mod of mods) if (mod.register) await mod.register(router, ctx);
+
+  router.get('/meta/resources', (req, res) => res.json(allResources().map(publicResource)));
+  router.use((req, res, next) => next(new HttpError(404, 'not_found', `No such endpoint: ${req.method} ${req.originalUrl.split('?')[0]}`)));
+
+  app.use('/api', router);
+  app.use(errorMiddleware);
+  return app;
+}

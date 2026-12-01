@@ -1,0 +1,15 @@
+{
+  "name": "wealthcortex",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "db:setup": "npm run db:setup -w server",
+    "db:seed": "npm run db:seed -w server",
+    "test": "npm test -w server && npm test -w web",
+    "build": "npm run build -w web"
+  }
+}

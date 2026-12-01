@@ -1,0 +1,58 @@
+import pg from 'pg';
+import { config } from './config.js';
+
+// date -> 'YYYY-MM-DD' string, bigint -> number (ids), numeric stays a string.
+pg.types.setTypeParser(1082, (v) => v);
+pg.types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
+
+export const pool = new pg.Pool({ ...config.db, max: 10 });
+
+/** Run one statement on the pool. */
+export function query(sql, params) {
+  return pool.query(sql, params);
+}
+
+/** Run fn inside a transaction. fn receives a client with .query(). */
+export async function withTx(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    const result = await fn(client);
+    await client.query('commit');
+    return result;
+  } catch (err) {
+    await client.query('rollback').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** First row or null. */
+export async function one(db, sql, params) {
+  const { rows } = await db.query(sql, params);
+  return rows[0] ?? null;
+}
+
+/** All rows. */
+export async function many(db, sql, params) {
+  const { rows } = await db.query(sql, params);
+  return rows;
+}
+
+/** Insert a plain object into a table and return the row. */
+export async function insert(db, table, data) {
+  const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  if (keys.length === 0) return one(db, `insert into ${table} default values returning *`);
+  const cols = keys.map((k) => `"${k}"`).join(', ');
+  const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
+  return one(db, `insert into ${table} (${cols}) values (${vals}) returning *`, keys.map((k) => data[k]));
+}
+
+/** Update a row by id and return it. */
+export async function update(db, table, id, data) {
+  const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  if (keys.length === 0) return one(db, `select * from ${table} where id = $1`, [id]);
+  const sets = keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ');
+  return one(db, `update ${table} set ${sets}, updated_at = now() where id = $1 returning *`, [id, ...keys.map((k) => data[k])]);
+}
