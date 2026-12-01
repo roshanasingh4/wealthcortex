@@ -43,9 +43,9 @@ export const PRESETS = [
 export const PREPARE_ROLES = ['admin', 'compliance', 'operations'];
 export const REVIEW_ROLES = ['admin', 'compliance'];
 
-/** How a filing's status reads on screen. Only a draft waiting for review is ochre. */
+/** How a filing's status reads on screen: a draft waits for review, a reviewed pack is on its way, a filed one is done. */
 export const FILING_STATUS = {
-  draft: { tone: 'pending', label: 'Draft, awaiting review' },
-  reviewed: { tone: 'neutral', label: 'Reviewed, not filed' },
-  filed: { tone: 'good', label: 'Filed' },
+  draft: { tone: 'warning', label: 'Draft, awaiting review' },
+  reviewed: { tone: 'info', label: 'Reviewed, not filed' },
+  filed: { tone: 'positive', label: 'Filed' },
 };

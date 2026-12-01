@@ -1,74 +1,248 @@
+/* Pre-trade check: the list, and the one-line summary a table cell shows. */
 .orders-check {
-  list-style: none;
-  min-width: 300px;
+  display: grid;
+  gap: var(--space-2);
   margin: 0;
-  padding: 4px 0;
-  font-size: var(--wc-text-sm);
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-13);
+  line-height: var(--leading);
   white-space: normal;
 }
 
-.orders-check li + li {
-  margin-top: 2px;
+.orders-check li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+  color: var(--text);
+}
+
+.orders-check li > svg {
+  margin-top: 3px;
 }
 
 .orders-check__label {
   font-weight: 600;
 }
 
-.orders-check__error {
-  color: var(--wc-brick);
+.orders-check__error > svg,
+.orders-check__error .orders-check__label {
+  color: var(--negative);
 }
 
-/* Warnings stay in muted ink: ochre is reserved for "waiting for approval". */
-.orders-check__warning,
+.orders-check__warning > svg,
+.orders-check__warning .orders-check__label {
+  color: var(--warning);
+}
+
 .orders-check__overridden {
-  color: var(--wc-muted);
+  color: var(--text-secondary);
+}
+
+.orders-check__overridden > svg {
+  color: var(--text-tertiary);
+}
+
+.orders-check__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .orders-check__ok {
-  color: var(--wc-muted);
-  font-size: var(--wc-text-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--text-secondary);
 }
 
-.orders-checkpanel {
-  margin-top: var(--wc-4);
-  padding: var(--wc-3);
-  border: 1px solid var(--wc-rule);
-  background: var(--wc-paper);
-}
-
-.orders-checkpanel h3 {
-  margin-bottom: var(--wc-2);
-  font-size: var(--wc-text-md);
-}
-
-.orders-selection {
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
-}
-
-.orders-section {
-  margin-top: var(--wc-6);
-}
-
-.orders-section h2 {
-  margin-bottom: var(--wc-2);
-  font-size: var(--wc-text-lg);
-}
-
-.orders-rowactions {
+.orders-checksum {
   display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--wc-1);
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-13);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.orders-note {
-  margin: var(--wc-3) 0;
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+.orders-checksum--ok {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.orders-checksum--ok > svg {
+  color: var(--positive);
+}
+
+.orders-checksum--btn {
+  height: 24px;
+  margin-left: calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  cursor: pointer;
+  transition: background var(--ease);
+}
+
+.orders-checksum--btn:hover,
+.orders-checksum--btn[aria-expanded='true'] {
+  background: var(--bg-muted);
+}
+
+.orders-checksum--error {
+  color: var(--negative);
+}
+
+.orders-checksum--warn {
+  color: var(--warning);
+}
+
+.orders-checksum--waived {
+  color: var(--text-secondary);
+}
+
+.orders-cancelreason {
+  display: block;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
 }
 
 .orders-search {
-  width: 240px;
+  width: 260px;
+}
+
+/* New order dialog: the live check under the form. */
+.orders-checkpanel {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.orders-checkpanel h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.orders-checkpanel h3 > svg {
+  color: var(--text-tertiary);
+}
+
+.orders-checkpanel__estimate {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.orders-note {
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+/* Blocks */
+.orders-fillcell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.orders-blockgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  margin-top: var(--space-4);
+}
+
+@media (min-width: 1100px) {
+  .orders-blockgrid {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+}
+
+.orders-blockgrid__main {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.orders-deals {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.orders-deals__head h2 {
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: 600;
+}
+
+.orders-deals__head p {
+  margin: 2px 0 0;
+  font-size: var(--fs-13);
+  color: var(--text-secondary);
+}
+
+.orders-deal__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.orders-deal.is-cancelled .orders-deal__figures {
+  color: var(--text-secondary);
+}
+
+.orders-deal__figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-3) var(--space-6);
+  margin: 0;
+}
+
+.orders-deal__figures dt {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.orders-deal__figures dd {
+  margin: 2px 0 0;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  text-align: left;
+}
+
+.orders-deal__allocation {
+  border-top: 1px solid var(--border);
+}
+
+.orders-deal__subhead {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.orders-limit {
+  color: var(--text-secondary);
 }

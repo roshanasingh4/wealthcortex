@@ -11,17 +11,24 @@ export const KIND_LABELS = {
   subscription: 'Subscription', redemption: 'Redemption', transfer_in: 'Transfer in', transfer_out: 'Transfer out', distribution_reinvest: 'Distribution reinvested',
 };
 
-/** How a unit transaction's status reads on screen. Pending is the only ochre state. */
+/** How a unit transaction's status reads on screen. `tone` is set only where the shared badge has no mapping. */
 export const TXN_STATUS = {
-  pending: { tone: 'pending', label: 'Pending NAV' },
-  allotted: { tone: 'good', label: 'Allotted' },
-  cancelled: { tone: 'neutral', label: 'Cancelled' },
+  pending: { label: 'Pending NAV' },
+  allotted: { tone: 'positive', label: 'Allotted' },
+  cancelled: { label: 'Cancelled' },
 };
 export const NAV_STATUS = {
-  draft: { tone: 'pending', label: 'Draft, awaiting publication' },
-  published: { tone: 'good', label: 'Published' },
-  superseded: { tone: 'neutral', label: 'Superseded' },
+  draft: { label: 'Draft, awaiting publication' },
+  published: { label: 'Published' },
+  superseded: { label: 'Superseded' },
 };
+export const DISTRIBUTION_STATUS = {
+  declared: { tone: 'warning', label: 'Declared, not paid' },
+  paid: { label: 'Paid' },
+  cancelled: { label: 'Cancelled' },
+};
+export const DISTRIBUTION_KINDS = [{ value: 'income', label: 'Income' }, { value: 'capital', label: 'Return of capital' }];
+export const distributionKind = (v) => (v === 'capital' ? 'Return of capital' : 'Income');
 
 /** True when a decimal string is a number greater than zero (no float arithmetic on money). */
 export const isPositive = (v) => /^\d+(\.\d+)?$/.test(String(v ?? '').trim()) && /[1-9]/.test(String(v));

@@ -48,9 +48,10 @@ describe('fund list and overview', () => {
     show('/funds/4');
     expect(await screen.findByRole('heading', { name: 'Sample Growth Fund' })).toBeInTheDocument();
     expect(screen.getByText('10.5000')).toBeInTheDocument();
-    expect(screen.getByText('15,75,000.00')).toBeInTheDocument();
+    // Headline money is whole rupees with the exact figure as its tooltip.
+    expect(screen.getByText('₹15,75,000')).toHaveAttribute('title', '15,75,000.00');
     expect(screen.getByText('1,50,000.0000')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: '50.00% of commitments drawn' })).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: '50.00% of commitments drawn' })).toHaveAttribute('aria-valuenow', '50');
     expect(screen.getByText('Drawn 15,00,000.00 (50.00%)')).toBeInTheDocument();
     expect(screen.getByText('Undrawn 15,00,000.00')).toBeInTheDocument();
     expect(screen.getByText(/1 draft NAV is waiting to be published/)).toBeInTheDocument();
@@ -158,7 +159,8 @@ describe('unit transactions', () => {
     expect(await screen.findByText('Subscription recorded')).toBeInTheDocument();
     expect(posts(fetchMock)[0]).toEqual(['/funds/4/subscribe', { investor_account_id: 11, date: '2024-04-30', amount: '525000' }]);
     const row = (await screen.findByText('Pending NAV', badge)).closest('tr');
-    expect(within(row).getByText('INV01 Investor One')).toBeInTheDocument();
+    expect(within(row).getByText('INV01')).toBeInTheDocument();
+    expect(within(row).getByText('Investor One')).toBeInTheDocument();
     expect(within(row).getByText('5,25,000.00')).toBeInTheDocument();
     expect(screen.getByText(/1 transaction is pending. Publish the NAV for its date/)).toBeInTheDocument();
 
@@ -227,7 +229,8 @@ describe('distributions', () => {
 
     expect(await screen.findByRole('heading', { name: /Payouts this distribution would make: 0.5000 a unit, record date 28 Jun 2024/ })).toBeInTheDocument();
     const payouts = screen.getByRole('region', { name: 'Payouts' });
-    expect(within(payouts).getByText('INV01 Investor One')).toBeInTheDocument();
+    const payee = within(payouts).getByText('INV01').closest('tr');
+    expect(within(payee).getByText('Investor One')).toBeInTheDocument();
     expect(within(payouts).getByText('36,000.00')).toBeInTheDocument();
     expect(within(payouts).getByText('63,000.00')).toBeInTheDocument();
     expect(screen.getByText('Declared, not paid')).toBeInTheDocument();
@@ -286,7 +289,7 @@ describe('investor statement and the account tab', () => {
     });
     const view = render(<Providers><AccountUnits account={{ id: 11, service_type: 'fund_investor' }} /></Providers>);
     expect(await screen.findByRole('link', { name: 'Sample Growth Fund' })).toHaveAttribute('href', '/funds/4');
-    expect(screen.getByText('8,00,000.00')).toBeInTheDocument();
+    expect(screen.getByText('₹8,00,000')).toHaveAttribute('title', '8,00,000.00');
     expect(screen.getByText('At the NAV of 29 Jun 2024')).toBeInTheDocument();
     expect(screen.getByText('1 unit transaction is pending a NAV.')).toBeInTheDocument();
     expect(await screen.findByRole('article', { name: 'Capital account statement' })).toBeInTheDocument();

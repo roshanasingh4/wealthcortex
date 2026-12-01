@@ -3,13 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatMoney, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Dialog, Field, FormGrid, NumberInput, Select, StatusBadge, Textarea, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { ArrowLeftRight, Ban, CheckCheck, MoreHorizontal, Plus, Repeat, SearchX, Undo2 } from 'lucide-react';
+import { Banner, Button, DataTable, DateInput, Dialog, DropdownMenu, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem, NumberInput, SegmentedControl, Select, Textarea, useToast } from '../../ui';
+import { Investor, MappedStatus } from './parts.jsx';
 import { classOptions, compareDecimal, formatNav, formatUnits, investorOptions, isPositive, KIND_LABELS, TXN_STATUS, WRITE_ROLES } from './util.js';
 
 const STATUS_OPTIONS = [{ value: 'pending', label: 'Pending NAV' }, { value: 'allotted', label: 'Allotted' }, { value: 'cancelled', label: 'Cancelled' }];
 
 /** Shared shell of the three entry dialogs: validates in the browser, shows server errors against the fields. */
-function EntryDialog({ open, onClose, title, submitLabel, formId, initial, validate, send, done, children }) {
+function EntryDialog({ open, onClose, title, description, submitLabel, formId, initial, validate, send, done, children }) {
   const toast = useToast();
   const [v, setV] = useState(initial);
   const [errors, setErrors] = useState({});
@@ -34,11 +36,11 @@ function EntryDialog({ open, onClose, title, submitLabel, formId, initial, valid
   const set = (key) => (value) => setV((old) => ({ ...old, [key]: value }));
   return (
     <Dialog
-      open={open} onClose={() => onClose(null)} title={title} size="md"
-      footer={<><Button onClick={() => onClose(null)} disabled={save.isPending}>Cancel</Button><Button type="submit" form={formId} variant="primary" busy={save.isPending}>{submitLabel}</Button></>}
+      open={open} onClose={() => onClose(null)} title={title} description={description} size="md"
+      footer={<><Button variant="ghost" onClick={() => onClose(null)} disabled={save.isPending}>Cancel</Button><Button type="submit" form={formId} variant="primary" busy={save.isPending}>{submitLabel}</Button></>}
     >
       <form id={formId} onSubmit={submit} noValidate className="stack">
-        {failure ? <p className="funds-alert" role="alert">{failure}</p> : null}
+        {failure ? <Banner tone="error">{failure}</Banner> : null}
         {children({ v, set, errors })}
       </form>
     </Dialog>
@@ -48,7 +50,8 @@ function EntryDialog({ open, onClose, title, submitLabel, formId, initial, valid
 export function SubscriptionDialog({ open, onClose, fund, investors, classes }) {
   return (
     <EntryDialog
-      open={open} onClose={onClose} title="Record subscription" submitLabel="Record subscription" formId="funds-subscribe" done="Subscription recorded"
+      open={open} onClose={onClose} title="Record subscription"
+      description="The money is posted to the fund account on this date. Units are allotted once the NAV of the date is published." submitLabel="Record subscription" formId="funds-subscribe" done="Subscription recorded"
       initial={{ investor_account_id: '', date: today(), amount: '', entry_load: '', class: '' }}
       validate={(v) => {
         const e = {};
@@ -63,7 +66,6 @@ export function SubscriptionDialog({ open, onClose, fund, investors, classes }) 
     >
       {({ v, set, errors }) => (
         <>
-          <p className="muted">The money is posted to the fund account on this date. Units are allotted once the NAV of the date is published.</p>
           <FormGrid columns={2}>
             <Field label="Investor" required error={errors.investor_account_id} span="full">
               <Select value={v.investor_account_id} onChange={set('investor_account_id')} placeholder="Choose an investor" options={investorOptions(investors)} />
@@ -82,7 +84,8 @@ export function SubscriptionDialog({ open, onClose, fund, investors, classes }) 
 export function RedemptionDialog({ open, onClose, fund, investors, classes }) {
   return (
     <EntryDialog
-      open={open} onClose={onClose} title="Record redemption" submitLabel="Record redemption" formId="funds-redeem" done="Redemption recorded"
+      open={open} onClose={onClose} title="Record redemption"
+      description="The redemption is priced at the NAV published for its date. The money leaves the fund account when it is allotted." submitLabel="Record redemption" formId="funds-redeem" done="Redemption recorded"
       initial={{ investor_account_id: '', date: today(), by: 'units', quantity: '', exit_load_pct: '', class: '' }}
       validate={(v) => {
         const e = {};
@@ -98,14 +101,13 @@ export function RedemptionDialog({ open, onClose, fund, investors, classes }) {
     >
       {({ v, set, errors }) => (
         <>
-          <p className="muted">The redemption is priced at the NAV published for its date. The money leaves the fund account when it is allotted.</p>
           <FormGrid columns={2}>
             <Field label="Investor" required error={errors.investor_account_id} span="full">
               <Select value={v.investor_account_id} onChange={set('investor_account_id')} placeholder="Choose an investor" options={investorOptions(investors)} />
             </Field>
             <Field label="Redemption date" required error={errors.date}><DateInput value={v.date} onChange={set('date')} /></Field>
-            <Field label="Redeem by"><Select value={v.by} onChange={set('by')} options={[{ value: 'units', label: 'Units' }, { value: 'amount', label: 'Amount (value of units)' }]} /></Field>
-            <Field label={v.by === 'units' ? 'Units' : 'Amount'} required error={errors.quantity || errors.units || errors.amount}><NumberInput value={v.quantity} onChange={set('quantity')} allowNegative={false} /></Field>
+            <Field label="Redeem by"><SegmentedControl value={v.by} onChange={set('by')} options={[{ value: 'units', label: 'Units' }, { value: 'amount', label: 'Amount' }]} /></Field>
+            <Field label={v.by === 'units' ? 'Units' : 'Amount'} help={v.by === 'units' ? undefined : 'The value of the units redeemed'} required error={errors.quantity || errors.units || errors.amount}><NumberInput value={v.quantity} onChange={set('quantity')} allowNegative={false} /></Field>
             <Field label="Exit load %" help="Of the value redeemed" error={errors.exit_load_pct}><NumberInput value={v.exit_load_pct} onChange={set('exit_load_pct')} allowNegative={false} /></Field>
             {fund.classes_enabled ? <Field label="Unit class" required error={errors.class}><Select value={v.class} onChange={set('class')} placeholder="Choose a class" options={classOptions(classes)} /></Field> : null}
           </FormGrid>
@@ -118,7 +120,8 @@ export function RedemptionDialog({ open, onClose, fund, investors, classes }) {
 export function TransferDialog({ open, onClose, fund, investors, classes }) {
   return (
     <EntryDialog
-      open={open} onClose={onClose} title="Transfer units" submitLabel="Transfer units" formId="funds-transfer" done="Units transferred"
+      open={open} onClose={onClose} title="Transfer units"
+      description="No cash moves and the fund's units do not change. The units take their average cost to the new holder." submitLabel="Transfer units" formId="funds-transfer" done="Units transferred"
       initial={{ from_account_id: '', to_account_id: '', date: today(), units: '', class: '' }}
       validate={(v) => {
         const e = {};
@@ -134,7 +137,6 @@ export function TransferDialog({ open, onClose, fund, investors, classes }) {
     >
       {({ v, set, errors }) => (
         <>
-          <p className="muted">No cash moves and the fund's units do not change. The units take their average cost to the new holder.</p>
           <FormGrid columns={2}>
             <Field label="From" required error={errors.from_account_id}><Select value={v.from_account_id} onChange={set('from_account_id')} placeholder="Choose an investor" options={investorOptions(investors)} /></Field>
             <Field label="To" required error={errors.to_account_id}><Select value={v.to_account_id} onChange={set('to_account_id')} placeholder="Choose an investor" options={investorOptions(investors)} /></Field>
@@ -190,47 +192,49 @@ export function UnitTransactions({ fund, classes, navDate }) {
   const share = { fund, classes, investors: investors.data?.rows };
 
   return (
-    <div className="stack">
-      <Toolbar>
-        <Select aria-label="Filter by status" placeholder="Status: any" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
-        <ToolbarSpacer />
-        {canWrite ? (
-          <>
-            <Button onClick={openAllot}>Allot pending</Button>
-            <Button onClick={() => setDialog('transfer')}>Transfer units</Button>
-            <Button onClick={() => setDialog('redeem')}>Record redemption</Button>
-            <Button variant="primary" onClick={() => setDialog('subscribe')}>Record subscription</Button>
-          </>
+    <div className="funds-stack">
+      <FilterBar
+        aria-label="Unit transaction filters" onClear={status ? () => setStatus('') : undefined}
+        actions={canWrite ? (
+          <div className="funds-actions">
+            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+              <MenuItem icon={ArrowLeftRight} onSelect={() => setDialog('transfer')}>Transfer units</MenuItem>
+            </DropdownMenu>
+            <Button icon={CheckCheck} onClick={openAllot}>Allot pending</Button>
+            <Button icon={Undo2} onClick={() => setDialog('redeem')}>Record redemption</Button>
+            <Button variant="primary" icon={Plus} onClick={() => setDialog('subscribe')}>Record subscription</Button>
+          </div>
         ) : null}
-      </Toolbar>
+      >
+        <FilterChip label="Status" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
+      </FilterBar>
       {pending ? (
-        <p className="funds-notice funds-notice--pending">
+        <Banner tone="warning">
           {pending} transaction{pending === 1 ? ' is' : 's are'} pending. Publish the NAV for {pending === 1 ? 'its date' : 'their dates'} on the NAV tab, then allot.
-        </p>
+        </Banner>
       ) : null}
       <DataTable
         caption="Unit transactions"
         columns={[
           { key: 'date', label: 'Date', format: 'date' },
-          { key: 'investor_code', label: 'Investor', format: (v, row) => `${v} ${row.investor_name}` },
-          ...(fund.classes_enabled ? [{ key: 'class_code', label: 'Class' }] : []),
+          { key: 'investor_code', label: 'Investor', render: (row) => <Investor code={row.investor_code} name={row.investor_name} /> },
+          ...(fund.classes_enabled ? [{ key: 'class_code', label: 'Class', mono: true }] : []),
           { key: 'kind', label: 'Transaction', format: (v) => KIND_LABELS[v] ?? v },
           { key: 'amount', label: 'Amount', format: 'money' },
           { key: 'nav_per_unit', label: 'NAV per unit', align: 'right', format: (v) => formatNav(v) },
           { key: 'units', label: 'Units', align: 'right', format: (v, row) => formatUnits(v ?? row.requested_units) },
           { key: 'proceeds', label: 'Paid out', format: 'money' },
-          { key: 'status', label: 'Status', render: (row) => <StatusBadge status={row.status} tone={TXN_STATUS[row.status]?.tone} label={TXN_STATUS[row.status]?.label} /> },
-          {
-            key: 'actions', label: '', align: 'right',
-            render: (row) => (canWrite && row.status === 'pending'
-              ? <Button size="sm" variant="quiet" onClick={() => { setCancelling(row); setReason(''); setReasonError(''); }}>Cancel</Button> : null),
-          },
+          { key: 'status', label: 'Status', render: (row) => <MappedStatus status={row.status} map={TXN_STATUS} /> },
         ]}
+        rowActions={canWrite ? (row) => (row.status === 'pending'
+          ? <IconButton icon={Ban} label="Cancel" size="sm" onClick={() => { setCancelling(row); setReason(''); setReasonError(''); }} /> : null) : undefined}
         rows={txns.data?.rows}
         loading={txns.isPending}
         error={txns.error}
         onRetry={txns.refetch}
-        empty={{ title: 'No unit transactions', description: 'Record a subscription to bring the first investor into the fund.' }}
+        empty={status
+          ? { icon: SearchX, title: 'No unit transactions with this status', description: 'Clear the status filter to see every transaction.' }
+          : { icon: Repeat, title: 'No unit transactions', description: 'Record a subscription to bring the first investor into the fund.' }}
       />
 
       <SubscriptionDialog open={dialog === 'subscribe'} onClose={close} {...share} />
@@ -238,7 +242,7 @@ export function UnitTransactions({ fund, classes, navDate }) {
       <TransferDialog open={dialog === 'transfer'} onClose={close} {...share} />
       <Dialog
         open={dialog === 'allot'} onClose={() => setDialog(null)} title="Allot pending transactions" size="sm"
-        footer={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" busy={allot.isPending} onClick={() => (allotDate ? allot.mutate() : setAllotError('Choose the NAV date.'))}>Allot at this NAV</Button></>}
+        footer={<><Button variant="ghost" onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" busy={allot.isPending} onClick={() => (allotDate ? allot.mutate() : setAllotError('Choose the NAV date.'))}>Allot at this NAV</Button></>}
       >
         <div className="stack">
           <p>Every pending subscription and redemption dated on or before the NAV date is priced at the NAV published for that date. Redemption money leaves the fund account.</p>
@@ -247,7 +251,7 @@ export function UnitTransactions({ fund, classes, navDate }) {
       </Dialog>
       <Dialog
         open={Boolean(cancelling)} onClose={() => setCancelling(null)} title="Cancel this unit transaction?" size="sm"
-        footer={<><Button onClick={() => setCancelling(null)}>Keep transaction</Button><Button variant="danger" busy={cancel.isPending} onClick={() => (reason.trim() ? cancel.mutate() : setReasonError('Give the reason for cancelling.'))}>Cancel transaction</Button></>}
+        footer={<><Button variant="ghost" onClick={() => setCancelling(null)}>Keep transaction</Button><Button variant="danger" busy={cancel.isPending} onClick={() => (reason.trim() ? cancel.mutate() : setReasonError('Give the reason for cancelling.'))}>Cancel transaction</Button></>}
       >
         <div className="stack">
           <p>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useApproval } from '../../crud/useApproval.jsx';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
+import { Quote } from 'lucide-react';
 import { Button, Checkbox, DateInput, Dialog, Field, FormGrid, NumberInput, RefPicker, Select, Textarea, TextInput, useToast } from '../../ui';
 import { RULE_KINDS, SCOPES, TARGETS, UNIT_LABEL, ruleSentence, trimNumber } from './sentence.js';
 import './constraints.css';
@@ -62,10 +63,11 @@ export function RuleEditor({ rule, canWrite, onClose, onSaved }) {
       open
       onClose={onClose}
       title={rule ? 'Constraint rule' : 'New constraint rule'}
+      description="A checker approves the rule before it applies."
       size="lg"
       footer={
         <>
-          <Button onClick={onClose}>Close</Button>
+          <Button variant="ghost" onClick={onClose}>{canWrite ? 'Cancel' : 'Close'}</Button>
           {approval.actions}
           {canWrite ? (
             <Button variant="primary" type="submit" form="constraints-rule" busy={save.isPending}>
@@ -76,8 +78,9 @@ export function RuleEditor({ rule, canWrite, onClose, onSaved }) {
       }
     >
       {rule ? approval.notices : null}
-      <p className="constraints-sentence" data-testid="rule-sentence">
-        {ruleSentence(v)}
+      <p className="constraints-sentence">
+        <Quote size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span data-testid="rule-sentence">{ruleSentence(v)}</span>
       </p>
       <form
         id="constraints-rule"
@@ -126,19 +129,20 @@ export function RuleEditor({ rule, canWrite, onClose, onSaved }) {
               <RefPicker resource={target.resource} value={v.target_id} label={v.target_label || undefined} onChange={(id, option) => set({ target_id: id, target_label: option?.label || '' })} />
             </Field>
           ) : null}
+          {(def.targets.length > 1) !== (v.target_kind === 'sector' || Boolean(target.resource)) ? <span /> : null}
           <Field label="When broken" help="An error stops an order until compliance overrides it. A warning only tells the user." error={errors.severity}>
             <Select value={v.severity} onChange={(severity) => set({ severity })} options={[{ value: 'error', label: 'Error: stop the order' }, { value: 'warning', label: 'Warning only' }]} />
           </Field>
-          <Field>
-            <Checkbox checked={v.active} onChange={(active) => set({ active })} label="Active" />
+          <Field className="constraints-editor__active">
+            <Checkbox checked={v.active} onChange={(active) => set({ active })} label="Active" description="Clear to keep the rule on file without applying it." />
           </Field>
-          <Field label="Valid from" error={errors.valid_from}>
+          <Field label="Valid from" optional error={errors.valid_from}>
             <DateInput value={v.valid_from} onChange={(valid_from) => set({ valid_from })} />
           </Field>
-          <Field label="Valid to" error={errors.valid_to}>
+          <Field label="Valid to" optional error={errors.valid_to}>
             <DateInput value={v.valid_to} onChange={(valid_to) => set({ valid_to })} />
           </Field>
-          <Field label="Note" span="full" help="Shown beside the rule when it stops a trade, for example the reason for a freeze.">
+          <Field label="Note" span="full" optional help="Shown beside the rule when it stops a trade, for example the reason for a freeze.">
             <Textarea value={v.note} onChange={(note) => set({ note })} rows={2} />
           </Field>
         </FormGrid>

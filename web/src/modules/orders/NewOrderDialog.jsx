@@ -3,7 +3,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatMoney } from '../../lib/format.js';
-import { Button, Dialog, Field, FormGrid, NumberInput, RefPicker, Select, Spinner, Textarea, useToast } from '../../ui';
+import { ShieldCheck } from 'lucide-react';
+import { Banner, Button, Dialog, Field, FormGrid, NumberInput, RefPicker, SegmentedControl, Select, Spinner, Textarea, useToast } from '../../ui';
 import { CheckResult, useDebounced } from './util.jsx';
 import './orders.css';
 
@@ -59,10 +60,11 @@ export function NewOrderDialog({ onClose, onCreated }) {
       open
       onClose={onClose}
       title="New order"
+      description="The pre-trade checks run as you type, before anything is saved."
       size="lg"
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="primary" type="submit" form="orders-new" disabled={!body} busy={create.isPending}>
             {blocked ? 'Create draft order' : 'Create order'}
           </Button>
@@ -85,10 +87,10 @@ export function NewOrderDialog({ onClose, onCreated }) {
             <RefPicker resource="securities" value={v.security_id} onChange={(security_id) => set({ security_id })} />
           </Field>
           <Field label="Side" required error={errors.side}>
-            <Select value={v.side} onChange={(side) => set({ side })} options={[{ value: 'buy', label: 'Buy' }, { value: 'sell', label: 'Sell' }]} />
+            <SegmentedControl block value={v.side} onChange={(side) => set({ side })} options={[{ value: 'buy', label: 'Buy' }, { value: 'sell', label: 'Sell' }]} />
           </Field>
-          <Field label="Order for" help="Fund orders can be placed for an amount instead of units.">
-            <Select value={v.basis} onChange={(basis) => set({ basis })} options={[{ value: 'quantity', label: 'A quantity' }, { value: 'amount', label: 'An amount (funds)' }]} />
+          <Field label="Order for">
+            <SegmentedControl block value={v.basis} onChange={(basis) => set({ basis })} options={[{ value: 'quantity', label: 'Units' }, { value: 'amount', label: 'Amount (funds)' }]} />
           </Field>
           {v.basis === 'amount' ? (
             <Field label="Amount" required error={errors.amount}>
@@ -100,29 +102,32 @@ export function NewOrderDialog({ onClose, onCreated }) {
             </Field>
           )}
           <Field label="Order type">
-            <Select value={v.order_type} onChange={(order_type) => set({ order_type })} options={[{ value: 'market', label: 'Market' }, { value: 'limit', label: 'Limit' }]} />
+            <SegmentedControl block value={v.order_type} onChange={(order_type) => set({ order_type })} options={[{ value: 'market', label: 'Market' }, { value: 'limit', label: 'Limit' }]} />
           </Field>
           {v.order_type === 'limit' ? (
             <Field label="Limit price" required error={errors.limit_price}>
               <NumberInput value={v.limit_price} onChange={(limit_price) => set({ limit_price })} allowNegative={false} />
             </Field>
           ) : null}
-          <Field label="Reason" error={errors.reason_id}>
+          <Field label="Reason" optional error={errors.reason_id} span={v.order_type === 'limit' ? 'full' : undefined}>
             <Select value={v.reason_id} onChange={(reason_id) => set({ reason_id })} placeholder="Choose a reason" options={(reasons.data || []).map((r) => ({ value: String(r.id), label: r.name }))} />
           </Field>
-          <Field label="Note" span="full">
+          <Field label="Note" optional span="full">
             <Textarea value={v.note} onChange={(note) => set({ note })} rows={2} />
           </Field>
         </FormGrid>
       </form>
-      <section className="orders-checkpanel" aria-live="polite">
-        <h3>Pre-trade check</h3>
+      <section className="orders-checkpanel" aria-live="polite" aria-labelledby="orders-new-check">
+        <h3 id="orders-new-check">
+          <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
+          Pre-trade check
+        </h3>
         {!body ? <p className="orders-check__ok">Choose the account, the security and the size to see the checks.</p> : null}
-        {body && (check.isFetching || settled !== JSON.stringify(body)) ? <Spinner label="Checking cash, holdings and constraints" /> : null}
-        {body && check.error && !check.isFetching ? <p className="orders-check__error">{errorMessage(check.error)}</p> : null}
+        {body && (check.isFetching || settled !== JSON.stringify(body)) ? <Spinner size="sm" label="Checking cash, holdings and constraints" /> : null}
+        {body && check.error && !check.isFetching ? <Banner tone="error">{errorMessage(check.error)}</Banner> : null}
         {body && result && !check.isFetching && settled === JSON.stringify(body) ? (
           <>
-            {result.est_value ? <p className="orders-note">Estimated value {formatMoney(result.est_value)} at {formatMoney(result.est_price, { decimals: 4 })}, plus estimated charges of {formatMoney(result.check_result.est_charges)}.</p> : null}
+            {result.est_value ? <p className="orders-checkpanel__estimate">Estimated value {formatMoney(result.est_value)} at {formatMoney(result.est_price, { decimals: 4 })}, plus estimated charges of {formatMoney(result.check_result.est_charges)}.</p> : null}
             <CheckResult result={result.check_result} />
             {blocked ? <p className="orders-note">The order can still be saved as a draft. It cannot be verified until the errors are fixed or, for constraint errors, overridden by compliance.</p> : null}
           </>

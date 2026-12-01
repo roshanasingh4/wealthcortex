@@ -116,10 +116,15 @@ describe('ModelEditor', () => {
     mockFetch({ 'GET /api/models/4': savedModel });
     renderEditor();
     await screen.findByTestId('weights-total');
-    const timeline = screen.getByRole('list', { name: 'Versions, newest first' });
-    expect(within(timeline).getAllByRole('button')).toHaveLength(1);
-    await user.click(screen.getByRole('button', { name: 'New version from this one' }));
-    expect(within(timeline).getAllByRole('button')).toHaveLength(2);
+    // the versions live in the selector on the Weights card
+    await user.click(screen.getByRole('button', { name: 'From 1 Jan 2026' }));
+    let versions = screen.getByRole('menu', { name: 'Versions, newest first' });
+    expect(within(versions).getAllByRole('menuitemradio')).toHaveLength(1);
+    await user.click(within(versions).getByRole('menuitem', { name: 'New version from this one' }));
+    await user.click(screen.getByRole('button', { name: /^(From|New version)/ }));
+    versions = screen.getByRole('menu', { name: 'Versions, newest first' });
+    expect(within(versions).getAllByRole('menuitemradio')).toHaveLength(2);
+    await user.keyboard('{Escape}');
     expect(screen.getByLabelText('Weight for line 1')).toHaveValue('60'); // the copy carries the weights
     expect(screen.getByLabelText('Note')).toHaveValue('Copied from the version of 1 Jan 2026');
     expect(screen.getByText('Core Equity')).toBeInTheDocument(); // the assignment
@@ -160,7 +165,7 @@ describe('Rebalance', () => {
       'POST /api/rebalance/runs/31/create-orders': [201, { orders: [{ id: 501, has_errors: false }], batch_id: 9, run: { ...run, status: 'orders_created' } }],
     });
     render(<Providers route="/rebalance" user={manager}><Rebalance /></Providers>);
-    expect(screen.getByText('All clients')).toBeInTheDocument();
+    expect(screen.getAllByText('All clients').length).toBeGreaterThan(0);
     await user.type(screen.getByLabelText(/^Ignore drift below/), '1');
     await user.click(screen.getByRole('button', { name: 'Preview rebalance' }));
 
@@ -173,10 +178,13 @@ describe('Rebalance', () => {
     expect(within(alpha).getByText('Sell 100')).toBeInTheDocument();
     expect(within(alpha).getByText('50.00%')).toBeInTheDocument();
     expect(within(alpha).getByText('+10.00%')).toBeInTheDocument();
-    expect(within(table).getByText('No trade: Drift of 0.4 points is below the threshold of 1')).toBeInTheDocument();
+    const beta = within(table).getByText('Beta Finance').closest('tr');
+    expect(within(beta).getByText('Skipped')).toBeInTheDocument();
+    expect(within(beta).getByText('Drift of 0.4 points is below the threshold of 1')).toBeInTheDocument();
+    expect(beta).toHaveClass('models-row--skipped');
     const gamma = within(table).getByText('Gamma Energy').closest('tr');
     expect(within(gamma).getByText('Buy 298')).toBeInTheDocument();
-    expect(within(gamma).getByText('(Scaled down to the cash available)')).toBeInTheDocument();
+    expect(within(gamma).getByText('Scaled down to the cash available')).toBeInTheDocument();
     expect(within(gamma).getByText('14.90%')).toBeInTheDocument();
     const cashRow = within(table).getByText('Cash').closest('tr');
     expect(within(cashRow).getByText('+5.00%')).toBeInTheDocument();

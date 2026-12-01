@@ -4,15 +4,17 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate } from '../../lib/format.js';
-import { Button, Field, FormGrid, NumberInput, PageHeader, RefPicker, Select, Tabs, useToast } from '../../ui';
+import { ArrowLeftRight, Banknote, Coins, Sparkles } from 'lucide-react';
+import { Button, Card, Field, FormGrid, NumberInput, PageHeader, RefPicker, SegmentedControl, Section, Tabs, useToast } from '../../ui';
 import { REBALANCE_ROLES } from './Rebalance.jsx';
 import { RunView } from './RunView.jsx';
 import './models.css';
 
+const READ_ONLY = 'Your role can view these tools but not run them.';
 const TABS = [
-  { id: 'raise', label: 'Raise cash' },
-  { id: 'swap', label: 'Swap security' },
-  { id: 'deploy', label: 'Deploy cash' },
+  { id: 'raise', label: 'Raise cash', icon: Banknote },
+  { id: 'swap', label: 'Swap security', icon: ArrowLeftRight },
+  { id: 'deploy', label: 'Deploy cash', icon: Coins },
 ];
 
 /** Runs one tool: posts the form, keeps the resulting run and shows its proposal with "Create orders". */
@@ -39,10 +41,9 @@ function useTool(path, done) {
 function Proposal({ tool, canWrite }) {
   if (!tool.run) return null;
   return (
-    <section className="models-section">
-      <h2>Proposed trades</h2>
+    <Section title="Proposed trades" description="Untick a line to leave it out, then create the orders." className="models-proposal">
       <RunView key={tool.run.id} run={tool.run} canWrite={canWrite} onDiscarded={() => tool.setRun(null)} />
-    </section>
+    </Section>
   );
 }
 
@@ -52,7 +53,18 @@ function RaiseCash({ canWrite }) {
   const [v, setV] = useState({ account_id: coverage.scope_kind === 'account' ? coverage.scope_id : null, amount: '', method: 'pro_rata' });
   return (
     <>
-      <div className="models-toolform">
+      <Card
+        className="models-toolform"
+        title="Raise cash in one account"
+        description="Proposes sales that leave the amount in cash after estimated charges."
+        footer={canWrite ? (
+          <div className="models-toolfoot">
+          <Button variant={tool.run ? 'secondary' : 'primary'} icon={Sparkles} disabled={!v.account_id || !v.amount} busy={tool.busy} onClick={() => tool.submit({ ...v, as_of: coverage.as_of || undefined })}>
+            Suggest sales
+          </Button>
+          </div>
+        ) : READ_ONLY}
+      >
         <FormGrid columns={3}>
           <Field label="Account" required error={tool.errors.account_id}>
             <RefPicker resource="accounts" value={v.account_id} onChange={(account_id) => setV({ ...v, account_id })} labelField="code" />
@@ -61,17 +73,10 @@ function RaiseCash({ canWrite }) {
             <NumberInput value={v.amount} onChange={(amount) => setV({ ...v, amount })} allowNegative={false} />
           </Field>
           <Field label="What to sell" error={tool.errors.method} help={v.method === 'pro_rata' ? 'A slice of every holding, in proportion to its value.' : 'Holdings above their model weight first, down to the weight; the rest pro-rata only if needed.'}>
-            <Select value={v.method} onChange={(method) => setV({ ...v, method })} options={[{ value: 'pro_rata', label: 'Every holding, pro-rata' }, { value: 'overweight_first', label: 'Overweight holdings first' }]} />
+            <SegmentedControl block value={v.method} onChange={(method) => setV({ ...v, method })} options={[{ value: 'pro_rata', label: 'Pro-rata' }, { value: 'overweight_first', label: 'Overweight first' }]} />
           </Field>
         </FormGrid>
-        {canWrite ? (
-          <div className="models-actions">
-            <Button variant={tool.run ? 'secondary' : 'primary'} disabled={!v.account_id || !v.amount} busy={tool.busy} onClick={() => tool.submit({ ...v, as_of: coverage.as_of || undefined })}>
-              Suggest sales
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      </Card>
       <Proposal tool={tool} canWrite={canWrite} />
     </>
   );
@@ -83,8 +88,19 @@ function SwapSecurity({ canWrite }) {
   const [v, setV] = useState({ from_security_id: null, to_security_id: null, pct: '100' });
   return (
     <>
-      <div className="models-toolform">
-        <p className="models-note">For every account in <strong>{coverage.scope_label}</strong> that holds the first security: sell the chosen share of it and buy the second with the proceeds after estimated charges.</p>
+      <Card
+        className="models-toolform"
+        title={`Swap a security across ${coverage.scope_label}`}
+        description="For every account that holds the first security: sell the chosen share of it and buy the second with the proceeds after estimated charges."
+        footer={canWrite ? (
+          <div className="models-toolfoot">
+          <Button variant={tool.run ? 'secondary' : 'primary'} icon={Sparkles} disabled={!v.from_security_id || !v.to_security_id || !v.pct} busy={tool.busy}
+            onClick={() => tool.submit({ ...v, scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, as_of: coverage.as_of || undefined })}>
+            Suggest swap
+          </Button>
+          </div>
+        ) : READ_ONLY}
+      >
         <FormGrid columns={3}>
           <Field label="Sell" required error={tool.errors.from_security_id}>
             <RefPicker resource="securities" value={v.from_security_id} onChange={(from_security_id) => setV({ ...v, from_security_id })} />
@@ -96,15 +112,7 @@ function SwapSecurity({ canWrite }) {
             <NumberInput value={v.pct} onChange={(pct) => setV({ ...v, pct })} allowNegative={false} />
           </Field>
         </FormGrid>
-        {canWrite ? (
-          <div className="models-actions">
-            <Button variant={tool.run ? 'secondary' : 'primary'} disabled={!v.from_security_id || !v.to_security_id || !v.pct} busy={tool.busy}
-              onClick={() => tool.submit({ ...v, scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, as_of: coverage.as_of || undefined })}>
-              Suggest swap
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      </Card>
       <Proposal tool={tool} canWrite={canWrite} />
     </>
   );
@@ -116,30 +124,31 @@ function DeployCash({ canWrite }) {
   const [v, setV] = useState({ threshold_amount: '', threshold_pct: '', min_trade_value: '' });
   return (
     <>
-      <div className="models-toolform">
-        <p className="models-note">
-          For accounts in <strong>{coverage.scope_label}</strong>{coverage.as_of ? ` as of ${formatDate(coverage.as_of)}` : ''} that hold more cash than their model asks for: buy what the model is short of, with nothing sold.
-        </p>
+      <Card
+        className="models-toolform"
+        title={`Invest idle cash in ${coverage.scope_label}`}
+        description={`For accounts${coverage.as_of ? ` as of ${formatDate(coverage.as_of)}` : ''} that hold more cash than their model asks for: buy what the model is short of, with nothing sold.`}
+        footer={canWrite ? (
+          <div className="models-toolfoot">
+          <Button variant={tool.run ? 'secondary' : 'primary'} icon={Sparkles} busy={tool.busy}
+            onClick={() => tool.submit({ threshold_amount: v.threshold_amount || 0, threshold_pct: v.threshold_pct || 0, min_trade_value: v.min_trade_value || 0, scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, as_of: coverage.as_of || undefined })}>
+            Suggest purchases
+          </Button>
+          </div>
+        ) : READ_ONLY}
+      >
         <FormGrid columns={3}>
-          <Field label="Only if spare cash is above (amount)" error={tool.errors.threshold_amount}>
+          <Field label="Only if spare cash is above (amount)" optional error={tool.errors.threshold_amount}>
             <NumberInput value={v.threshold_amount} onChange={(threshold_amount) => setV({ ...v, threshold_amount })} allowNegative={false} />
           </Field>
-          <Field label="Only if spare cash is above (% of account)" error={tool.errors.threshold_pct}>
+          <Field label="Only if spare cash is above (% of account)" optional error={tool.errors.threshold_pct}>
             <NumberInput value={v.threshold_pct} onChange={(threshold_pct) => setV({ ...v, threshold_pct })} allowNegative={false} />
           </Field>
-          <Field label="Smallest trade (amount)" error={tool.errors.min_trade_value}>
+          <Field label="Smallest trade (amount)" optional error={tool.errors.min_trade_value}>
             <NumberInput value={v.min_trade_value} onChange={(min_trade_value) => setV({ ...v, min_trade_value })} allowNegative={false} />
           </Field>
         </FormGrid>
-        {canWrite ? (
-          <div className="models-actions">
-            <Button variant={tool.run ? 'secondary' : 'primary'} busy={tool.busy}
-              onClick={() => tool.submit({ threshold_amount: v.threshold_amount || 0, threshold_pct: v.threshold_pct || 0, min_trade_value: v.min_trade_value || 0, scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, as_of: coverage.as_of || undefined })}>
-              Suggest purchases
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      </Card>
       <Proposal tool={tool} canWrite={canWrite} />
     </>
   );
@@ -152,8 +161,9 @@ export function Tools() {
   const [tab, setTab] = useState('raise');
   return (
     <>
-      <PageHeader title="Rebalance tools" description="Smaller jobs than a full rebalance. Each one proposes trades you can review line by line before creating orders." />
-      <Tabs label="Tools" value={tab} onChange={setTab} tabs={TABS} />
+      <PageHeader title="Rebalance tools" description="Smaller jobs than a full rebalance. Each proposes trades to review line by line before creating orders.">
+        <Tabs label="Tools" value={tab} onChange={setTab} tabs={TABS} />
+      </PageHeader>
       {tab === 'raise' ? <RaiseCash canWrite={canWrite} /> : tab === 'swap' ? <SwapSecurity canWrite={canWrite} /> : <DeployCash canWrite={canWrite} />}
     </>
   );

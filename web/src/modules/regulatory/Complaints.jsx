@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Dialog, Field, FormGrid, PageHeader, RefPicker, Select, Stat, StatRow, StatusBadge, Textarea, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { CircleCheck, Clock, MessageSquareWarning, Plus, SearchX } from 'lucide-react';
+import { Banner, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, FormGrid, MetricCard, MetricRow, PageHeader, RefPicker, Select, StatusBadge, Textarea, TextInput, useToast } from '../../ui';
 import './regulatory.css';
 
 export const CATEGORIES = [
@@ -38,11 +39,11 @@ function AddDialog({ open, onClose }) {
   const set = (key) => (value) => setV((old) => ({ ...old, [key]: value }));
   return (
     <Dialog
-      open={open} onClose={() => onClose(false)} title="Add complaint" size="md"
-      footer={<><Button onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-complaint" variant="primary" busy={save.isPending}>Add complaint</Button></>}
+      open={open} onClose={() => onClose(false)} title="Add complaint" description="Enter it on the day it is received; its age is counted from then." size="lg"
+      footer={<><Button variant="ghost" onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-complaint" variant="primary" busy={save.isPending}>Add complaint</Button></>}
     >
       <form id="regulatory-complaint" onSubmit={submit} noValidate className="stack">
-        {failure ? <p className="regulatory-alert" role="alert">{failure}</p> : null}
+        {failure ? <Banner tone="error" title="The complaint was not added.">{failure}</Banner> : null}
         <FormGrid columns={2}>
           <Field label="Received on" required error={errors.received_date}><DateInput value={v.received_date} onChange={set('received_date')} /></Field>
           <Field label="Category"><Select value={v.category} onChange={set('category')} options={CATEGORIES} /></Field>
@@ -78,11 +79,11 @@ function ResolveDialog({ complaint, onClose }) {
   return (
     <Dialog
       open={Boolean(complaint)} onClose={() => onClose(false)} title="Resolve complaint" size="md"
-      footer={<><Button onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-resolve" variant="primary" busy={save.isPending}>Resolve complaint</Button></>}
+      footer={<><Button variant="ghost" onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-resolve" variant="primary" busy={save.isPending}>Resolve complaint</Button></>}
     >
       <form id="regulatory-resolve" onSubmit={submit} noValidate className="stack">
-        {errors.form ? <p className="regulatory-alert" role="alert">{errors.form}</p> : null}
-        <p className="muted">{complaint ? `${complaint.complainant_name}, received ${formatDate(complaint.received_date)}: ${complaint.description}` : ''}</p>
+        {errors.form ? <Banner tone="error" title="The complaint was not resolved.">{errors.form}</Banner> : null}
+        <p className="regulatory-quote">{complaint ? `${complaint.complainant_name}, received ${formatDate(complaint.received_date)}: ${complaint.description}` : ''}</p>
         <Field label="Resolved on" required error={errors.resolved_date}><DateInput value={date} onChange={setDate} /></Field>
         <Field label="Resolution" required error={errors.resolution}><Textarea rows={3} value={resolution} onChange={setResolution} /></Field>
       </form>
@@ -100,46 +101,63 @@ export function Complaints() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['regulatory', 'complaints'] });
   const canWrite = hasRole(user, ...WRITE_ROLES);
   const d = list.data;
+  const oldest = d?.ageing?.length ? d.ageing[d.ageing.length - 1] : null;
   return (
     <>
       <PageHeader
         title="Complaints"
         description="The register of client complaints, with how long each has been open."
-        actions={canWrite ? <Button variant="primary" onClick={() => setAdding(true)}>Add complaint</Button> : null}
+        actions={canWrite ? <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add complaint</Button> : null}
       />
-      <div className="stack-lg">
         {d && !status ? (
-          <StatRow>
-            <Stat label="Open" value={String(d.open)} />
-            {d.ageing.map((a) => <Stat key={a.age} label={`Open ${a.age.toLowerCase()}`} value={String(a.count)} />)}
-            <Stat label="Resolved" value={String(d.resolved)} />
-          </StatRow>
+          <MetricRow columns={d.ageing.length + 2}>
+            <MetricCard label="Open" icon={Clock} value={String(d.open)} />
+            {d.ageing.map((a) => <MetricCard key={a.age} label={`Open ${a.age.toLowerCase()}`} value={String(a.count)} className={a === oldest && a.count > 0 ? 'regulatory-metric--late' : undefined} />)}
+            <MetricCard label="Resolved" icon={CircleCheck} value={String(d.resolved)} />
+          </MetricRow>
         ) : null}
-        <Toolbar>
-          <Select aria-label="Filter by status" placeholder="Status: any" value={status} onChange={setStatus} options={[{ value: 'open', label: 'Open' }, { value: 'resolved', label: 'Resolved' }]} />
-          <ToolbarSpacer />
-        </Toolbar>
-        <DataTable
-          caption="Complaints register"
-          columns={[
-            { key: 'received_date', label: 'Received', format: 'date' },
-            { key: 'complainant_name', label: 'Complainant' },
-            { key: 'account_code', label: 'Account' },
-            { key: 'category', label: 'Category', format: (v) => categoryLabel(v) },
-            { key: 'description', label: 'Complaint' },
-            { key: 'status', label: 'Status', render: (row) => <StatusBadge status={row.status} tone={row.status === 'open' ? 'neutral' : 'good'} label={row.status === 'open' ? 'Open' : 'Resolved'} /> },
-            { key: 'days_open', label: 'Days', align: 'right', format: (v, row) => (row.status === 'open' ? `${v} open` : `${v} to resolve`) },
-            { key: 'resolved_date', label: 'Resolved', format: 'date' },
-            { key: 'resolution', label: 'Resolution' },
-            { key: 'actions', label: '', align: 'right', render: (row) => (canWrite && row.status === 'open' ? <Button size="sm" onClick={() => setResolving(row)}>Resolve</Button> : null) },
-          ]}
-          rows={d?.rows}
-          loading={list.isPending}
-          error={list.error}
-          onRetry={list.refetch}
-          empty={{ title: 'No complaints in the register', description: 'Add each complaint on the day it is received, then resolve it here.' }}
-        />
-      </div>
+        <>
+          <FilterBar aria-label="Filters">
+            <FilterChip label="Status" value={status} onChange={setStatus} options={[{ value: 'open', label: 'Open' }, { value: 'resolved', label: 'Resolved' }]} />
+          </FilterBar>
+          <DataTable
+        className="regulatory-frame"
+            caption="Complaints register"
+            columns={[
+              { key: 'received_date', label: 'Received', format: 'date', width: 110 },
+              {
+                key: 'complainant_name', label: 'Complainant', width: 170, wrap: true,
+                render: (row) => (
+                  <span className="regulatory-who">
+                    <span className="regulatory-who__name">{row.complainant_name}</span>
+                    {row.account_code ? <span className="regulatory-who__account">{row.account_code}</span> : null}
+                  </span>
+                ),
+              },
+              { key: 'category', label: 'Category', width: 170, format: (v) => categoryLabel(v) },
+              { key: 'description', label: 'Complaint', wrap: true, className: 'regulatory-longtext' },
+              { key: 'status', label: 'Status', width: 110, render: (row) => <StatusBadge status={row.status} tone={row.status === 'open' ? 'warning' : 'positive'} label={row.status === 'open' ? 'Open' : 'Resolved'} /> },
+              { key: 'days_open', label: 'Days', align: 'right', width: 110, format: (v, row) => (row.status === 'open' ? `${v} open` : `${v} to resolve`) },
+              {
+                key: 'resolution', label: 'Resolution', wrap: true, className: 'regulatory-longtext',
+                render: (row) => (row.resolution || row.resolved_date ? (
+                  <span className="regulatory-who">
+                    {row.resolution ? <span>{row.resolution}</span> : null}
+                    {row.resolved_date ? <span className="regulatory-resolved">Resolved {formatDate(row.resolved_date)}</span> : null}
+                  </span>
+                ) : <span className="muted">–</span>),
+              },
+            ]}
+            rows={d?.rows}
+            loading={list.isPending}
+            error={list.error}
+            onRetry={list.refetch}
+            rowActions={canWrite ? (row) => (row.status === 'open' ? <Button size="sm" onClick={() => setResolving(row)}>Resolve</Button> : null) : undefined}
+            empty={status
+              ? { icon: SearchX, title: `No ${status} complaints`, description: 'Clear the status filter to see the whole register.' }
+              : { icon: MessageSquareWarning, title: 'No complaints in the register', description: 'Add each complaint on the day it is received, then resolve it here.' }}
+          />
+        </>
       <AddDialog open={adding} onClose={(saved) => { setAdding(false); if (saved) refresh(); }} />
       <ResolveDialog complaint={resolving} onClose={(saved) => { setResolving(null); if (saved) refresh(); }} />
     </>

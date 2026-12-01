@@ -1,17 +1,29 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { ArrowRight, ExternalLink, Scale } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api.js';
+import { useFirmContext } from '../../lib/firm.jsx';
 import { formatMoney, formatPct, formatQty } from '../../lib/format.js';
-import { Button, Checkbox, DataTable, Stat, StatRow, useToast } from '../../ui';
+import { Badge, Banner, Button, Checkbox, Collapsible, DataTable, EmptyState, FormActions, IconButton, LinkButton, MetricCard, MetricRow, useToast } from '../../ui';
 import { diffDecimals } from './weights.js';
 import './models.css';
 
 const pct = (v) => (v === null || v === undefined ? '–' : formatPct(v));
 
-function tradeText(line) {
-  if (!line.trade_side) return null;
-  return `${line.trade_side === 'buy' ? 'Buy' : 'Sell'} ${formatQty(line.trade_qty)}`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** A weight with a small bar under it. `scale` is the largest weight in the table, so bars compare within one account. */
+export function WeightBar({ value, scale = 100, tone = 'current' }) {
+  if (value === null || value === undefined) return <span className="muted">–</span>;
+  const width = Math.max(0, Math.min(100, ((Number(value) || 0) / (scale || 100)) * 100));
+  return (
+    <span className="models-wbar">
+      <span className="num">{formatPct(value)}</span>
+      <span className={`models-wbar__track models-wbar__track--${tone}`} aria-hidden="true">
+        <span style={{ width: `${width}%` }} />
+      </span>
+    </span>
+  );
 }
 
 /** One account's proposal: a row per security, the cash line, and a checkbox on every line that has a trade. */
@@ -23,51 +35,80 @@ export function ProposalTable({ account, excluded, onToggle, readOnly = false })
       drift_pct: cash.target_pct === null || cash.target_pct === undefined ? null : diffDecimals(cash.current_pct, cash.target_pct) }] : []),
   ];
   const t = account.totals || {};
+  const trades = account.lines.filter((l) => l.trade_side);
+  const kept = trades.filter((l) => !excluded.has(l.id)).length;
+  const scale = Math.max(1, ...rows.flatMap((r) => [r.current_pct, r.target_pct, r.post_pct]).map((v) => Number(v) || 0));
+  const summary = [
+    `Turnover ${pct(t.turnover_pct)}`,
+    `Cash ${formatMoney(t.cash_before)} to ${formatMoney(t.cash_after)}`,
+    trades.length ? (kept === trades.length || readOnly ? plural(trades.length, 'trade') : `${kept} of ${plural(trades.length, 'trade')}`) : 'No trades',
+  ].join(' · ');
   return (
     <section className="models-account" aria-label={`Proposal for ${account.account_code}`}>
-      <div className="models-account__head">
-        <h3>
-          <Link to={`/clients/accounts/${account.account_id}`}>{account.account_code}</Link> {account.account_name}
-        </h3>
-        {account.model_name ? <span className="muted">Model: {account.model_name}</span> : null}
-      </div>
-      <DataTable
-        columns={[
-          ...(readOnly ? [] : [{
-            key: 'include', label: 'Include', width: 70,
-            render: (row) => (row.trade_side ? <Checkbox aria-label={`Include ${row.security_name || row.label}`} checked={!excluded.has(row.id)} onChange={() => onToggle(row.id)} /> : null),
-          }]),
-          { key: 'security_name', label: 'Security', render: (row) => row.security_name || row.label || '–' },
-          { key: 'current_value', label: 'Value', format: 'money', width: 130 },
-          { key: 'current_pct', label: 'Current', align: 'right', width: 90, render: (row) => <span className="num">{pct(row.current_pct)}</span> },
-          { key: 'target_pct', label: 'Target', align: 'right', width: 90, render: (row) => <span className="num">{pct(row.target_pct)}</span> },
-          { key: 'drift_pct', label: 'Drift', align: 'right', width: 90, render: (row) => <span className="num">{row.drift_pct === null || row.drift_pct === undefined ? '–' : formatPct(row.drift_pct, { sign: true })}</span> },
-          {
-            key: 'trade', label: 'Proposed trade', width: 320,
-            render: (row) => (row.trade_side
-              ? <>{tradeText(row)}{row.note ? <span className="models-reason"> ({row.note})</span> : null}</>
-              : row.skipped_reason ? <span className="models-reason">No trade: {row.skipped_reason}</span> : <span className="muted">No trade</span>),
-          },
-          { key: 'trade_value', label: 'Trade value', format: 'money', width: 130 },
-          { key: 'post_pct', label: 'After', align: 'right', width: 90, render: (row) => <span className="num">{pct(row.post_pct)}</span> },
-        ]}
-        rows={rows}
-        maxHeight="none"
-        empty={{ title: 'Nothing to show for this account', description: 'It holds nothing and its model has no lines.' }}
-      />
-      <p className="models-account__totals">
-        Value {formatMoney(t.total_value)} · sells {formatMoney(t.sell_value)} · buys {formatMoney(t.buy_value)} · turnover {pct(t.turnover_pct)} · cash {formatMoney(t.cash_before)} before, {formatMoney(t.cash_after)} after
-        {t.requested ? ` · asked for ${formatMoney(t.requested)}, raises ${formatMoney(t.raised)}${/[1-9]/.test(String(t.shortfall)) ? `, short by ${formatMoney(t.shortfall)}` : ''}` : ''}
-      </p>
+      <Collapsible
+        variant="card"
+        title={`${account.account_code} ${account.account_name}`}
+        description={summary}
+        actions={
+          <>
+            {account.model_name ? <Badge icon={Scale}>{account.model_name}</Badge> : null}
+            <IconButton size="sm" icon={ExternalLink} label={`Open account ${account.account_code}`} to={`/clients/accounts/${account.account_id}`} />
+          </>
+        }
+      >
+        <DataTable
+          caption={`Proposed trades for ${account.account_code}`}
+          frame={false}
+          density="compact"
+          rowClassName={(row) => (!row.trade_side && !row.is_cash ? 'models-row--skipped' : undefined)}
+          columns={[
+            ...(readOnly ? [] : [{
+              key: 'include', label: <span className="visually-hidden">Include</span>, width: 40,
+              render: (row) => (row.trade_side ? <Checkbox aria-label={`Include ${row.security_name || row.label}`} checked={!excluded.has(row.id)} onChange={() => onToggle(row.id)} /> : null),
+            }]),
+            { key: 'security_name', label: 'Security', truncate: 240, render: (row) => row.security_name || row.label || '–' },
+            { key: 'current_value', label: 'Value', format: 'money', width: 130, hideBelow: 1100 },
+            { key: 'current_pct', label: 'Current', align: 'right', width: 96, render: (row) => <WeightBar value={row.current_pct} scale={scale} /> },
+            { key: 'target_pct', label: 'Target', align: 'right', width: 96, render: (row) => <WeightBar value={row.target_pct} scale={scale} tone="target" /> },
+            { key: 'post_pct', label: 'After', align: 'right', width: 96, render: (row) => <WeightBar value={row.post_pct} scale={scale} tone="after" /> },
+            { key: 'drift_pct', label: 'Drift', align: 'right', width: 90, hideBelow: 900, render: (row) => <span className="num">{row.drift_pct === null || row.drift_pct === undefined ? '–' : formatPct(row.drift_pct, { sign: true })}</span> },
+            {
+              key: 'trade', label: 'Proposed trade',
+              render: (row) => (row.trade_side ? (
+                <span className="models-trade">
+                  <Badge tone={row.trade_side === 'buy' ? 'positive' : 'negative'}>{`${row.trade_side === 'buy' ? 'Buy' : 'Sell'} ${formatQty(row.trade_qty)}`}</Badge>
+                  {row.note ? <span className="models-reason" title={row.note}>{row.note}</span> : null}
+                </span>
+              ) : row.skipped_reason ? (
+                <span className="models-trade">
+                  <Badge>Skipped</Badge>
+                  <span className="models-reason" title={row.skipped_reason}>{row.skipped_reason}</span>
+                </span>
+              ) : <span className="muted">No trade</span>),
+            },
+            { key: 'trade_value', label: 'Trade value', format: 'money', width: 130 },
+          ]}
+          rows={rows}
+          maxHeight="none"
+          empty={{ title: 'Nothing to show for this account', description: 'It holds nothing and its model has no lines.' }}
+          footer={
+            <p className="models-account__totals">
+              Value {formatMoney(t.total_value)} · sells {formatMoney(t.sell_value)} · buys {formatMoney(t.buy_value)}
+              {t.requested ? ` · asked for ${formatMoney(t.requested)}, raises ${formatMoney(t.raised)}${/[1-9]/.test(String(t.shortfall)) ? `, short by ${formatMoney(t.shortfall)}` : ''}` : ''}
+            </p>
+          }
+        />
+      </Collapsible>
     </section>
   );
 }
 
 /**
  * A stored run (rebalance, raise cash, swap or deploy cash): totals, each account's proposal with
- * per-line include / exclude, and the buttons that turn the kept lines into orders or discard the run.
+ * per-line include / exclude, and the bar that turns the kept lines into orders or discards the run.
+ * `secondaryActions` are extra buttons for that bar (the rebalance flow adds "Change options").
  */
-export function RunView({ run, canWrite, onDiscarded, onOrdersCreated }) {
+export function RunView({ run, canWrite, onDiscarded, onOrdersCreated, secondaryActions }) {
   const toast = useToast();
   const [excluded, setExcluded] = useState(() => new Set());
   const [created, setCreated] = useState(null);
@@ -93,49 +134,62 @@ export function RunView({ run, canWrite, onDiscarded, onOrdersCreated }) {
     onSuccess: () => { toast.success('Preview discarded'); if (onDiscarded) onDiscarded(); },
     onError: (error) => toast.error(errorMessage(error)),
   });
+  const firm = useFirmContext();
+  const whole = (v) => formatMoney(v, { currency: firm.base_currency || undefined, decimals: 0 });
   const totals = run.summary?.totals || {};
   const skipped = run.summary?.skipped_accounts || [];
   const draft = run.status === 'draft' && !created;
 
   return (
-    <div>
-      <StatRow>
-        <Stat label="Accounts" value={String(totals.accounts ?? run.accounts.length)} />
-        <Stat label="Turnover" value={pct(totals.turnover_pct)} hint="Value traded as a share of portfolio value" />
-        <Stat label="Sells" value={formatMoney(totals.sell_value)} />
-        <Stat label="Buys" value={formatMoney(totals.buy_value)} />
-        <Stat label="Cash before" value={formatMoney(totals.cash_before)} />
-        <Stat label="Cash after" value={formatMoney(totals.cash_after)} hint="After estimated charges" />
-      </StatRow>
-      {skipped.length ? (
-        <ul className="models-skipped" aria-label="Accounts left out">
-          {skipped.map((s) => (
-            <li key={s.account_id}>
-              {s.account_code} {s.account_name} is left out: {s.reason}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+    <div className="models-run">
       {created ? (
-        <p className="models-done" role="status">
-          {created.count} {created.count === 1 ? 'order was' : 'orders were'} created as drafts{created.withErrors ? `; ${created.withErrors} did not pass the pre-trade checks` : ''}. <Link to="/orders">Open the order book</Link> to verify them.
-        </p>
+        <Banner tone="success" role="status" title="Orders created" actions={<LinkButton size="sm" to="/orders" iconRight={ArrowRight}>Open the order book</LinkButton>}>
+          <span>
+            {created.count} {created.count === 1 ? 'order was' : 'orders were'} created as drafts{created.withErrors ? `; ${created.withErrors} did not pass the pre-trade checks` : ''}. Verify them in the order book.
+          </span>
+        </Banner>
       ) : null}
-      {canWrite && draft ? (
-        <div className="models-actions">
-          <Button variant="primary" onClick={() => create.mutate()} disabled={!kept.length} busy={create.isPending}>
-            {kept.length ? `Create orders (${kept.length})` : 'Create orders'}
-          </Button>
-          <Button onClick={() => discard.mutate()} busy={discard.isPending}>
-            Discard preview
-          </Button>
-          {tradeLines.length !== kept.length ? <span className="models-note">{tradeLines.length - kept.length} of {tradeLines.length} trades left out</span> : null}
-        </div>
+      <MetricRow>
+        <MetricCard label="Accounts" value={String(totals.accounts ?? run.accounts.length)} hint={skipped.length ? `${skipped.length} left out` : undefined} />
+        <MetricCard label="Turnover" value={pct(totals.turnover_pct)} hint="Of portfolio value" />
+        <MetricCard label="Sells" value={<span title={formatMoney(totals.sell_value)}>{whole(totals.sell_value)}</span>} />
+        <MetricCard label="Buys" value={<span title={formatMoney(totals.buy_value)}>{whole(totals.buy_value)}</span>} />
+        <MetricCard label="Cash after" value={<span title={formatMoney(totals.cash_after)}>{whole(totals.cash_after)}</span>} hint={`${whole(totals.cash_before)} before · after estimated charges`} />
+      </MetricRow>
+      {skipped.length ? (
+        <Collapsible variant="card" title={`${plural(skipped.length, 'account')} left out`} description="They have no approved model or still have open orders" defaultOpen={skipped.length <= 3}>
+          <ul className="models-skipped" aria-label="Accounts left out">
+            {skipped.map((s) => (
+              <li key={s.account_id}>
+                {s.account_code} {s.account_name} is left out: {s.reason}
+              </li>
+            ))}
+          </ul>
+        </Collapsible>
       ) : null}
-      {!run.accounts.length ? <p className="models-note">No account has anything to trade under these settings.</p> : null}
+      {!run.accounts.length ? <EmptyState icon={Scale} title="Nothing to trade" description="No account has anything to trade under these settings." /> : null}
       {run.accounts.map((account) => (
         <ProposalTable key={account.account_id} account={account} excluded={excluded} onToggle={toggle} readOnly={!canWrite || !draft} />
       ))}
+      {canWrite && draft ? (
+        <FormActions
+          wide
+          start={
+            <span>
+              {plural(kept.length, 'trade')} selected
+              {tradeLines.length !== kept.length ? <span className="models-leftout"> · <span>{tradeLines.length - kept.length} of {tradeLines.length} trades left out</span></span> : null}
+            </span>
+          }
+        >
+          {secondaryActions}
+          <Button variant="ghost" onClick={() => discard.mutate()} busy={discard.isPending}>
+            Discard preview
+          </Button>
+          <Button variant="primary" onClick={() => create.mutate()} disabled={!kept.length} busy={create.isPending}>
+            {kept.length ? `Create orders (${kept.length})` : 'Create orders'}
+          </Button>
+        </FormActions>
+      ) : null}
     </div>
   );
 }

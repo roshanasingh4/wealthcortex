@@ -1,47 +1,51 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Calculator, LineChart as LineChartIcon } from 'lucide-react';
+import { Area, AreaChart, CartesianGrid, Tooltip as ChartHover, XAxis, YAxis } from 'recharts';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatQty } from '../../lib/format.js';
-import { Button, ConfirmDialog, DataTable, DateInput, Dialog, Field, NumberInput, StatusBadge, Textarea, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Button, Card, ChartFrame, ChartTooltip, ConfirmDialog, DataTable, DateInput, Dialog, Field, NumberInput, Textarea, chartTheme, useToast } from '../../ui';
+import { MappedStatus } from './parts.jsx';
 import { formatNav, formatUnits, NAV_COMPUTE_ROLES, NAV_PUBLISH_ROLES, NAV_STATUS } from './util.js';
 
-/** Published NAV per unit over time. `rows` is [{ date, class_code, nav_per_unit }] from GET /funds/:id/nav-series. */
-export function NavChart({ rows }) {
+// recharts needs a non-empty data key; a fund without classes plots under this one.
+const keyOf = (code) => code || 'nav';
+const shortDate = (d) => formatDate(d).replace(/^\d+ /, '');
+
+/** Published NAV per unit over time. `rows` is [{ date, class_code, nav_per_unit }] from GET /funds/:id/nav-series. Put it in a Card. */
+export function NavChart({ rows, loading = false, height = 248 }) {
   const classes = [...new Set((rows || []).map((r) => r.class_code ?? ''))];
   const byDate = new Map();
   for (const r of rows || []) {
     const point = byDate.get(r.date) ?? { date: r.date, exact: {} };
     // Plotting needs pixel positions, so this is the one place the NAV becomes a float.
-    point[r.class_code ?? ''] = Number(r.nav_per_unit);
-    point.exact[r.class_code ?? ''] = r.nav_per_unit;
+    point[keyOf(r.class_code)] = Number(r.nav_per_unit);
+    point.exact[keyOf(r.class_code)] = r.nav_per_unit;
     byDate.set(r.date, point);
   }
   const data = [...byDate.values()];
-  if (data.length < 2) return <p className="muted">A chart appears once two NAVs are published.</p>;
   // The chart measures itself with ResizeObserver; without it (tests) the table tells the story.
   if (typeof ResizeObserver === 'undefined') return null;
-  const tick = { fontSize: 12, fill: 'var(--wc-muted)' };
-  const strokes = ['var(--wc-green)', 'var(--wc-ink)', 'var(--wc-muted)'];
+  const t = chartTheme();
+  const nameOf = (code) => (code ? `Class ${code}` : 'NAV per unit');
   return (
-    <figure className="funds-chart" aria-label={`NAV per unit from ${formatDate(data[0].date)} to ${formatDate(data[data.length - 1].date)}`}>
-      <ResponsiveContainer width="100%" height={260}>
-        <LineChart data={data} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke="var(--wc-rule)" />
-          <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} minTickGap={56} tick={tick} tickLine={false} axisLine={{ stroke: 'var(--wc-rule-strong)' }} />
-          <YAxis domain={['auto', 'auto']} width={64} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })} tick={tick} tickLine={false} axisLine={false} />
-          <Tooltip
-            isAnimationActive={false} cursor={{ stroke: 'var(--wc-rule-strong)' }} labelFormatter={(d) => formatDate(d)}
-            formatter={(_value, name, item) => [formatNav(item.payload.exact[item.dataKey]), name]}
-            contentStyle={{ border: '1px solid var(--wc-rule-strong)', borderRadius: 0, background: 'var(--wc-surface)', fontSize: 13, padding: '6px 10px' }}
-          />
-          {classes.map((code, i) => (
-            <Line key={code} type="linear" dataKey={code} name={code ? `Class ${code}` : 'NAV per unit'} stroke={strokes[i % strokes.length]} strokeWidth={1.75} dot={false} activeDot={{ r: 3 }} connectNulls isAnimationActive={false} />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
-    </figure>
+    <ChartFrame
+      height={height} loading={loading}
+      label={data.length ? `NAV per unit from ${formatDate(data[0].date)} to ${formatDate(data[data.length - 1].date)}` : 'NAV per unit'}
+      empty={data.length < 2 && 'A chart appears once two NAVs are published.'}
+      legend={classes.length > 1 ? classes.map((code, i) => ({ label: nameOf(code), color: t.series(i) })) : undefined}
+    >
+      <AreaChart data={data} margin={t.margin}>
+        <CartesianGrid {...t.grid} />
+        <XAxis dataKey="date" {...t.xAxis} tickFormatter={shortDate} minTickGap={48} />
+        <YAxis {...t.yAxis} domain={['auto', 'auto']} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })} />
+        <ChartHover {...t.tooltip} content={<ChartTooltip labelFormatter={(d) => formatDate(d)} valueFormatter={(_v, key, item) => formatNav(item.payload.exact[key])} />} />
+        {classes.map((code, i) => (
+          <Area key={code} dataKey={keyOf(code)} name={nameOf(code)} {...t.area(i)} fillOpacity={classes.length > 1 ? 0 : 0.08} connectNulls />
+        ))}
+      </AreaChart>
+    </ChartFrame>
   );
 }
 
@@ -79,6 +83,8 @@ export function NavTab({ fund }) {
 
   const canCompute = hasRole(user, ...NAV_COMPUTE_ROLES);
   const canPublish = hasRole(user, ...NAV_PUBLISH_ROLES);
+  // A publisher cannot publish a draft they computed themselves; the row says so instead of offering the button.
+  const ownDraft = (row) => canPublish && row.status === 'draft' && String(row.created_by) === String(user?.id);
   const submitCompute = (e) => {
     e.preventDefault();
     if (!date) { setDateError('Choose the NAV date.'); return; }
@@ -93,38 +99,47 @@ export function NavTab({ fund }) {
   };
 
   return (
-    <div className="stack-lg">
-      <NavChart rows={series.data?.rows} />
-      {canCompute ? (
-        <form onSubmit={submitCompute} noValidate>
-          <Toolbar>
-            <Field label="NAV date" error={dateError}><DateInput value={date} onChange={setDate} /></Field>
-            <Button type="submit" variant="primary" busy={compute.isPending}>Compute NAV for date</Button>
-            <ToolbarSpacer />
-          </Toolbar>
-        </form>
-      ) : null}
+    <div className="funds-stack">
+      <div className="funds-grid">
+        <Card className={canCompute ? 'funds-grid__main' : 'funds-grid__full'} title="NAV per unit" description="Published NAVs since launch">
+          <NavChart rows={series.data?.rows} loading={series.isPending} />
+        </Card>
+        {canCompute ? (
+          <Card className="funds-grid__side" title="Compute a NAV" description="Values the fund account on a date and saves a draft. Someone else publishes it.">
+            <form onSubmit={submitCompute} noValidate className="funds-compute">
+              <Field label="NAV date" error={dateError}><DateInput value={date} onChange={setDate} /></Field>
+              <Button type="submit" variant="primary" icon={Calculator} busy={compute.isPending}>Compute NAV for date</Button>
+            </form>
+          </Card>
+        ) : null}
+      </div>
       <DataTable
         caption="NAV history"
         columns={[
           { key: 'date', label: 'NAV date', format: 'date' },
-          ...(fund.classes_enabled ? [{ key: 'class_code', label: 'Class' }] : []),
+          ...(fund.classes_enabled ? [{ key: 'class_code', label: 'Class', mono: true }] : []),
           { key: 'nav_per_unit', label: 'NAV per unit', align: 'right', format: (v) => formatNav(v) },
           { key: 'net_assets', label: 'Net assets', format: 'money' },
           { key: 'units_outstanding', label: 'Units outstanding', align: 'right', format: (v) => formatUnits(v) },
-          { key: 'status', label: 'Status', render: (row) => <StatusBadge status={row.status} tone={NAV_STATUS[row.status]?.tone} label={NAV_STATUS[row.status]?.label} /> },
-          { key: 'created_by_name', label: 'Computed by' },
-          { key: 'published_by_name', label: 'Published by', format: (v, row) => (row.supersede_reason ? `${v ?? ''} (correction: ${row.supersede_reason})` : v) },
+          { key: 'status', label: 'Status', render: (row) => <MappedStatus status={row.status} map={NAV_STATUS} /> },
+          {
+            key: 'created_by_name', label: 'Computed by',
+            render: (row) => (ownDraft(row)
+              ? <span className="funds-twoline"><span>{row.created_by_name ?? ''}</span><span className="funds-rownote">Someone else has to publish</span></span>
+              : row.created_by_name ?? '—'),
+          },
+          {
+            key: 'published_by_name', label: 'Published by',
+            render: (row) => (row.supersede_reason
+              ? <span className="funds-twoline"><span>{row.published_by_name ?? ''}</span><span className="funds-rownote" title={row.supersede_reason}>Correction: {row.supersede_reason}</span></span>
+              : row.published_by_name ?? '—'),
+          },
           {
             key: 'actions', label: '', align: 'right',
             render: (row) => {
               if (!canPublish) return null;
-              if (row.status === 'draft') {
-                return String(row.created_by) === String(user?.id)
-                  ? <span className="muted">Someone else has to publish</span>
-                  : <Button size="sm" onClick={() => setPublishing(row)}>Publish</Button>;
-              }
-              return row.status === 'published' ? <Button size="sm" variant="quiet" onClick={() => openSupersede(row)}>Supersede</Button> : null;
+              if (row.status === 'draft') return ownDraft(row) ? null : <Button size="sm" onClick={() => setPublishing(row)}>Publish</Button>;
+              return row.status === 'published' ? <Button size="sm" variant="ghost" onClick={() => openSupersede(row)}>Supersede</Button> : null;
             },
           },
         ]}
@@ -132,7 +147,10 @@ export function NavTab({ fund }) {
         loading={navs.isPending}
         error={navs.error}
         onRetry={navs.refetch}
-        empty={{ title: 'No NAV computed yet', description: 'Choose a date above and compute the first NAV. With no units issued it is the unit face value.' }}
+        empty={{
+          icon: LineChartIcon, title: 'No NAV computed yet',
+          description: canCompute ? 'Choose a date above and compute the first NAV. With no units issued it is the unit face value.' : 'The first NAV has not been computed for this fund.',
+        }}
       />
 
       <ConfirmDialog
@@ -142,7 +160,7 @@ export function NavTab({ fund }) {
       />
       <Dialog
         open={Boolean(superseding)} onClose={() => setSuperseding(null)} title="Supersede this NAV" size="md"
-        footer={<><Button onClick={() => setSuperseding(null)}>Cancel</Button><Button variant="primary" busy={supersede.isPending} onClick={submitSupersede}>Supersede NAV</Button></>}
+        footer={<><Button variant="ghost" onClick={() => setSuperseding(null)}>Cancel</Button><Button variant="primary" busy={supersede.isPending} onClick={submitSupersede}>Supersede NAV</Button></>}
       >
         <div className="stack">
           <p>

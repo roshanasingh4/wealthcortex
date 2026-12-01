@@ -1,30 +1,23 @@
-.regulatory-notice {
-  padding: var(--wc-2) var(--wc-3);
-  border: 1px solid var(--wc-rule);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+/* Shared page rhythm: blocks of a page 16px apart. */
+.regulatory-page,
+.regulatory-filing,
+.regulatory-compare,
+.regulatory-statement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
-.regulatory-notice--pending {
-  border-color: var(--wc-ochre);
-  background: var(--wc-ochre-tint);
+.regulatory-filingname {
+  color: var(--text);
+  font-weight: 500;
 }
 
-.regulatory-alert {
-  padding: var(--wc-2) var(--wc-3);
-  border: 1px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
-}
-
-.regulatory-table + .regulatory-table {
-  margin-top: var(--wc-6);
-}
-
-.regulatory-table h3 {
-  margin-bottom: var(--wc-2);
-  font-size: var(--wc-text-md);
+/* Section tables: one framed card per table, footnotes underneath. */
+.regulatory-tables {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 .regulatory-cell--heading,
@@ -33,57 +26,167 @@
 }
 
 .regulatory-notes {
-  margin: var(--wc-4) 0 0;
-  padding-left: var(--wc-5);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+  margin: 0;
+  list-style: decimal;
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: 1.6;
 }
 
-.regulatory-notes li + li {
-  margin-top: 2px;
+/* Filing page */
+.regulatory-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
-.regulatory-compare table {
-  width: 100%;
-  border-collapse: collapse;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  font-size: var(--wc-text-sm);
-  font-variant-numeric: tabular-nums;
+.regulatory-summary__facts {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
 }
 
-.regulatory-compare th,
-.regulatory-compare td {
-  padding: 6px var(--wc-3);
-  border-bottom: 1px solid var(--wc-rule);
-  text-align: left;
+.regulatory-viewbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
 }
 
-.regulatory-compare th {
-  font-size: var(--wc-text-xs);
+.regulatory-viewbar__tabs {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.regulatory-viewbar__title {
+  margin: 0;
+  padding-bottom: var(--space-2);
+  font-size: var(--fs-14);
   font-weight: 600;
-  color: var(--wc-muted);
-  border-bottom-color: var(--wc-rule-strong);
 }
 
-.regulatory-compare .is-right {
-  text-align: right;
+.regulatory-comparefield {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 380px;
+  min-width: 0;
 }
 
-.regulatory-compare h3 {
-  margin: var(--wc-5) 0 var(--wc-2);
-  font-size: var(--wc-text-md);
+.regulatory-comparefield > :first-child {
+  flex: none;
+  margin: 0;
 }
 
-.regulatory-statement {
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  padding: var(--wc-5);
+.regulatory-comparefield > :last-child {
+  flex: 1;
+  min-width: 0;
 }
 
-.regulatory-statement > h2 {
-  padding-bottom: var(--wc-3);
-  margin-bottom: var(--wc-4);
-  border-bottom: 2px solid var(--wc-ink);
-  font-size: var(--wc-text-lg);
+/* A difference between two filings: a tinted figure, by direction. */
+.regulatory-diff {
+  display: inline-block;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+}
+
+.regulatory-diff--pos {
+  background: var(--positive-subtle);
+  color: var(--positive);
+}
+
+.regulatory-diff--neg {
+  background: var(--negative-subtle);
+  color: var(--negative);
+}
+
+.regulatory-diff--none {
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+}
+
+/* Complaints */
+.regulatory-who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.regulatory-who__name {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.regulatory-who__account {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.regulatory-longtext {
+  min-width: 200px;
+}
+
+.regulatory-resolved {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.regulatory-metric--late dd:first-of-type {
+  color: var(--negative);
+}
+
+.regulatory-quote {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  font-size: var(--fs-13);
+}
+
+/* Disclosure statement */
+.regulatory-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (max-width: 720px) {
+  .regulatory-pick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.regulatory-statement__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.regulatory-statement__head h2 {
+  margin: 0 0 2px;
+  font-size: var(--fs-16);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.regulatory-statement__head p {
+  margin: 0;
+}
+
+/* Banners that sit above full-width tables span the page like the tables do. */
+.regulatory-wide {
+  max-width: none;
+}
+
+/* The table's hidden caption is absolutely positioned: anchor it to the table so it scrolls with the page. */
+.regulatory-frame {
+  position: relative;
 }

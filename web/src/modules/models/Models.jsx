@@ -5,8 +5,11 @@ import { useApproval } from '../../crud/useApproval.jsx';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, today } from '../../lib/format.js';
+import { ChevronDown, CopyPlus, Layers, Plus, SearchX, Shapes, Trash2, Users } from 'lucide-react';
 import {
-  Button, Checkbox, DataTable, DateInput, ErrorState, Field, FormGrid, LinkButton, NumberInput, PageHeader, RefPicker, Select, Spinner, StatusBadge, Textarea, TextInput, Toolbar, ToolbarSpacer, useToast,
+  Badge, Button, Card, CardBody, CardFooter, CardHeader, CellInput, CellSelect, Checkbox, DataTable, DateInput, DropdownMenu, ErrorState, Field, FilterBar, FilterChip, FormActions, FormRow, FormSection, IconButton,
+  LinkButton, MenuItem, MenuLabel, MenuSeparator, PageHeader, ProgressBar, RefPicker, SearchInput, SegmentedControl, Select, Skeleton, SkeletonTable, SplitPane, StackedBar, StatusBadge, Swatch, Textarea, TextInput, seriesColor,
+  useToast,
 } from '../../ui';
 import { lineProblems, totalState, trimWeight } from './weights.js';
 import './models.css';
@@ -24,29 +27,33 @@ export function Models() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState('');
   const models = useQuery({ queryKey: ['models', 'list'], queryFn: () => api.get('/models') });
-  const rows = (models.data?.rows || []).filter((m) => !q.trim() || `${m.code} ${m.name}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const rows = (models.data?.rows || []).filter((m) => (!q.trim() || `${m.code} ${m.name}`.toLowerCase().includes(q.trim().toLowerCase())) && (!kind || m.kind === kind));
+  const canWrite = hasRole(user, ...WRITE_ROLES);
+  const newButton = canWrite ? <LinkButton to="/models/new" icon={Plus}>New model</LinkButton> : undefined;
   return (
     <>
       <PageHeader
         title="Model portfolios"
-        description="Target weights by security or by classification, versioned by date and assigned to accounts, strategies or family groups."
-        actions={hasRole(user, ...WRITE_ROLES) ? <LinkButton to="/models/new" variant="primary">New model</LinkButton> : null}
+        description="Target weights, versioned by date and assigned to accounts, strategies or family groups."
+        actions={canWrite ? <LinkButton to="/models/new" variant="primary" icon={Plus}>New model</LinkButton> : null}
       />
-      <Toolbar>
-        <TextInput type="search" aria-label="Search models" placeholder="Code or name" value={q} onChange={setQ} />
-        <ToolbarSpacer />
-      </Toolbar>
+      <FilterBar aria-label="Filters" onClear={kind ? () => setKind('') : undefined}>
+        <SearchInput aria-label="Search models" placeholder="Search by code or name" value={q} onChange={setQ} />
+        <FilterChip label="Kind" value={kind} onChange={setKind} options={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))} />
+      </FilterBar>
       <DataTable
+        caption="Model portfolios"
         columns={[
-          { key: 'code', label: 'Code', width: 120 },
-          { key: 'name', label: 'Name' },
-          { key: 'kind', label: 'Kind', width: 150, format: (k) => KIND_LABEL[k] || k },
-          { key: 'strategy_name', label: 'Strategy' },
-          { key: 'latest_effective_date', label: 'Latest version', format: 'date', width: 130 },
-          { key: 'assignment_count', label: 'Assignments', align: 'right', width: 110 },
+          { key: 'code', label: 'Code', width: 130, mono: true },
+          { key: 'name', label: 'Name', truncate: 320 },
+          { key: 'kind', label: 'Kind', width: 160, render: (row) => <Badge icon={row.kind === 'dynamic' ? Layers : Shapes}>{KIND_LABEL[row.kind] || row.kind}</Badge> },
+          { key: 'strategy_name', label: 'Strategy', hideBelow: 900 },
+          { key: 'latest_effective_date', label: 'Latest version', format: 'date', width: 130, hideBelow: 1100 },
+          { key: 'assignment_count', label: 'Assignments', align: 'right', width: 110, render: (row) => <span className="num">{row.assignment_count ?? 0}</span> },
           { key: 'approval_status', label: 'Approval', width: 160, render: (row) => <StatusBadge status={row.approval_status} label={row.approval_status === 'pending' ? 'Pending approval' : undefined} /> },
-          { key: 'active', label: 'In use', format: 'boolean', width: 80 },
+          { key: 'active', label: 'In use', format: 'boolean', width: 80, hideBelow: 900 },
         ]}
         rows={rows}
         loading={models.isPending}
@@ -54,7 +61,9 @@ export function Models() {
         onRetry={models.refetch}
         onRowClick={(row) => navigate(`/models/${row.id}`)}
         maxHeight="none"
-        empty={{ title: 'No model portfolios yet', description: 'Create a model, have it approved, then assign it to a strategy or to accounts.' }}
+        empty={q.trim() || kind
+          ? { icon: SearchX, title: 'No models match', description: 'Clear the search box or remove the filter.' }
+          : { icon: Shapes, title: 'No model portfolios yet', description: 'Create a model, have it approved, then assign it to a strategy or to accounts.', action: newButton }}
       />
     </>
   );
@@ -91,92 +100,108 @@ export function modelBody(header, versions) {
   };
 }
 
+/** Digits and one decimal point: what a weight cell accepts. */
+const cleanNumber = (text) => {
+  const digits = String(text).replace(/[^\d.]/g, '');
+  const dot = digits.indexOf('.');
+  return dot === -1 ? digits : `${digits.slice(0, dot + 1)}${digits.slice(dot + 1).replace(/\./g, '')}`;
+};
+const lineName = (line) => (line.line_kind === 'cash' ? 'Cash' : line.line_kind === 'asset_class' ? line.asset_class : line.line_kind === 'sector' ? line.sector : line.security_name);
+
 function WeightsTable({ version, kind, disabled, onChange }) {
   const setLine = (key, patch) => onChange(version.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const remove = (key) => onChange(version.lines.filter((l) => l.key !== key));
   const add = () => onChange([...version.lines.filter((l) => l.line_kind !== 'cash'), blankLine(), ...version.lines.filter((l) => l.line_kind === 'cash')]);
   const state = totalState(version.lines);
   const problems = lineProblems(version.lines);
+  const n = (line) => version.lines.indexOf(line) + 1;
   const num = (line, field, label) => (
-    <NumberInput aria-label={`${label} for line ${version.lines.indexOf(line) + 1}`} value={line[field]} onChange={(value) => setLine(line.key, { [field]: value })} allowNegative={false} disabled={disabled} />
+    <CellInput numeric aria-label={`${label} for line ${n(line)}`} value={line[field]} onChange={(value) => setLine(line.key, { [field]: cleanNumber(value) })} disabled={disabled} placeholder={field === 'weight_pct' ? '0' : '–'} />
   );
   return (
     <>
-      <table className="models-weights">
-        <thead>
-          <tr>
-            {kind === 'dynamic' ? <th className="models-weights__kind">Line</th> : null}
-            <th>{kind === 'dynamic' ? 'Security or classification' : 'Security'}</th>
-            <th className="models-weights__num">Weight %</th>
-            <th className="models-weights__num">Min %</th>
-            <th className="models-weights__num">Max %</th>
-            <th aria-label="Remove" />
-          </tr>
-        </thead>
-        <tbody>
-          {version.lines.map((line) => (
-            <tr key={line.key}>
-              {kind === 'dynamic' ? (
-                <td>
-                  {line.line_kind === 'cash' ? null : (
-                    <Select
-                      aria-label="Kind of line"
-                      value={line.line_kind}
-                      onChange={(line_kind) => setLine(line.key, { line_kind })}
-                      disabled={disabled}
-                      options={[{ value: 'asset_class', label: 'Asset class' }, { value: 'sector', label: 'Sector' }, { value: 'security', label: 'Security' }]}
-                    />
-                  )}
-                </td>
-              ) : null}
-              <td>
-                {line.line_kind === 'cash' ? (
-                  'Cash'
-                ) : line.line_kind === 'asset_class' ? (
-                  <RefPicker aria-label="Asset class" resource="asset-classes" value={line.asset_class_id} label={line.asset_class || undefined} disabled={disabled} onChange={(id, option) => setLine(line.key, { asset_class_id: id, asset_class: option?.label || '' })} />
-                ) : line.line_kind === 'sector' ? (
-                  <TextInput aria-label="Sector" value={line.sector} onChange={(sector) => setLine(line.key, { sector })} disabled={disabled} placeholder="Sector, as on the security master" />
-                ) : (
-                  <RefPicker aria-label="Security" resource="securities" value={line.security_id} label={line.security_name || undefined} disabled={disabled} onChange={(id, option) => setLine(line.key, { security_id: id, security_name: option?.label || '' })} />
-                )}
-              </td>
-              <td>{num(line, 'weight_pct', 'Weight')}</td>
-              <td>{line.line_kind === 'cash' ? null : num(line, 'min_pct', 'Minimum')}</td>
-              <td>{line.line_kind === 'cash' ? null : num(line, 'max_pct', 'Maximum')}</td>
-              <td>
-                {line.line_kind === 'cash' || disabled ? null : (
-                  <Button size="sm" variant="quiet" onClick={() => remove(line.key)} aria-label={`Remove line ${version.lines.indexOf(line) + 1}`}>
-                    Remove
-                  </Button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td colSpan={kind === 'dynamic' ? 2 : 1}>Total</td>
-            <td colSpan={4}>
-              <span className={`models-total ${state.ok ? 'models-total--ok' : 'models-total--off'}`} role="status" data-testid="weights-total">
-                {state.message}
-              </span>
-            </td>
-          </tr>
-        </tfoot>
-      </table>
+      <DataTable
+        caption="Weights of this version"
+        frame={false}
+        maxHeight="none"
+        className="models-weights"
+        rowKey="key"
+        rows={version.lines}
+        columns={[
+          ...(kind === 'dynamic' ? [{
+            key: 'line_kind', label: 'Line', width: 150,
+            render: (line) => (line.line_kind === 'cash' ? null : (
+              <CellSelect aria-label={`Kind of line ${n(line)}`} value={line.line_kind} onChange={(line_kind) => setLine(line.key, { line_kind })} disabled={disabled}
+                options={[{ value: 'asset_class', label: 'Asset class' }, { value: 'sector', label: 'Sector' }, { value: 'security', label: 'Security' }]} />
+            )),
+          }] : []),
+          {
+            key: 'what', className: 'models-weights__what', label: kind === 'dynamic' ? 'Security or classification' : 'Security',
+            render: (line) => (line.line_kind === 'cash' ? (
+              <span className="models-weights__cash">Cash</span>
+            ) : line.line_kind === 'asset_class' ? (
+              <RefPicker aria-label="Asset class" resource="asset-classes" value={line.asset_class_id} label={line.asset_class || undefined} disabled={disabled} onChange={(id, option) => setLine(line.key, { asset_class_id: id, asset_class: option?.label || '' })} />
+            ) : line.line_kind === 'sector' ? (
+              <TextInput aria-label="Sector" value={line.sector} onChange={(sector) => setLine(line.key, { sector })} disabled={disabled} placeholder="Sector, as on the security master" />
+            ) : (
+              <RefPicker aria-label="Security" resource="securities" value={line.security_id} label={line.security_name || undefined} disabled={disabled} onChange={(id, option) => setLine(line.key, { security_id: id, security_name: option?.label || '' })} />
+            )),
+          },
+          { key: 'weight_pct', label: 'Weight %', align: 'right', width: 110, render: (line) => num(line, 'weight_pct', 'Weight') },
+          { key: 'min_pct', label: 'Min %', align: 'right', width: 96, render: (line) => (line.line_kind === 'cash' ? null : num(line, 'min_pct', 'Minimum')) },
+          { key: 'max_pct', label: 'Max %', align: 'right', width: 96, render: (line) => (line.line_kind === 'cash' ? null : num(line, 'max_pct', 'Maximum')) },
+        ]}
+        rowActions={disabled ? undefined : (line) => (line.line_kind === 'cash' ? null : <IconButton size="sm" icon={Trash2} label={`Remove line ${n(line)}`} onClick={() => remove(line.key)} />)}
+      />
+      <div className="models-weightsfoot">
+        <div className={`models-total ${state.ok ? 'models-total--ok' : 'models-total--off'}`} role="status" data-testid="weights-total">
+          <span className="models-total__text">{state.message}</span>
+          <ProgressBar size="sm" tone={state.ok ? 'positive' : 'negative'} value={Math.min(100, Number(state.total) || 0)} max={100} />
+        </div>
+        {disabled ? null : <Button size="sm" icon={Plus} onClick={add}>Add line</Button>}
+      </div>
       {problems.length ? (
-        <ul className="models-problems">
+        <ul className="models-problems" aria-label="Lines to complete">
           {problems.map((p) => (
             <li key={p}>{p}</li>
           ))}
         </ul>
       ) : null}
-      {disabled ? null : (
-        <div className="models-actions">
-          <Button onClick={add}>Add line</Button>
-        </div>
-      )}
     </>
+  );
+}
+
+/** The selected version as one bar: every line with a weight, largest first, cash last. */
+function AllocationPreview({ version }) {
+  const state = totalState(version.lines);
+  const parts = version.lines
+    .filter((l) => Number(l.weight_pct) > 0)
+    .map((l) => ({ key: l.key, label: lineName(l) || 'Not chosen yet', value: l.weight_pct, cash: l.line_kind === 'cash' }))
+    .sort((a, b) => (a.cash === b.cash ? Number(b.value) - Number(a.value) : a.cash ? 1 : -1))
+    .map((part, index) => ({ ...part, color: part.cash ? 'var(--chart-7)' : seriesColor(index), display: `${trimWeight(part.value)}%` }));
+  return (
+    <Card title="Allocation" description={version.effective_date ? `Version from ${formatDate(version.effective_date)}` : 'New version'}>
+      {parts.length ? (
+        <>
+          <StackedBar label="Allocation of this version" segments={parts} height={10} />
+          <ul className="models-legend">
+            {parts.map((part) => (
+              <li key={part.key}>
+                <Swatch color={part.color} />
+                <span className="models-legend__name">{part.label}</span>
+                <span className="num">{part.display}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="models-hint">Enter weights to see how the model is split.</p>
+      )}
+      <div className={`models-legend__total ${state.ok ? 'is-ok' : 'is-off'}`}>
+        <span>Total</span>
+        <span className="num">{state.total}%</span>
+      </div>
+    </Card>
   );
 }
 
@@ -192,37 +217,46 @@ function Assignments({ model, canWrite, onChanged }) {
   });
   const remove = useMutation({ mutationFn: (id) => api.del(`/model-assignments/${id}`), onSuccess: () => { toast.success('Assignment removed'); onChanged(); }, onError: fail });
   return (
-    <section className="models-section">
-      <h2>Assignments</h2>
-      <p className="models-note">An account follows the model assigned to it directly, otherwise the one for its family group, otherwise the one for its strategy.</p>
-      <DataTable
-        columns={[
-          { key: 'scope_kind', label: 'Assigned to', width: 140, format: (k) => SCOPES.find((s) => s.value === k)?.label || k },
-          { key: 'scope_label', label: 'Name' },
-          { key: 'valid_from', label: 'From', format: 'date', width: 120 },
-          ...(canWrite ? [{ key: 'actions', label: '', align: 'right', width: 100, render: (row) => <Button size="sm" variant="quiet" onClick={() => remove.mutate(row.id)}>Remove</Button> }] : []),
-        ]}
-        rows={model.assignments}
-        maxHeight="none"
-        empty={{ title: 'Not assigned yet', description: 'Assign the model below. It is used for rebalancing once it is approved.' }}
-      />
+    <Card>
+      <CardHeader title="Assignments" description="An account follows the model assigned to it directly, otherwise its family group's, otherwise its strategy's." />
+      <CardBody flush>
+        <DataTable
+          caption="Assignments"
+          frame={false}
+          density="compact"
+          columns={[
+            { key: 'scope_kind', label: 'Assigned to', width: 150, render: (row) => <Badge>{SCOPES.find((s) => s.value === row.scope_kind)?.label || row.scope_kind}</Badge> },
+            { key: 'scope_label', label: 'Name' },
+            { key: 'valid_from', label: 'From', format: 'date', width: 120 },
+          ]}
+          rows={model.assignments}
+          rowActions={canWrite ? (row) => <IconButton size="sm" icon={Trash2} label={`Remove the assignment to ${row.scope_label}`} onClick={() => remove.mutate(row.id)} /> : undefined}
+          maxHeight="none"
+          empty={{ icon: Users, title: 'Not assigned yet', description: canWrite ? 'Assign the model below. It is used for rebalancing once it is approved.' : 'It is used for rebalancing once it is assigned and approved.' }}
+        />
+      </CardBody>
       {canWrite ? (
-        <div className="models-assign">
-          <Field label="Assign to">
-            <Select value={v.scope_kind} onChange={(scope_kind) => setV({ ...v, scope_kind, scope_id: null })} options={SCOPES} />
-          </Field>
-          <Field label={scope.label}>
-            <RefPicker key={v.scope_kind} resource={scope.resource} value={v.scope_id} onChange={(scope_id) => setV({ ...v, scope_id })} labelField={v.scope_kind === 'account' ? 'code' : 'name'} />
-          </Field>
-          <Field label="From">
-            <DateInput value={v.valid_from} onChange={(valid_from) => setV({ ...v, valid_from })} />
-          </Field>
-          <Button onClick={() => add.mutate()} disabled={!v.scope_id || !v.valid_from} busy={add.isPending}>
-            Assign model
-          </Button>
-        </div>
+        <CardFooter className="models-assign">
+          <FormRow
+            actions={
+              <Button onClick={() => add.mutate()} disabled={!v.scope_id || !v.valid_from} busy={add.isPending}>
+                Assign model
+              </Button>
+            }
+          >
+            <Field label="Assign to">
+              <Select value={v.scope_kind} onChange={(scope_kind) => setV({ ...v, scope_kind, scope_id: null })} options={SCOPES} />
+            </Field>
+            <Field label={scope.label}>
+              <RefPicker key={v.scope_kind} resource={scope.resource} value={v.scope_id} onChange={(scope_id) => setV({ ...v, scope_id })} labelField={v.scope_kind === 'account' ? 'code' : 'name'} />
+            </Field>
+            <Field label="From">
+              <DateInput value={v.valid_from} onChange={(valid_from) => setV({ ...v, valid_from })} />
+            </Field>
+          </FormRow>
+        </CardFooter>
       ) : null}
-    </section>
+    </Card>
   );
 }
 
@@ -282,101 +316,127 @@ export function ModelEditor() {
     },
   });
 
-  if (!isNew && model.isPending) return <Spinner label="Loading model" />;
+  if (!isNew && model.isPending) {
+    return (
+      <>
+        <PageHeader title="Model portfolio" back={{ to: '/models', label: 'model portfolios' }} />
+        <div className="models-loading" role="status" aria-label="Loading model">
+          <Skeleton height={148} radius={8} />
+          <SkeletonTable rows={5} columns={4} />
+        </div>
+      </>
+    );
+  }
   if (!isNew && model.error) return <ErrorState error={model.error} onRetry={model.refetch} />;
   const set = (patch) => setHeader((h) => ({ ...h, ...patch }));
   const datesOk = versions.every((v) => v.effective_date) && new Set(versions.map((v) => v.effective_date)).size === versions.length;
+  const versionLabel = (v) => (v.effective_date ? `From ${formatDate(v.effective_date)}` : 'New version (no date yet)');
+  const blocked = offVersions.length > 0 || !datesOk;
 
   return (
     <>
       <PageHeader
         title={isNew ? 'New model portfolio' : header.name || 'Model portfolio'}
+        description={isNew ? 'Set the weights, save, then have the model approved before assigning it.' : [header.code, KIND_LABEL[header.kind]].filter(Boolean).join(' · ')}
         back={{ to: '/models', label: 'model portfolios' }}
         status={isNew ? null : approval.badge}
-        actions={
-          <>
-            {isNew ? null : approval.actions}
-            {canWrite ? (
-              <Button variant="primary" onClick={() => { setErrors({}); save.mutate(); }} disabled={offVersions.length > 0 || !datesOk || !header.code.trim() || !header.name.trim()} busy={save.isPending}>
-                Save model
-              </Button>
-            ) : null}
-          </>
-        }
+        actions={isNew ? null : approval.actions}
       />
       {isNew ? null : approval.notices}
-      {offVersions.length || !datesOk ? (
-        <p className="models-note" role="status">
-          {!datesOk ? 'Every version needs its own effective date. ' : ''}
-          {offVersions.length ? 'The model can be saved once the weights of every version total 100% and each line is complete.' : ''}
-        </p>
-      ) : null}
 
-      <div className="models-form">
-        <FormGrid columns={3}>
-          <Field label="Code" required error={errors.code}>
-            <TextInput value={header.code} onChange={(code) => set({ code })} disabled={!canWrite} />
-          </Field>
-          <Field label="Name" required error={errors.name} span={2}>
-            <TextInput value={header.name} onChange={(name) => set({ name })} disabled={!canWrite} />
-          </Field>
-          <Field label="Kind" help="By security: fixed weights per security. By classification: weights per asset class or sector, spread over what each account holds there.">
-            <Select value={header.kind} onChange={(kind) => set({ kind })} disabled={!canWrite} options={[{ value: 'static', label: 'By security' }, { value: 'dynamic', label: 'By classification' }]} />
-          </Field>
-          <Field label="Strategy" error={errors.strategy_id}>
-            <RefPicker resource="strategies" value={header.strategy_id} label={header.strategy_name || undefined} onChange={(strategy_id) => set({ strategy_id })} disabled={!canWrite} />
-          </Field>
-          <Field label="Benchmark" error={errors.benchmark_id}>
-            <RefPicker resource="benchmarks" value={header.benchmark_id} label={header.benchmark_name || undefined} onChange={(benchmark_id) => set({ benchmark_id })} disabled={!canWrite} />
-          </Field>
-          <Field label="Notes" span={2}>
-            <Textarea value={header.notes} onChange={(notes) => set({ notes })} rows={2} disabled={!canWrite} />
-          </Field>
-          <Field>
-            <Checkbox checked={header.active} onChange={(active) => set({ active })} label="In use" disabled={!canWrite} />
-          </Field>
-        </FormGrid>
-      </div>
+      <SplitPane asideWidth={320} asideLabel="Allocation preview" aside={<AllocationPreview version={current} />}>
+        <div className="models-stack">
+          <FormSection title="Model" description="How the model is named and what it is measured against." columns={3}>
+            <Field label="Code" required error={errors.code}>
+              <TextInput value={header.code} onChange={(code) => set({ code })} disabled={!canWrite} />
+            </Field>
+            <Field label="Name" required error={errors.name} span={2}>
+              <TextInput value={header.name} onChange={(name) => set({ name })} disabled={!canWrite} />
+            </Field>
+            <Field label="Kind" span="full" help={header.kind === 'dynamic' ? 'Weights per asset class or sector, spread over what each account holds there.' : 'Fixed weights per security.'}>
+              <SegmentedControl value={header.kind} onChange={(kind) => set({ kind })} options={[{ value: 'static', label: 'By security', icon: Shapes, disabled: !canWrite }, { value: 'dynamic', label: 'By classification', icon: Layers, disabled: !canWrite }]} />
+            </Field>
+            <Field label="Strategy" optional error={errors.strategy_id}>
+              <RefPicker resource="strategies" value={header.strategy_id} label={header.strategy_name || undefined} onChange={(strategy_id) => set({ strategy_id })} disabled={!canWrite} />
+            </Field>
+            <Field label="Benchmark" optional error={errors.benchmark_id} span={2}>
+              <RefPicker resource="benchmarks" value={header.benchmark_id} label={header.benchmark_name || undefined} onChange={(benchmark_id) => set({ benchmark_id })} disabled={!canWrite} />
+            </Field>
+            <Field label="Notes" optional span="full">
+              <Textarea value={header.notes} onChange={(notes) => set({ notes })} rows={2} disabled={!canWrite} />
+            </Field>
+            <Field span="full">
+              <Checkbox checked={header.active} onChange={(active) => set({ active })} label="In use" description="Only models in use are offered for assignment and rebalancing." disabled={!canWrite} />
+            </Field>
+          </FormSection>
 
-      <section className="models-section">
-        <h2>Versions and weights</h2>
-        <div className="models-editor">
-          <div>
-            <ol className="models-timeline" aria-label="Versions, newest first">
-              {sorted.map((v) => {
-                const state = states.find((s) => s.key === v.key);
-                return (
-                  <li key={v.key}>
-                    <button type="button" className={['models-timeline__item', v.key === current.key && 'is-selected'].filter(Boolean).join(' ')} aria-current={v.key === current.key ? 'true' : undefined} onClick={() => setSelected(v.key)}>
-                      {v.effective_date ? `From ${formatDate(v.effective_date)}` : 'New version (no date yet)'}
-                      <span className="models-timeline__note">{state.total.ok ? v.note || `${v.lines.length} lines` : state.total.message}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-            {canWrite ? <Button onClick={() => newVersionFrom(current)}>New version from this one</Button> : null}
-          </div>
-          <div>
-            <div className="models-versionhead">
+          <Card>
+            <CardHeader
+              divided
+              title="Weights"
+              description={`${versions.length === 1 ? 'One version' : `${versions.length} versions`}. Each takes effect on its date and must total 100%.`}
+              actions={
+                <DropdownMenu
+                  align="end"
+                  width={300}
+                  label="Versions, newest first"
+                  trigger={<Button size="sm" iconRight={ChevronDown}><span className="models-versionbtn">{versionLabel(current)}</span></Button>}
+                >
+                  <MenuLabel>Versions, newest first</MenuLabel>
+                  {sorted.map((v) => {
+                    const state = states.find((s) => s.key === v.key);
+                    const off = !state.total.ok || state.problems.length > 0;
+                    return (
+                      <MenuItem key={v.key} checked={v.key === current.key} onSelect={() => setSelected(v.key)} hint={off ? 'Incomplete' : `${v.lines.length} lines`} title={state.total.ok ? v.note || undefined : state.total.message}>
+                        {versionLabel(v)}
+                      </MenuItem>
+                    );
+                  })}
+                  {canWrite ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem icon={CopyPlus} onSelect={() => newVersionFrom(current)}>New version from this one</MenuItem>
+                      {versions.length > 1 ? (
+                        <MenuItem icon={Trash2} danger onSelect={() => { const rest = versions.filter((v) => v.key !== current.key); setVersions(rest); setSelected(rest[0].key); }}>
+                          Remove this version
+                        </MenuItem>
+                      ) : null}
+                    </>
+                  ) : null}
+                </DropdownMenu>
+              }
+            />
+            <CardBody className="models-versionhead">
               <Field label="Effective from" required error={errors[`versions.${versions.indexOf(current)}.effective_date`]}>
                 <DateInput value={current.effective_date} onChange={(effective_date) => setVersion(current.key, { effective_date })} disabled={!canWrite} />
               </Field>
               <Field label="Note" className="models-versionhead__note">
-                <TextInput value={current.note} onChange={(note) => setVersion(current.key, { note })} disabled={!canWrite} />
+                <TextInput value={current.note} onChange={(note) => setVersion(current.key, { note })} disabled={!canWrite} placeholder="Why the weights changed" />
               </Field>
-              {canWrite && versions.length > 1 ? (
-                <Button variant="quiet" onClick={() => { const rest = versions.filter((v) => v.key !== current.key); setVersions(rest); setSelected(rest[0].key); }}>
-                  Remove this version
-                </Button>
-              ) : null}
-            </div>
+            </CardBody>
             <WeightsTable version={current} kind={header.kind} disabled={!canWrite} onChange={(lines) => setVersion(current.key, { lines })} />
-          </div>
-        </div>
-      </section>
+          </Card>
 
-      {isNew ? null : <Assignments model={model.data} canWrite={canWrite} onChanged={refetch} />}
+          {isNew ? null : <Assignments model={model.data} canWrite={canWrite} onChanged={refetch} />}
+        </div>
+      </SplitPane>
+
+      {canWrite ? (
+        <FormActions
+          wide
+          start={blocked ? (
+            <span role="status">
+              {!datesOk ? 'Every version needs its own effective date. ' : ''}
+              {offVersions.length ? 'The model can be saved once the weights of every version total 100% and each line is complete.' : ''}
+            </span>
+          ) : 'Saving sends the model for approval.'}
+        >
+          <LinkButton to="/models" variant="ghost">Cancel</LinkButton>
+          <Button variant="primary" onClick={() => { setErrors({}); save.mutate(); }} disabled={blocked || !header.code.trim() || !header.name.trim()} busy={save.isPending}>
+            Save model
+          </Button>
+        </FormActions>
+      ) : null}
       {isNew ? null : approval.dialog}
     </>
   );

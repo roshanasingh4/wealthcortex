@@ -1,5 +1,6 @@
 import { formatDate, formatMoney, formatPct, formatQty, EMPTY } from '../../lib/format.js';
-import { DataTable } from '../../ui';
+import { TableProperties } from 'lucide-react';
+import { Card, DataTable, EmptyState } from '../../ui';
 import './regulatory.css';
 
 const NUMERIC = new Set(['money', 'percent', 'quantity', 'price', 'integer']);
@@ -36,23 +37,22 @@ function totalsOf(table) {
 }
 
 /**
- * The tables of one section of a regulatory working report as ledger-style tables, with the section's footnotes
- * under them. `tables` is [{ title, columns: [{ key, label, type, signed }], rows, totals }].
+ * The tables of one section of a regulatory working report, each in its own framed card, with the section's
+ * footnotes under them. `tables` is [{ title, columns: [{ key, label, type, signed }], rows, totals }].
  */
 export function SectionTables({ tables, notes }) {
   return (
-    <div>
+    <div className="regulatory-tables">
       {(tables || []).map((table, i) => (
-        <section className="regulatory-table" key={`${table.title}/${i}`}>
-          <h3>{table.title}</h3>
+        <Card title={table.title} flush className="regulatory-table" key={`${table.title}/${i}`}>
           <DataTable
-            caption={table.title} columns={columnsOf(table.columns)} rows={table.rows} rowKey="__row" totals={totalsOf(table)} maxHeight={table.rows.length > 30 ? undefined : 'none'}
-            empty={{ title: 'Nothing to report', description: 'No rows meet this table for the period.' }}
+            className="regulatory-frame" frame={false} caption={table.title} columns={columnsOf(table.columns)} rows={table.rows} rowKey="__row" totals={totalsOf(table)} maxHeight={table.rows.length > 30 ? undefined : 'none'}
+            empty={{ icon: TableProperties, title: 'Nothing to report', description: 'No rows meet this table for the period.' }}
           />
-        </section>
+        </Card>
       ))}
-      {!tables?.length ? <p className="muted">This section has no tables.</p> : null}
-      {notes?.length ? <ol className="regulatory-notes">{notes.map((note) => <li key={note}>{note}</li>)}</ol> : null}
+      {!tables?.length ? <EmptyState icon={TableProperties} title="This section has no tables" description="Nothing was reported under this section for the period." /> : null}
+      {notes?.length ? <ol className="regulatory-notes" aria-label="Notes">{notes.map((note) => <li key={note}>{note}</li>)}</ol> : null}
     </div>
   );
 }

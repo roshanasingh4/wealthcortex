@@ -63,10 +63,15 @@ describe('orderBody', () => {
 });
 
 describe('OrderBook', () => {
-  it('shows each order with its check result inline and counts per status', async () => {
+  it('shows each order with its check result one click away and counts per status', async () => {
+    const user = userEvent.setup();
     mockFetch({ 'GET /api/orders': list });
     render(<Providers route="/orders" user={manager}><OrderBook /></Providers>);
     const beta = (await screen.findByText('Beta Finance')).closest('tr');
+    // the row says how many errors and warnings; the popover lists them
+    const summary = within(beta).getByRole('button', { name: /Pre-trade check: 2 errors, 1 warning/ });
+    expect(summary).toHaveTextContent('2 errors · 1 warning');
+    await user.click(summary);
     expect(within(beta).getByText(/This buy needs 10,025/)).toBeInTheDocument();
     expect(within(beta).getByText(/would be 55% of the portfolio/)).toBeInTheDocument();
     expect(within(beta).getByText(/limit per order is 40,000/).closest('li')).toHaveClass('orders-check__warning');
@@ -86,12 +91,14 @@ describe('OrderBook', () => {
     });
     render(<Providers route="/orders" user={manager}><OrderBook /></Providers>);
     await screen.findByText('Beta Finance');
-    const verify = screen.getByRole('button', { name: 'Verify' });
-    expect(verify).toBeDisabled();
+    // the bulk actions appear with a selection
+    expect(screen.queryByRole('button', { name: 'Verify' })).not.toBeInTheDocument();
     const boxes = screen.getAllByRole('checkbox');
     await user.click(boxes[1]);
     await user.click(boxes[2]);
-    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    expect(screen.getByText('2 rows selected')).toBeInTheDocument();
+    const verify = screen.getByRole('button', { name: 'Verify' });
+    expect(verify).toBeEnabled();
     await user.click(verify);
     expect(await screen.findByText('1 order verified')).toBeInTheDocument();
     expect(screen.getByText(/1 order was not verified/)).toBeInTheDocument();

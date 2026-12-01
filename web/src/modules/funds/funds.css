@@ -1,123 +1,171 @@
-.funds-notice {
-  padding: var(--wc-2) var(--wc-3);
-  border: 1px solid var(--wc-rule);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+/* Funds: layout only. Surfaces, tables, badges and charts come from the shared components. */
+
+.funds-page,
+.funds-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
 }
 
-.funds-notice--pending {
-  border-color: var(--wc-ochre);
-  background: var(--wc-ochre-tint);
+.funds-stack--lg {
+  gap: var(--space-8);
 }
 
-.funds-alert {
-  padding: var(--wc-2) var(--wc-3);
-  border: 1px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
+/* Chart or main card beside a narrower card; one column under 1100px. */
+.funds-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-4);
 }
 
-.funds-section h2 {
-  margin-bottom: var(--wc-2);
-  font-size: var(--wc-text-lg);
+.funds-grid > * {
+  grid-column: span 12;
 }
 
-/* Commitments drawn against undrawn: one plain bar with the figures beside it. */
-.funds-drawn__bar {
-  height: 14px;
-  border: 1px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
+@media (min-width: 1100px) {
+  .funds-grid__main {
+    grid-column: span 8;
+  }
+
+  .funds-grid__side {
+    grid-column: span 4;
+  }
 }
 
-.funds-drawn__fill {
-  height: 100%;
-  background: var(--wc-green);
+/* The drawn bar takes the whole foot of its metric card, with the amounts under it. */
+.funds-metric-drawn__bar {
+  flex: 1 0 100%;
+}
+
+.funds-drawn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 .funds-drawn__figures {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--wc-4);
-  margin-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
+  gap: var(--space-1) var(--space-4);
+  font-size: var(--fs-13);
   font-variant-numeric: tabular-nums;
 }
 
-.funds-chart {
-  margin: 0;
-  padding: var(--wc-3) var(--wc-3) var(--wc-2) 0;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+.funds-drawn__detail {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
-.funds-row-actions {
+.funds-compute {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.funds-investor {
   display: inline-flex;
-  gap: var(--wc-2);
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.funds-investor__code {
+  font-size: var(--fs-12);
+}
+
+.funds-rownote {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.funds-tablenote {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.funds-payouts__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 .funds-statement {
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  padding: var(--wc-5);
-}
-
-.funds-statement__head {
   display: flex;
-  justify-content: space-between;
-  gap: var(--wc-6);
-  padding-bottom: var(--wc-3);
-  margin-bottom: var(--wc-4);
-  border-bottom: 2px solid var(--wc-ink);
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
 }
 
-.funds-statement__head h2 {
-  font-size: var(--wc-text-lg);
+/* Row actions beside the filters: they wrap under the filters on a narrow screen. */
+.funds-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
-.funds-statement table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--wc-text-sm);
-  font-variant-numeric: tabular-nums;
+.funds-statementform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-3);
 }
 
-.funds-statement th,
-.funds-statement td {
-  padding: 6px var(--wc-2);
-  border-bottom: 1px solid var(--wc-rule);
-  text-align: left;
+.funds-statementform__investor {
+  flex: 1 1 240px;
+  max-width: 360px;
 }
 
-.funds-statement th {
-  font-size: var(--wc-text-xs);
-  font-weight: 600;
-  color: var(--wc-muted);
-  border-bottom-color: var(--wc-rule-strong);
-}
-
-.funds-statement .is-right {
-  text-align: right;
-}
-
-.funds-statement tfoot td,
-.funds-statement tr.is-balance td {
-  font-weight: 600;
-  border-top: 1px solid var(--wc-ink);
-}
-
-.funds-statement h3 {
-  margin: var(--wc-5) 0 var(--wc-2);
-  font-size: var(--wc-text-md);
+/* Sits on the line of the inputs, below the height of a field label, whether or not a field shows an error. */
+.funds-statementform__submit {
+  margin-top: 26px;
 }
 
 @media print {
   .funds-noprint {
     display: none;
   }
+}
 
-  .funds-statement {
-    border: 0;
-    padding: 0;
+/* A name with a quiet second line under it (the reason a NAV was corrected). */
+.funds-twoline {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 200px;
+  line-height: 1.35;
+  vertical-align: middle;
+}
+
+.funds-twoline--wide {
+  max-width: 420px;
+  padding: var(--space-1) 0;
+}
+
+.funds-twoline > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* On a phone the five headline figures pair up instead of stacking one per row. */
+@media (max-width: 640px) {
+  .funds-page .funds-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: dense;
+  }
+
+  .funds-page .funds-metrics > :first-child,
+  .funds-page .funds-metrics > .funds-metric-wide {
+    grid-column: span 2;
+  }
+
+  .funds-actions {
+    justify-content: flex-start;
   }
 }

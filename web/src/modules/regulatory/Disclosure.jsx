@@ -5,7 +5,8 @@ import { api, download, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, today } from '../../lib/format.js';
-import { Button, ConfirmDialog, DateInput, EmptyState, ErrorState, Field, PageHeader, RefPicker, Spinner, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Download, Eye, FileText, Files } from 'lucide-react';
+import { Banner, Button, ConfirmDialog, DateInput, EmptyState, ErrorState, Field, FormSection, PageHeader, RefPicker, Skeleton, SkeletonTable, useToast } from '../../ui';
 import { lastQuarter } from './periods.js';
 import { SectionTables } from './SectionTables.jsx';
 import './regulatory.css';
@@ -64,38 +65,45 @@ export function Disclosure() {
       <PageHeader
         title="Investor disclosure statement"
         description="The periodic statement for one account: value, capital flows, holdings, transactions, income, fees and performance against benchmark."
+        actions={hasRole(user, ...BULK_ROLES) ? <Button icon={Files} onClick={askBulk}>Generate for all accounts in coverage</Button> : null}
       />
-      <div className="stack-lg">
+      <div className="regulatory-page">
         <form onSubmit={preview} noValidate>
-          <Toolbar>
-            <Field label="Account" error={error}><RefPicker resource="accounts" value={accountId} onChange={setAccountId} /></Field>
-            <Field label="From"><DateInput value={from} onChange={setFrom} /></Field>
-            <Field label="To"><DateInput value={to} onChange={setTo} /></Field>
-            <Button type="submit" variant="primary">Preview statement</Button>
-            <ToolbarSpacer />
-            {hasRole(user, ...BULK_ROLES) ? <Button onClick={askBulk}>Generate for all accounts in coverage</Button> : null}
-          </Toolbar>
+          <FormSection
+            title="Statement" description="One account over one period." columns={0}
+            actions={<Button type="submit" variant="primary" icon={Eye}>Preview statement</Button>}
+          >
+            <div className="regulatory-pick">
+              <Field label="Account" error={error}><RefPicker resource="accounts" value={accountId} onChange={setAccountId} /></Field>
+              <Field label="From"><DateInput value={from} onChange={setFrom} /></Field>
+              <Field label="To"><DateInput value={to} onChange={setTo} /></Field>
+            </div>
+          </FormSection>
         </form>
         {generated ? (
-          <p className="regulatory-notice">
+          <Banner tone="success" onDismiss={() => setGenerated(null)}>
             {generated.generated} of {generated.accounts} statement{generated.accounts === 1 ? '' : 's'} generated for {coverage.scope_label}. They are in the <Link to="/reports/library">report library</Link>.
-          </p>
+          </Banner>
         ) : null}
-        {!shown ? <EmptyState title="Pick an account and a period" description="Preview the statement here, then download it as a PDF to send to the client." /> : null}
-        {shown && statement.isPending ? <Spinner label="Preparing statement" /> : null}
+        {!shown ? <EmptyState icon={FileText} title="Pick an account and a period" description="Preview the statement here, then download it as a PDF to send to the client." /> : null}
+        {shown && statement.isPending ? (
+          <div className="regulatory-statement" role="status" aria-label="Preparing statement">
+            <Skeleton width={320} height={20} />
+            <SkeletonTable rows={6} columns={4} label="Preparing statement" />
+          </div>
+        ) : null}
         {shown && statement.error ? <ErrorState error={statement.error} onRetry={statement.refetch} /> : null}
         {shown && r ? (
-          <>
-            <Toolbar>
-              <ToolbarSpacer />
-              <Button onClick={() => pdf.mutate()} busy={pdf.isPending}>Download PDF</Button>
-            </Toolbar>
-            <article className="regulatory-statement" aria-label={r.title}>
-              <h2>{r.title}</h2>
-              <p className="muted">{formatDate(shown.from)} to {formatDate(shown.to)}</p>
-              <SectionTables tables={r.sections} notes={r.notes} />
-            </article>
-          </>
+          <article className="regulatory-statement" aria-label={r.title}>
+            <header className="regulatory-statement__head">
+              <div>
+                <h2>{r.title}</h2>
+                <p className="muted">{formatDate(shown.from)} to {formatDate(shown.to)}</p>
+              </div>
+              <Button icon={Download} onClick={() => pdf.mutate()} busy={pdf.isPending}>Download PDF</Button>
+            </header>
+            <SectionTables tables={r.sections} notes={r.notes} />
+          </article>
         ) : null}
       </div>
       <ConfirmDialog

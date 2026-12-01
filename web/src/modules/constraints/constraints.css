@@ -1,55 +1,152 @@
-.constraints-sentence {
-  margin-bottom: var(--wc-4);
-  padding: var(--wc-3);
-  border-left: 3px solid var(--wc-green);
-  background: var(--wc-green-tint);
-  font-size: var(--wc-text-lg);
-}
-
-.constraints-checkbar {
+/* A rule or a finding as two lines: the sentence, then what qualifies it. */
+.constraints-rule {
   display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: var(--wc-3);
-  margin-bottom: var(--wc-4);
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 260px;
 }
 
-.constraints-checkbar .wc-field {
-  width: 320px;
+.constraints-rule__sentence {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.constraints-rule__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.constraints-rule__note {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.constraints-scope {
+  max-width: 100%;
+}
+
+.constraints-account {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.constraints-notecell {
+  margin-top: var(--space-1);
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.constraints-coverage {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+/* The rule in plain words, above the editor's fields. */
+.constraints-sentence {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--accent-subtle);
+  color: var(--text);
+  font-size: var(--fs-14);
+  font-weight: 500;
+}
+
+.constraints-sentence svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.constraints-editor__active {
+  padding-top: var(--space-6);
+}
+
+/* The breach being decided, quoted in the dialog. */
+.constraints-quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  font-size: var(--fs-13);
+}
+
+.constraints-quote__account {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+/* Check an account */
+.constraints-check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.constraints-check__picker {
+  max-width: 480px;
 }
 
 .constraints-findings {
-  list-style: none;
+  margin: 0;
   padding: 0;
+  list-style: none;
 }
 
 .constraints-findings li {
-  padding: var(--wc-2) 0;
-  border-bottom: 1px solid var(--wc-rule);
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
 }
 
-.constraints-finding--error {
-  color: var(--wc-brick);
+.constraints-check__verdict {
+  max-width: none;
 }
 
-.constraints-finding__label {
-  font-weight: 600;
+.constraints-findings li > :first-child {
+  justify-self: start;
 }
 
-.constraints-finding__rule {
-  display: block;
-  color: var(--wc-muted);
-  font-size: var(--wc-text-sm);
+.constraints-findings .constraints-rule {
+  min-width: 0;
 }
 
-.constraints-note {
-  margin: var(--wc-3) 0;
-  font-size: var(--wc-text-sm);
+.constraints-used {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
-.constraints-wrap {
-  display: block;
+.constraints-used__bar {
+  flex: 1;
+  min-width: 48px;
+}
+
+.constraints-used .num {
+  min-width: 60px;
+}
+
+.constraints-limitrule {
   min-width: 240px;
-  padding: 4px 0;
-  white-space: normal;
+}
+
+/* The table's hidden caption is absolutely positioned: anchor it to the table so it scrolls with the page. */
+.constraints-frame {
+  position: relative;
 }

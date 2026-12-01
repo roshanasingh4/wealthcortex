@@ -46,6 +46,9 @@ const showFiling = (user = compliance) => render(
     <Routes><Route path="/regulatory/filings/:id" element={<Filing />} /><Route path="/regulatory/filings" element={<Filings />} /></Routes>
   </Providers>,
 );
+// Rebuild and delete sit in the "More actions" menu, the two exports in the "Export" menu.
+const openMenu = (name) => userEvent.click(screen.getByRole('button', { name }));
+const closeMenu = () => userEvent.keyboard('{Escape}');
 const posts = (fetchMock) => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => [String(url).split('/api')[1], JSON.parse(init.body ?? 'null')]);
 
 describe('period presets', () => {
@@ -131,8 +134,10 @@ describe('filing page', () => {
     showFiling();
     expect(await screen.findByRole('button', { name: 'Mark reviewed' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark filed' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Rebuild figures' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete draft' })).toBeInTheDocument();
+    await openMenu('More actions');
+    expect(screen.getByRole('menuitem', { name: 'Rebuild figures' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Delete draft' })).toBeInTheDocument();
+    await closeMenu();
 
     await userEvent.click(screen.getByRole('button', { name: 'Mark reviewed' }));
     let dialog = screen.getByRole('dialog', { name: 'Mark this filing reviewed?' });
@@ -142,7 +147,10 @@ describe('filing page', () => {
     expect(await screen.findByText('Filing marked reviewed')).toBeInTheDocument();
     expect(screen.getByText('Reviewed, not filed')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark reviewed' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delete draft' })).not.toBeInTheDocument();
+    await openMenu('More actions');
+    expect(screen.getByRole('menuitem', { name: 'Rebuild figures' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete draft' })).not.toBeInTheDocument();
+    await closeMenu();
 
     await userEvent.click(screen.getByRole('button', { name: 'Mark filed' }));
     dialog = screen.getByRole('dialog', { name: 'Mark this filing filed?' });
@@ -151,8 +159,10 @@ describe('filing page', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark filed' }));
     expect(await screen.findByText('Filing marked filed')).toBeInTheDocument();
     expect(screen.getByText('Filed on 20 Apr 2025. The figures are a record of what was filed and can no longer change.')).toBeInTheDocument();
-    for (const name of ['Mark filed', 'Mark reviewed', 'Rebuild figures', 'Delete draft']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Export PDF' })).toBeInTheDocument();
+    for (const name of ['Mark filed', 'Mark reviewed', 'More actions']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    await openMenu('Export');
+    for (const name of ['Rebuild figures', 'Delete draft']) expect(screen.queryByRole('menuitem', { name })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Export PDF' })).toBeInTheDocument();
     expect(posts(fetchMock)).toEqual([['/regulatory/filings/6/review', null], ['/regulatory/filings/6/file', { filed_on: '2025-04-20' }]]);
   });
 
@@ -161,10 +171,12 @@ describe('filing page', () => {
     const view = showFiling({ id: 3, login: 'prep', name: 'Preparer User', roles: ['compliance'] });
     expect(await screen.findByText('You prepared this filing, so someone else with the compliance role has to review it.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark reviewed' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Rebuild figures' })).toBeInTheDocument();
+    await openMenu('More actions');
+    expect(screen.getByRole('menuitem', { name: 'Rebuild figures' })).toBeInTheDocument();
     view.unmount();
     showFiling({ id: 8, login: 'ops', name: 'Ops', roles: ['operations'] });
-    expect(await screen.findByRole('button', { name: 'Rebuild figures' })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Rebuild figures' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark reviewed' })).not.toBeInTheDocument();
   });
 
@@ -187,14 +199,16 @@ describe('filing page', () => {
     });
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }));
     showFiling();
-    await userEvent.click(await screen.findByRole('button', { name: 'Export Excel' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Export PDF' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Export' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Export Excel' }));
+    await openMenu('Export');
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Export PDF' }));
     const urls = fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/export'));
     expect(urls).toEqual(['/api/regulatory/filings/6/export?format=xlsx', '/api/regulatory/filings/6/export?format=pdf']);
 
     await userEvent.selectOptions(screen.getByLabelText('Compare with'), '5');
     const cmp = await screen.findByRole('region', { name: 'Comparison' });
-    expect(cmp).toHaveTextContent('1 row differ');
+    expect(cmp).toHaveTextContent('1 row differs between this filing');
     const row = within(cmp).getByText('Discretionary').closest('tr');
     expect(row).toHaveTextContent('Closing assets');
     expect(row).toHaveTextContent('12,40,935.00');
