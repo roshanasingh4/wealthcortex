@@ -7,7 +7,8 @@ import { useResourceMeta } from '../../crud/useResourceMeta.js';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatPct, formatQty, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, ErrorState, Field, KeyValue, LinkButton, NumberInput, PageHeader, Spinner, StatusBadge, Tabs, TextInput, useToast } from '../../ui';
+import { CalendarDays, Pencil, Plus, Tags } from 'lucide-react';
+import { Badge, Button, Card, DataTable, DateInput, Delta, ErrorState, Field, KeyValue, LinkButton, MetricCard, MetricRow, NumberInput, PageHeader, Skeleton, SkeletonText, StatusBadge, Tabs, TextInput, useToast } from '../../ui';
 import { Classification } from './Classification.jsx';
 import { familyLabel, hasSchedule, termGroupsFor } from './families.js';
 import { price4 } from './SecuritySearch.jsx';
@@ -29,41 +30,119 @@ function termValue(security, field) {
   return String(value);
 }
 
-function Details({ security }) {
+const pricesKey = (id) => ['resource', 'prices', 'security', String(id)];
+/** The latest 250 prices of a security, newest first. The header figures, the chart and the Prices tab share it. */
+function usePrices(id, enabled = true) {
+  return useQuery({ queryKey: pricesKey(id), queryFn: () => api.get('/prices', { security_id: id, sort: 'date', dir: 'desc', pageSize: 250 }), enabled });
+}
+
+/** Percentage change between two decimal strings. A ratio for display only; the prices themselves stay strings. */
+function changePct(now, before) {
+  const a = Number(now);
+  const b = Number(before);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return null;
+  return (((a - b) / b) * 100).toFixed(2);
+}
+
+function extreme(rows, pick) {
+  let best = null;
+  for (const row of rows) {
+    if (row.close === null || row.close === undefined) continue;
+    if (!best || pick(Number(row.close), Number(best.close))) best = row;
+  }
+  return best;
+}
+
+/** Latest price with its change, the range of the prices on file, and one term that matters for the family. */
+function Metrics({ security, prices }) {
+  const rows = prices.data?.rows || [];
+  const loading = prices.isPending;
+  const latest = rows[0] || (security.latest_price ? { close: security.latest_price.close, date: security.latest_price.date } : null);
+  const previous = rows[1];
+  const change = latest && previous ? changePct(latest.close, previous.close) : null;
+  const high = extreme(rows, (a, b) => a > b);
+  const low = extreme(rows, (a, b) => a < b);
+  const span = rows.length > 1 ? `since ${formatDate(rows[rows.length - 1].date)}` : undefined;
+
+  let term;
+  if (hasSchedule(security.family) && security.coupon_rate !== null && security.coupon_rate !== undefined) {
+    term = { label: 'Coupon', value: formatPct(security.coupon_rate), hint: security.maturity_date ? `matures ${formatDate(security.maturity_date)}` : undefined };
+  } else if (security.maturity_date) {
+    term = { label: 'Maturity', value: formatDate(security.maturity_date), dated: true };
+  } else if (security.expiry_date) {
+    term = { label: 'Expiry', dated: true, value: formatDate(security.expiry_date), hint: security.strike ? `strike ${num(security.strike)}` : undefined };
+  } else if (security.latest_rating) {
+    term = { label: 'Latest rating', value: security.latest_rating.grade, hint: security.latest_rating.agency_name };
+  } else {
+    term = { label: 'Face value', value: num(security.face_value) ?? '—', hint: security.lot_size ? `lot size ${num(security.lot_size)}` : undefined };
+  }
+
+  return (
+    <MetricRow className="securities-metrics">
+      <MetricCard
+        label="Latest price"
+        icon={Tags}
+        loading={loading && !latest}
+        value={latest ? price4(latest.close) : '—'}
+        delta={change !== null ? <Delta value={change} /> : undefined}
+        hint={latest ? `${security.currency ? `${security.currency} · ` : ''}${formatDate(latest.date)}` : 'No price on file'}
+      />
+      <MetricCard label="High" loading={loading} value={high ? price4(high.close) : '—'} hint={high ? `${formatDate(high.date)}${rows.length >= 250 ? ', last 250 prices' : ''}` : span} />
+      <MetricCard label="Low" loading={loading} value={low ? price4(low.close) : '—'} hint={low ? `${formatDate(low.date)}${rows.length >= 250 ? ', last 250 prices' : ''}` : span} />
+      <MetricCard label={term.label} icon={term.dated ? CalendarDays : undefined} value={term.value} hint={term.hint} />
+    </MetricRow>
+  );
+}
+
+function Details({ security, prices }) {
   const { resource } = useResourceMeta('securities');
   const byName = new Map((resource?.fields || []).map((f) => [f.name, f]));
   const price = security.latest_price;
+  const rows = prices.data?.rows || [];
   return (
-    <div className="stack-lg">
-      <section aria-label="Identity">
-        <h2>Identity</h2>
-        <KeyValue
-          columns={3}
-          items={[
-            { label: 'Code', value: security.code },
-            { label: 'Name', value: security.name },
-            { label: 'ISIN', value: security.isin },
-            { label: 'Asset class', value: security.asset_class_name },
-            { label: 'Security type', value: security.security_type_name ? `${security.security_type_name} (${familyLabel(security.family)})` : null },
-            { label: 'Detailed type', value: security.security_subtype_name },
-            { label: 'Issuer', value: security.issuer_name },
-            { label: 'Registrar', value: security.registrar_name },
-            { label: 'Exchange', value: security.exchange_name },
-            { label: 'Currency', value: security.currency },
-            { label: 'Face value', value: num(security.face_value) },
-            { label: 'Lot size', value: num(security.lot_size) },
-            { label: 'Sector', value: security.sector },
-            { label: 'Market-cap bucket', value: security.market_cap_bucket },
-            { label: 'Latest price', value: price ? `${price4(price.close)} on ${formatDate(price.date)}` : null },
-            { label: 'Latest rating', value: security.latest_rating ? `${security.latest_rating.grade} (${security.latest_rating.agency_name})` : null, hidden: !security.latest_rating },
-          ]}
-        />
-      </section>
+    <div className="securities-detailgrid">
+      <div className="securities-detailgrid__wide">
+        <SeriesChart title="Price history" label="Close" loading={prices.isPending} points={rows.map((r) => ({ date: r.date, value: r.close }))} />
+      </div>
+      <KeyValue
+        card
+        title="Identity"
+        columns={2}
+        items={[
+          { label: 'Code', value: security.code, mono: true },
+          { label: 'ISIN', value: security.isin, mono: Boolean(security.isin) },
+          { label: 'Name', value: security.name, span: 2 },
+          { label: 'Asset class', value: security.asset_class_name },
+          { label: 'Security type', value: security.security_type_name ? `${security.security_type_name} (${familyLabel(security.family)})` : null },
+          { label: 'Detailed type', value: security.security_subtype_name },
+          { label: 'Sector', value: security.sector },
+          { label: 'Market-cap bucket', value: security.market_cap_bucket },
+          { label: 'Latest rating', value: security.latest_rating ? `${security.latest_rating.grade} (${security.latest_rating.agency_name})` : null, hidden: !security.latest_rating },
+        ]}
+      />
+      <KeyValue
+        card
+        title="Issue and trading"
+        columns={2}
+        items={[
+          { label: 'Issuer', value: security.issuer_name },
+          { label: 'Registrar', value: security.registrar_name },
+          { label: 'Exchange', value: security.exchange_name },
+          { label: 'Currency', value: security.currency },
+          { label: 'Face value', value: num(security.face_value) },
+          { label: 'Lot size', value: num(security.lot_size) },
+          { label: 'Latest price', value: price ? `${price4(price.close)} on ${formatDate(price.date)}` : null, span: 2 },
+        ]}
+      />
       {termGroupsFor(security.family).map((group) => (
-        <section key={group.key} aria-label={group.title}>
-          <h2>{group.title}</h2>
-          <KeyValue columns={3} items={group.fields.map((name) => byName.get(name) || { name, label: name }).map((field) => ({ label: field.label, value: termValue(security, field) }))} />
-        </section>
+        <KeyValue
+          key={group.key}
+          card
+          title={group.title}
+          columns={3}
+          className="securities-detailgrid__wide"
+          items={group.fields.map((name) => byName.get(name) || { name, label: name }).map((field) => ({ label: field.label, value: termValue(security, field) }))}
+        />
       ))}
     </div>
   );
@@ -72,8 +151,7 @@ function Details({ security }) {
 function Prices({ security, canWrite, onChanged }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const key = ['resource', 'prices', 'security', String(security.id)];
-  const prices = useQuery({ queryKey: key, queryFn: () => api.get('/prices', { security_id: security.id, sort: 'date', dir: 'desc', pageSize: 250 }) });
+  const prices = usePrices(security.id);
   const rows = prices.data?.rows || [];
 
   const [date, setDate] = useState(today());
@@ -110,39 +188,40 @@ function Prices({ security, canWrite, onChanged }) {
   };
 
   return (
-    <div className="stack">
-      <SeriesChart label="Close" points={rows.map((r) => ({ date: r.date, value: r.close }))} />
+    <Card title="Prices" description="Closing price or NAV by date. A price entered for a date already on file replaces it." flush>
       {canWrite ? (
-        <form className="securities-inline" onSubmit={submit} noValidate aria-label="Add price">
-          <Field label="Date" error={errors.date}>
+        <form className="securities-addrow" onSubmit={submit} noValidate aria-label="Add price">
+          <Field label="Date" error={errors.date} className="securities-addrow__field">
             <DateInput value={date} onChange={setDate} />
           </Field>
-          <Field label="Close or NAV" error={errors.close}>
+          <Field label="Close or NAV" error={errors.close} className="securities-addrow__field">
             <NumberInput value={close} onChange={setClose} allowNegative={false} />
           </Field>
-          <Field label="Source" error={errors.source}>
+          <Field label="Source" error={errors.source} className="securities-addrow__field">
             <TextInput value={source} onChange={setSource} />
           </Field>
-          <Button type="submit" busy={add.isPending}>
+          <Button type="submit" icon={Plus} busy={add.isPending} className="securities-addrow__btn">
             Add price
           </Button>
         </form>
       ) : null}
       <DataTable
+        caption="Prices"
+        frame={false}
         columns={[
-          { key: 'date', label: 'Date', format: 'date', width: 140 },
-          { key: 'close', label: 'Close or NAV', align: 'right', format: price4, width: 150 },
-          { key: 'settle', label: 'Settlement price', align: 'right', format: price4, width: 150 },
-          { key: 'source', label: 'Source' },
+          { key: 'date', label: 'Date', format: 'date', width: 150 },
+          { key: 'close', label: 'Close or NAV', align: 'right', format: price4, width: 160 },
+          { key: 'settle', label: 'Settlement price', align: 'right', format: price4, width: 160 },
+          { key: 'source', label: 'Source', format: (v) => (v ? <Badge>{v}</Badge> : '—') },
         ]}
         rows={rows}
         loading={prices.isPending}
         error={prices.error}
         onRetry={prices.refetch}
-        empty={{ title: 'No prices on file', description: canWrite ? 'Add the first price above, or use Price entry to enter many at once.' : undefined }}
+        footer={prices.data && prices.data.total > rows.length ? <span className="securities-foot">Showing the latest {rows.length} of {formatQty(prices.data.total)} prices.</span> : null}
+        empty={{ icon: Tags, title: 'No prices on file', description: canWrite ? 'Add the first price above, or use Price entry to enter many at once.' : 'Prices appear here once they are entered.' }}
       />
-      {prices.data && prices.data.total > rows.length ? <p className="muted securities-foot">Showing the latest {rows.length} of {formatQty(prices.data.total)} prices.</p> : null}
-    </div>
+    </Card>
   );
 }
 
@@ -156,18 +235,29 @@ export function SecurityPage() {
 
   const query = useQuery({ queryKey: ['securities', 'full', String(id)], queryFn: () => api.get(`/securities/${id}/full`) });
   const security = query.data;
+  const prices = usePrices(id, Boolean(security));
   const refetch = () => {
     queryClient.invalidateQueries({ queryKey: ['securities'] });
     queryClient.invalidateQueries({ queryKey: ['resource', 'securities'] });
   };
   const approval = useApproval({ resource: 'securities', row: security, label: 'Security', onDone: refetch });
 
-  const back = { to: '/securities', label: 'security search' };
   if (query.isPending) {
     return (
       <>
-        <PageHeader title="Security" back={back} />
-        <Spinner label="Loading security" />
+        <PageHeader title="Security" />
+        <span className="visually-hidden" role="status">
+          Loading security
+        </span>
+        <MetricRow className="securities-metrics">
+          {['Latest price', 'High', 'Low', 'Face value'].map((label) => (
+            <MetricCard key={label} label={label} loading />
+          ))}
+        </MetricRow>
+        <div className="securities-skeletoncard" aria-hidden="true">
+          <Skeleton width={140} height={16} />
+          <SkeletonText lines={6} />
+        </div>
       </>
     );
   }
@@ -175,16 +265,16 @@ export function SecurityPage() {
     const missing = query.error.status === 404;
     return (
       <>
-        <PageHeader title="Security" back={back} />
+        <PageHeader title="Security" />
         <ErrorState error={query.error} title={missing ? 'This security no longer exists' : 'The security could not be loaded'} onRetry={missing ? undefined : query.refetch} />
       </>
     );
   }
 
   const tabs = [
-    { id: 'details', label: 'Details' },
-    { id: 'prices', label: 'Prices' },
-    { id: 'classification', label: 'Classification' },
+    { id: 'details', label: 'Overview' },
+    { id: 'prices', label: 'Prices', count: prices.data?.total || undefined },
+    { id: 'classification', label: 'Classification', count: security.dimensions?.length || undefined },
     ...(hasSchedule(security.family) ? [{ id: 'schedule', label: 'Schedule', count: security.debt_schedule.length || undefined }] : []),
   ];
   const wanted = searchParams.get('tab');
@@ -194,25 +284,48 @@ export function SecurityPage() {
     <>
       <PageHeader
         title={security.name}
-        back={back}
-        description={[security.code, security.isin, familyLabel(security.family)].filter(Boolean).join(' · ')}
+        description={
+          <span className="securities-headline">
+            <span className="mono">{security.code}</span>
+            {security.isin ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="mono">{security.isin}</span>
+              </>
+            ) : null}
+            {security.exchange_name ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{security.exchange_name}</span>
+              </>
+            ) : null}
+          </span>
+        }
         status={
           <>
+            <Badge tone="accent">{familyLabel(security.family)}</Badge>
+            {security.security_subtype_name || security.security_type_name ? <Badge>{security.security_subtype_name || security.security_type_name}</Badge> : null}
             {approval.badge}
             {security.active ? null : <StatusBadge status="inactive" />}
           </>
         }
         actions={
           <>
-            {canWrite ? <LinkButton to={`/securities/${security.id}/edit`}>Edit security</LinkButton> : null}
+            {canWrite ? (
+              <LinkButton to={`/securities/${security.id}/edit`} icon={Pencil}>
+                Edit security
+              </LinkButton>
+            ) : null}
             {approval.actions}
           </>
         }
-      />
+      >
+        <Tabs label="Security sections" value={tab} onChange={(next) => setSearchParams(next === 'details' ? {} : { tab: next }, { replace: true })} tabs={tabs} />
+      </PageHeader>
       {approval.notices}
-      <Tabs label="Security sections" value={tab} onChange={(next) => setSearchParams(next === 'details' ? {} : { tab: next }, { replace: true })} tabs={tabs} />
+      {tab === 'details' || tab === 'prices' ? <Metrics security={security} prices={prices} /> : null}
       <div className="securities-tabpanel" role="tabpanel">
-        {tab === 'details' ? <Details security={security} /> : null}
+        {tab === 'details' ? <Details security={security} prices={prices} /> : null}
         {tab === 'prices' ? <Prices security={security} canWrite={canWrite} onChanged={refetch} /> : null}
         {tab === 'classification' ? <Classification security={security} canWrite={canWrite} onChanged={refetch} /> : null}
         {tab === 'schedule' ? (
@@ -223,7 +336,7 @@ export function SecurityPage() {
             onChanged={refetch}
             title="Coupon, call, put and principal dates"
             itemLabel="schedule entry"
-            empty={{ title: 'No schedule entries', description: 'Add the coupon, call, put and principal dates of this instrument.' }}
+            empty={{ icon: CalendarDays, title: 'No schedule entries', description: 'Add the coupon, call, put and principal dates of this instrument.' }}
           />
         ) : null}
       </div>

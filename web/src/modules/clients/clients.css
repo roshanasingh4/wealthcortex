@@ -1,98 +1,167 @@
-/* Client directory tree */
+/* Client directory */
 .clients-search {
-  width: 280px;
+  width: 300px;
+  max-width: 100%;
 }
 
+.clients-banner {
+  margin-bottom: var(--space-4);
+}
+
+/* A metric row above other content */
+.clients-metrics,
+.clients-summary {
+  margin-bottom: var(--space-4);
+}
+
+/* The summary: three counts and a wider card for the status split */
+.clients-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr);
+}
+
+.clients-summary__bar {
+  display: block;
+  padding-top: var(--space-2);
+  font-size: var(--fs-12);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.clients-summary__none {
+  font-size: var(--fs-13);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1100px) {
+  .clients-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .clients-summary__status {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 560px) {
+  .clients-summary,
+  .clients-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .clients-summary > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The tree */
 .clients-tree__name {
   display: inline-flex;
   align-items: center;
-  gap: var(--wc-2);
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .clients-tree__name--l1 {
-  padding-left: var(--wc-6);
+  padding-left: var(--space-6);
 }
 
 .clients-tree__name--l2 {
-  padding-left: calc(var(--wc-6) * 2);
+  padding-left: calc(var(--space-6) * 2);
 }
 
-.clients-tree__group {
-  font-weight: 600;
-}
-
-.clients-tree__toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.clients-tree__name .clients-tree__toggle,
+.clients-tree__spacer {
   flex: none;
   width: 20px;
   height: 20px;
+  min-width: 0;
   padding: 0;
-  border: 0;
-  border-radius: var(--wc-radius);
-  background: none;
-  color: var(--wc-muted);
-  cursor: pointer;
 }
 
-button.clients-tree__toggle:hover:not(:disabled) {
-  background: var(--wc-hover);
-  color: var(--wc-ink);
+.clients-tree__toggle {
+  color: var(--text-tertiary);
 }
 
-button.clients-tree__toggle:disabled {
+.clients-tree__toggle:disabled {
   visibility: hidden;
 }
 
 .clients-tree__toggle svg {
-  transition: transform var(--wc-ease);
+  transition: transform var(--ease);
 }
 
 .clients-tree__toggle[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
 
-.clients-rowactions {
+.clients-tree__glyph {
   display: inline-flex;
   align-items: center;
-  gap: var(--wc-1);
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--text-tertiary);
 }
 
-/* Shared by the client pages */
-.clients-note {
-  margin-bottom: var(--wc-3);
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+.clients-tree__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.clients-alert {
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
+.clients-tree__label--group {
+  font-weight: 600;
 }
 
-.clients-tabpanel {
-  margin-top: var(--wc-5);
+.clients-tree__counts,
+.clients-quietcell {
+  color: var(--text-secondary);
 }
 
-.clients-tabpanel h2,
-.clients-sectionhead {
-  margin-bottom: var(--wc-2);
+.clients-tree__foot {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.clients-tablefoot {
-  margin-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+/* Account page header */
+.clients-headavatar {
+  display: inline-flex;
+  order: -1;
 }
 
-.clients-tablefoot strong {
-  color: var(--wc-ink);
+.clients-headline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* Two columns of cards on a detail page */
+.clients-detailgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.clients-detailgrid__wide {
+  grid-column: 1 / -1;
+}
+
+.clients-skeletoncard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+@media (max-width: 900px) {
+  .clients-detailgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .clients-address {
@@ -100,30 +169,154 @@ button.clients-tree__toggle:disabled {
   flex-direction: column;
 }
 
+/* A quiet line under a child table (nominee total, total committed) */
+.clients-tablefoot {
+  margin-top: var(--space-2);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.clients-tablefoot strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* Documents */
 .clients-upload {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: var(--wc-4);
+  gap: var(--space-4);
 }
 
-.clients-upload > .wc-btn {
-  margin-top: 22px; /* lines the button up with the controls under their labels */
+.clients-upload__filefield {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 420px;
+}
+
+.clients-upload__kind {
+  width: 180px;
+}
+
+/* Lines a button up with the controls that sit under a label. */
+.clients-upload__submit,
+.clients-listadd__btn {
+  margin-top: 26px;
 }
 
 .clients-upload__file {
   display: block;
-  height: var(--wc-control-h);
+  width: 100%;
+  height: var(--control-h);
+  padding: 3px var(--space-2) 3px 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-secondary);
   font: inherit;
-  font-size: var(--wc-text-sm);
+  font-size: var(--fs-13);
+  line-height: 24px;
 }
 
-/* Client list members */
+.clients-upload__file::file-selector-button {
+  height: 24px;
+  margin-right: var(--space-3);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.clients-upload__file:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.clients-upload__file[aria-invalid='true'] {
+  border-color: var(--negative);
+}
+
+.clients-file,
+.clients-listname {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.clients-file svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* Client lists */
+.clients-listname {
+  font-weight: 500;
+}
+
+.clients-listname__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+}
+
+.clients-listcard {
+  max-width: var(--content-max);
+}
+
 .clients-listadd {
-  width: 360px;
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 
-.wc-toolbar > .clients-listadd + .wc-btn {
-  align-self: flex-end;
+.clients-listadd__field {
+  flex: 1 1 280px;
+  max-width: 420px;
+  min-width: 0;
+}
+
+/* Drawdowns */
+.clients-ageing__bar {
+  padding: 0 var(--space-4) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.clients-collected {
+  display: block;
+  padding-top: var(--space-1);
+  font-size: var(--fs-12);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.clients-drawdown {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (min-width: 1100px) {
+  .clients-drawdown {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
 }

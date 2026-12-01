@@ -5,34 +5,45 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatMoney, formatPct, humanize, today } from '../../lib/format.js';
+import { useFirmContext } from '../../lib/firm.jsx';
+import { CalendarClock, CircleCheck, HandCoins, MoreHorizontal, Plus, Receipt, Send, Trash2 } from 'lucide-react';
 import {
+  Badge,
+  Banner,
   Button,
+  Card,
   ConfirmDialog,
   DataTable,
   DateInput,
   Dialog,
+  DropdownMenu,
   ErrorState,
   Field,
   FormGrid,
+  IconButton,
   KeyValue,
+  MenuItem,
+  MetricCard,
+  MetricRow,
   NumberInput,
   PageHeader,
+  ProgressBar,
   RefPicker,
+  SegmentedControl,
   Select,
-  Spinner,
-  Stat,
-  StatRow,
+  SkeletonTable,
+  StackedBar,
   StatusBadge,
   Tabs,
   useToast,
 } from '../../ui';
 import { paymentState, ReceiptDialog } from './ReceiptDialog.jsx';
-import { sumDecimals, WRITE_ROLES } from './util.js';
+import { subtractDecimals, sumDecimals, WRITE_ROLES } from './util.js';
 import './clients.css';
 
 const SCOPES = [
   { value: 'account', label: 'One account', resource: 'accounts' },
-  { value: 'strategy', label: 'Every account of a strategy', resource: 'strategies' },
+  { value: 'strategy', label: 'A whole strategy', resource: 'strategies' },
 ];
 const PURPOSES = [
   { value: 'investment', label: 'Investment' },
@@ -87,9 +98,11 @@ function NewDrawdownDialog({ open, onClose, onSaved }) {
       open={open}
       onClose={onClose}
       title="New drawdown"
+      description="Calls a percentage of the capital committed by one account, or by every account of a strategy."
+      size="lg"
       footer={
         <>
-          <Button onClick={onClose} disabled={save.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={save.isPending}>
             Cancel
           </Button>
           <Button type="submit" form="clients-drawdown-form" variant="primary" busy={save.isPending}>
@@ -99,14 +112,10 @@ function NewDrawdownDialog({ open, onClose, onSaved }) {
       }
     >
       <form id="clients-drawdown-form" onSubmit={submit} noValidate className="stack">
-        {failure ? (
-          <p className="clients-alert" role="alert">
-            {failure}
-          </p>
-        ) : null}
+        {failure ? <Banner tone="error">{failure}</Banner> : null}
         <FormGrid columns={2}>
           <Field label="Applies to" required error={errors.scope_kind}>
-            <Select value={v.scope_kind} onChange={(kind) => setV((current) => ({ ...current, scope_kind: kind, scope_id: null }))} options={SCOPES} />
+            <SegmentedControl value={v.scope_kind} onChange={(kind) => setV((current) => ({ ...current, scope_kind: kind, scope_id: null }))} options={SCOPES} />
           </Field>
           <Field label={scope.value === 'strategy' ? 'Strategy' : 'Account'} required error={errors.scope_id}>
             <RefPicker key={scope.resource} resource={scope.resource} value={v.scope_id} onChange={set('scope_id')} clearable={false} />
@@ -114,7 +123,7 @@ function NewDrawdownDialog({ open, onClose, onSaved }) {
           <Field label="Drawdown date" required error={errors.date}>
             <DateInput value={v.date} onChange={set('date')} />
           </Field>
-          <Field label="Notice date" help="When the notice goes to the client. Not after the drawdown date." error={errors.notice_date}>
+          <Field label="Notice date" optional help="When the notice goes to the client. Not after the drawdown date." error={errors.notice_date}>
             <DateInput value={v.notice_date} onChange={set('notice_date')} max={v.date || undefined} />
           </Field>
           <Field label="Percentage of commitment" required help="More than 0, at most 100." error={errors.pct}>
@@ -129,61 +138,108 @@ function NewDrawdownDialog({ open, onClose, onSaved }) {
   );
 }
 
-function DrawdownList({ canWrite }) {
+const purposeBadge = (v) => (v ? <Badge>{humanize(v)}</Badge> : '—');
+
+function DrawdownList({ canWrite, onCreate }) {
   const navigate = useNavigate();
   const drawdowns = useQuery({ queryKey: ['resource', 'drawdowns', 'all'], queryFn: () => api.get('/drawdowns', { pageSize: 500, sort: 'date', dir: 'desc' }) });
   return (
     <DataTable
+      caption="Drawdowns"
       columns={[
-        { key: 'date', label: 'Drawdown date', format: 'date', width: 140 },
+        { key: 'date', label: 'Drawdown date', format: 'date', width: 150 },
         { key: 'scope', label: 'Applies to', render: (row) => scopeLabel(row) },
-        { key: 'pct', label: 'Of commitment', format: 'pct', width: 130 },
-        { key: 'purpose', label: 'Purpose', format: (v) => humanize(v), width: 130 },
-        { key: 'notice_date', label: 'Notice date', format: 'date', width: 140 },
+        { key: 'pct', label: 'Of commitment', format: 'pct', width: 140 },
+        { key: 'purpose', label: 'Purpose', format: purposeBadge, width: 140 },
+        { key: 'notice_date', label: 'Notice date', format: 'date', width: 150 },
       ]}
       rows={drawdowns.data?.rows}
       loading={drawdowns.isPending}
       error={drawdowns.error}
       onRetry={drawdowns.refetch}
       onRowClick={(row) => navigate(`/clients/drawdowns/${row.id}`)}
-      empty={{ title: 'No drawdowns yet', description: canWrite ? 'Create a drawdown to call a percentage of committed capital.' : 'Drawdowns appear here once they are created.' }}
+      empty={{
+        icon: HandCoins,
+        title: 'No drawdowns yet',
+        description: canWrite ? 'Create a drawdown to call a percentage of committed capital.' : 'Drawdowns appear here once they are created.',
+        action: canWrite ? (
+          <Button variant="primary" icon={Plus} onClick={onCreate}>
+            New drawdown
+          </Button>
+        ) : undefined,
+      }}
     />
   );
 }
 
+// Older debt reads hotter: the buckets run from the grey series colour to the loss colour.
+const BUCKET_COLORS = ['var(--chart-7)', 'var(--chart-6)', 'var(--warning)', 'var(--negative)'];
+
 function Ageing() {
   const coverage = useCoverage();
+  const firm = useFirmContext();
   const ageing = useQuery({ queryKey: ['drawdowns', 'ageing', coverage.params], queryFn: () => api.get('/drawdowns/ageing', coverage.params) });
   const data = ageing.data;
-  if (ageing.isPending) return <Spinner label="Loading ageing" />;
   if (ageing.error) return <ErrorState error={ageing.error} title="The ageing could not be loaded" onRetry={ageing.refetch} />;
+  const loading = ageing.isPending;
+  const currency = firm.base_currency || undefined;
+  const whole = (v) => <span title={formatMoney(v)}>{formatMoney(v, { currency, decimals: 0 })}</span>;
+  const totals = data?.totals || {};
+  const hasUnpaid = /[1-9]/.test(String(totals.total ?? ''));
   return (
     <div className="stack">
-      <p className="muted">
-        Unpaid drawdown amounts for {coverage.scope_label} as of {formatDate(data.as_of)}, by days since the drawdown date. Balances are current.
-      </p>
-      <StatRow>
+      <MetricRow>
+        <MetricCard label="Total unpaid" icon={HandCoins} loading={loading} value={whole(totals.total)} hint={data ? `as of ${formatDate(data.as_of)}` : undefined} />
         {BUCKETS.map((bucket) => (
-          <Stat key={bucket} label={`${bucket} days`} value={formatMoney(data.totals?.[bucket])} />
+          <MetricCard key={bucket} label={`${bucket} days`} loading={loading} value={whole(totals[bucket])} />
         ))}
-        <Stat label="Total unpaid" value={formatMoney(data.totals?.total)} />
-      </StatRow>
-      <DataTable
-        columns={[
-          { key: 'account_code', label: 'Account', render: (row) => <Link to={`/clients/accounts/${row.account_id}?tab=commitments`}>{row.account_code} - {row.account_name}</Link> },
-          { key: 'drawdown_date', label: 'Drawdown date', width: 130, render: (row) => <Link to={`/clients/drawdowns/${row.drawdown_id}`}>{formatDate(row.drawdown_date)}</Link> },
-          { key: 'purpose', label: 'Purpose', format: (v) => humanize(v), width: 110 },
-          { key: 'amount_due', label: 'Amount due', format: 'money' },
-          { key: 'amount_paid', label: 'Received', format: 'money' },
-          { key: 'balance', label: 'Unpaid', format: 'money' },
-          { key: 'days_past', label: 'Days', align: 'right', width: 70 },
-          { key: 'bucket', label: 'Bucket', width: 90 },
-        ]}
-        rows={data.rows}
-        rowKey="drawdown_payment_id"
-        totals={data.rows.length ? { account_code: 'Total', balance: data.totals?.total } : undefined}
-        empty={{ title: 'Nothing is unpaid', description: 'Every drawdown amount in this coverage has been received, or none was due by this date.' }}
-      />
+      </MetricRow>
+      <Card
+        title="Unpaid by age"
+        description={data ? `${coverage.scope_label}, by days since the drawdown date. Balances are current.` : undefined}
+        flush
+        className="clients-ageing"
+      >
+        {hasUnpaid ? (
+          <div className="clients-ageing__bar">
+            <StackedBar
+              label="Unpaid by age"
+              legend
+              segments={BUCKETS.map((bucket, index) => ({ key: bucket, label: `${bucket} days`, value: totals[bucket] || 0, display: formatMoney(totals[bucket], { decimals: 0 }), color: BUCKET_COLORS[index] }))}
+            />
+          </div>
+        ) : null}
+        <DataTable
+          caption="Unpaid drawdown amounts"
+          frame={false}
+          columns={[
+            {
+              key: 'account_code',
+              label: 'Account',
+              render: (row) =>
+                row.account_id ? (
+                  <Link to={`/clients/accounts/${row.account_id}?tab=commitments`}>
+                    {row.account_code} - {row.account_name}
+                  </Link>
+                ) : (
+                  row.account_code
+                ),
+            },
+            { key: 'drawdown_date', label: 'Drawdown date', width: 140, render: (row) => (row.drawdown_id ? <Link to={`/clients/drawdowns/${row.drawdown_id}`}>{formatDate(row.drawdown_date)}</Link> : null) },
+            { key: 'purpose', label: 'Purpose', format: (v) => (v ? purposeBadge(v) : null), width: 120 },
+            { key: 'amount_due', label: 'Amount due', format: 'money' },
+            { key: 'amount_paid', label: 'Received', format: 'money' },
+            { key: 'balance', label: 'Unpaid', format: 'money' },
+            { key: 'days_past', label: 'Days', align: 'right', width: 70 },
+            { key: 'bucket', label: 'Bucket', width: 100, format: (v) => (v ? <Badge tone={v === '90+' ? 'negative' : v === '61-90' ? 'warning' : 'neutral'}>{v}</Badge> : null) },
+          ]}
+          rows={data?.rows}
+          rowKey="drawdown_payment_id"
+          loading={loading}
+          totals={data?.rows?.length ? { account_code: 'Total', balance: totals.total } : undefined}
+          empty={{ icon: CircleCheck, title: 'Nothing is unpaid', description: 'Every drawdown amount in this coverage has been received, or none was due by this date.' }}
+        />
+      </Card>
     </div>
   );
 }
@@ -205,22 +261,23 @@ export function Drawdowns() {
         description="Calls on committed capital, the payment requests they produce and what has been received."
         actions={
           canWrite ? (
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
               New drawdown
             </Button>
           ) : null
         }
-      />
-      <Tabs
-        label="Drawdown views"
-        value={tab}
-        onChange={(next) => setSearchParams(next === 'ageing' ? { tab: 'ageing' } : {}, { replace: true })}
-        tabs={[
-          { id: 'drawdowns', label: 'Drawdowns' },
-          { id: 'ageing', label: 'Ageing' },
-        ]}
-      />
-      <div className="clients-tabpanel">{tab === 'ageing' ? <Ageing /> : <DrawdownList canWrite={canWrite} />}</div>
+      >
+        <Tabs
+          label="Drawdown views"
+          value={tab}
+          onChange={(next) => setSearchParams(next === 'ageing' ? { tab: 'ageing' } : {}, { replace: true })}
+          tabs={[
+            { id: 'drawdowns', label: 'Drawdowns', icon: HandCoins },
+            { id: 'ageing', label: 'Ageing', icon: CalendarClock },
+          ]}
+        />
+      </PageHeader>
+      <div role="tabpanel">{tab === 'ageing' ? <Ageing /> : <DrawdownList canWrite={canWrite} onCreate={() => setCreating(true)} />}</div>
       <NewDrawdownDialog
         open={creating}
         onClose={() => setCreating(false)}
@@ -239,6 +296,7 @@ export function DrawdownPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const firm = useFirmContext();
   const { user } = useAuth();
   const canWrite = hasRole(user, WRITE_ROLES);
   const [receiving, setReceiving] = useState(null);
@@ -275,12 +333,11 @@ export function DrawdownPage() {
     },
   });
 
-  const back = { to: '/clients/drawdowns', label: 'drawdowns' };
   if (drawdown.isPending) {
     return (
       <>
-        <PageHeader title="Drawdown" back={back} />
-        <Spinner label="Loading drawdown" />
+        <PageHeader title="Drawdown" />
+        <SkeletonTable rows={5} columns={4} label="Loading drawdown" />
       </>
     );
   }
@@ -288,7 +345,7 @@ export function DrawdownPage() {
     const missing = drawdown.error.status === 404;
     return (
       <>
-        <PageHeader title="Drawdown" back={back} />
+        <PageHeader title="Drawdown" />
         <ErrorState error={drawdown.error} title={missing ? 'This drawdown no longer exists' : 'The drawdown could not be loaded'} onRetry={missing ? undefined : drawdown.refetch} />
       </>
     );
@@ -296,70 +353,93 @@ export function DrawdownPage() {
 
   const row = drawdown.data;
   const rows = payments.data?.rows || [];
+  const due = sumDecimals(rows.map((r) => r.amount_due));
+  const paid = sumDecimals(rows.map((r) => r.amount_paid));
+  const unpaid = subtractDecimals(due, paid);
+  const settled = rows.filter((r) => paymentState(r).label === 'Paid').length;
+  const currency = firm.base_currency || undefined;
+  const whole = (v) => <span title={formatMoney(v)}>{formatMoney(v, { currency, decimals: 0 })}</span>;
+  const loading = payments.isPending;
+  const generateButton = (
+    <Button variant="primary" icon={Send} onClick={() => generate.mutate()} busy={generate.isPending}>
+      Generate payment requests
+    </Button>
+  );
   return (
     <>
       <PageHeader
         title={`Drawdown of ${formatDate(row.date)}`}
-        back={back}
+        description={`${formatPct(row.pct)} of commitment · ${scopeLabel(row)}`}
+        status={<Badge>{humanize(row.purpose)}</Badge>}
         actions={
           canWrite ? (
             <>
-              <Button variant="danger" onClick={() => setDeleting(true)}>
-                Delete drawdown
-              </Button>
-              <Button variant="primary" onClick={() => generate.mutate()} busy={generate.isPending}>
-                Generate payment requests
-              </Button>
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+                <MenuItem icon={Trash2} danger onSelect={() => setDeleting(true)}>
+                  Delete drawdown
+                </MenuItem>
+              </DropdownMenu>
+              {generateButton}
             </>
           ) : null
         }
       />
-      <div className="stack-lg">
+      {generated ? (
+        <Banner tone="success" role="status" className="clients-banner" onDismiss={() => setGenerated(null)}>
+          {generated.created} created. {generated.skipped_existing} already had a request. {generated.skipped_no_commitment} had no capital committed by the drawdown date.
+        </Banner>
+      ) : null}
+      <MetricRow className="clients-metrics">
+        <MetricCard label="Called" icon={HandCoins} loading={loading} value={whole(due)} hint={rows.length === 1 ? '1 payment request' : `${rows.length} payment requests`} />
+        <MetricCard label="Received" icon={Receipt} loading={loading} value={whole(paid)} hint={rows.length ? `${settled} of ${rows.length} paid in full` : undefined} />
+        <MetricCard label="Unpaid" loading={loading} value={whole(unpaid)} />
+        <MetricCard
+          label="Collected"
+          loading={loading}
+          value={rows.length ? <ProgressBar className="clients-collected" value={Number(paid)} max={Number(due)} label="of the call" showValue tone="positive" /> : '—'}
+        />
+      </MetricRow>
+      <div className="clients-drawdown">
         <KeyValue
-          columns={3}
+          card
+          title="Terms"
+          layout="rows"
+          columns={1}
           items={[
-            { label: 'Applies to', value: scopeLabel(row) },
-            { label: 'Percentage of commitment', value: formatPct(row.pct) },
+            { label: row.scope_kind === 'strategy' ? 'Strategy' : 'Account', value: row.scope_label || `#${row.scope_id}` },
+            { label: 'Of commitment', value: formatPct(row.pct) },
             { label: 'Purpose', value: humanize(row.purpose) },
             { label: 'Drawdown date', value: formatDate(row.date) },
             { label: 'Notice date', value: formatDate(row.notice_date) },
           ]}
         />
-        {generated ? (
-          <p className="clients-note" role="status">
-            {generated.created} created. {generated.skipped_existing} already had a request. {generated.skipped_no_commitment} had no capital committed by the drawdown date.
-          </p>
-        ) : null}
-        <section aria-label="Payment requests">
-          <h2 className="clients-sectionhead">Payment requests</h2>
+        <Card title="Payment requests" description="One per covered account with capital committed by the drawdown date." flush>
           <DataTable
+            caption="Payment requests"
+            frame={false}
             columns={[
               { key: 'account_id_label', label: 'Account', render: (p) => <Link to={`/clients/accounts/${p.account_id}?tab=commitments`}>{p.account_id_label || `#${p.account_id}`}</Link> },
               { key: 'amount_due', label: 'Amount due', format: 'money' },
               { key: 'amount_paid', label: 'Received', format: 'money' },
               { key: 'paid_date', label: 'Last received on', format: 'date' },
-              { key: 'state', label: 'Status', render: (p) => <StatusBadge status="state" {...paymentState(p)} /> },
-              {
-                key: 'actions',
-                label: '',
-                align: 'right',
-                render: (p) =>
-                  canWrite && paymentState(p).label !== 'Paid' ? (
-                    <Button size="sm" variant="quiet" onClick={() => setReceiving(p)} aria-label={`Record receipt for ${p.account_id_label || p.account_id}`}>
-                      Record receipt
-                    </Button>
-                  ) : null,
-              },
+              { key: 'state', label: 'Status', render: (p) => <StatusBadge {...paymentState(p)} /> },
             ]}
             rows={rows}
             loading={payments.isPending}
             error={payments.error}
             onRetry={payments.refetch}
             maxHeight="none"
-            totals={rows.length ? { account_id_label: 'Total', amount_due: sumDecimals(rows.map((r) => r.amount_due)), amount_paid: sumDecimals(rows.map((r) => r.amount_paid)) } : undefined}
-            empty={{ title: 'No payment requests yet', description: canWrite ? 'Use "Generate payment requests" to work out what each covered account owes.' : undefined }}
+            skeletonRows={4}
+            rowActions={
+              canWrite
+                ? (p) =>
+                    paymentState(p).label !== 'Paid' ? <IconButton icon={Receipt} size="sm" onClick={() => setReceiving(p)} label={`Record receipt for ${p.account_id_label || p.account_id}`} /> : null
+                : undefined
+            }
+            totals={rows.length ? { account_id_label: 'Total', amount_due: due, amount_paid: paid } : undefined}
+            empty={{ icon: Send, title: 'No payment requests yet', description: canWrite ? 'Generate them to work out what each covered account owes.' : 'They appear here once the drawdown is generated.' }}
           />
-        </section>
+        </Card>
       </div>
       <ReceiptDialog payment={receiving} onClose={() => setReceiving(null)} onSaved={reload} />
       <ConfirmDialog

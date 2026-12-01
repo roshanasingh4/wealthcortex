@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
+import { Briefcase, ChevronRight, ChevronsDownUp, ChevronsUpDown, Crosshair, Plus, SearchX, UserPlus, UserRound, Users, UsersRound, WalletCards } from 'lucide-react';
 import { api } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatQty } from '../../lib/format.js';
-import { Button, DataTable, LinkButton, PageHeader, StatusBadge, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Avatar, Banner, Button, DataTable, FilterBar, IconButton, LinkButton, MetricCard, MetricRow, PageHeader, SearchInput, StackedBar, StatusBadge, useToast } from '../../ui';
 import { useDebounced, WRITE_ROLES } from './util.js';
 import './clients.css';
 
@@ -33,7 +34,53 @@ function flatten(groups, collapsed) {
   return rows;
 }
 
-const KIND_LABEL = { family_group: 'Family group', owner: 'Owner', account: 'Account' };
+// The order and the colour of each account status in the summary bar.
+const STATUS_ORDER = [
+  { status: 'active', label: 'Active', color: 'var(--positive)' },
+  { status: 'pending', label: 'Pending', color: 'var(--warning)' },
+  { status: 'suspended', label: 'Suspended', color: 'var(--info)' },
+  { status: 'closed', label: 'Closed', color: 'var(--border-strong)' },
+];
+
+/** Family groups, owners and accounts by status, counted from the whole (unsearched) tree. */
+function summarise(groups) {
+  let owners = 0;
+  let accounts = 0;
+  const byStatus = {};
+  for (const group of groups) {
+    for (const owner of group.owners || []) {
+      owners += 1;
+      for (const account of owner.accounts || []) {
+        accounts += 1;
+        byStatus[account.status] = (byStatus[account.status] || 0) + 1;
+      }
+    }
+  }
+  return { groups: groups.length, owners, accounts, byStatus };
+}
+
+function Summary({ data, loading }) {
+  const s = useMemo(() => summarise(data?.groups || []), [data]);
+  const known = new Set(STATUS_ORDER.map((item) => item.status));
+  const other = Object.entries(s.byStatus).reduce((n, [status, count]) => (known.has(status) ? n : n + count), 0);
+  const segments = [
+    ...STATUS_ORDER.map((item) => ({ key: item.status, label: item.label, value: s.byStatus[item.status] || 0, display: formatQty(s.byStatus[item.status] || 0), color: item.color })).filter((item) => item.value > 0),
+    ...(other ? [{ key: 'other', label: 'Other', value: other, display: formatQty(other), color: 'var(--chart-7)' }] : []),
+  ];
+  return (
+    <MetricRow className="clients-summary">
+      <MetricCard label="Family groups" icon={UsersRound} value={formatQty(s.groups)} loading={loading} />
+      <MetricCard label="Owners" icon={UserRound} value={formatQty(s.owners)} loading={loading} />
+      <MetricCard label="Accounts" icon={WalletCards} value={formatQty(data?.account_count ?? s.accounts)} loading={loading} />
+      <MetricCard
+        className="clients-summary__status"
+        label="Accounts by status"
+        loading={loading}
+        value={segments.length ? <StackedBar className="clients-summary__bar" label="Accounts by status" legend segments={segments} /> : <span className="clients-summary__none">No accounts yet</span>}
+      />
+    </MetricRow>
+  );
+}
 
 /** Family group → owner → account, searchable. The way into every client record. */
 export function ClientDirectory() {
@@ -51,6 +98,8 @@ export function ClientDirectory() {
     queryFn: () => api.get('/clients/tree', { q: term }),
     placeholderData: keepPreviousData,
   });
+  // The summary counts the whole directory. It is the same request as the unsearched tree, so it comes from the cache.
+  const whole = useQuery({ queryKey: ['clients', 'tree', ''], queryFn: () => api.get('/clients/tree', { q: '' }), staleTime: 30 * 1000 });
   const groups = useMemo(() => tree.data?.groups || [], [tree.data]);
   const rows = useMemo(() => flatten(groups, collapsed), [groups, collapsed]);
 
@@ -81,54 +130,41 @@ export function ClientDirectory() {
       render: (row) => (
         <span className={`clients-tree__name clients-tree__name--l${row.level}`}>
           {row.kind === 'account' ? (
-            <span className="clients-tree__toggle" aria-hidden="true" />
+            <span className="clients-tree__spacer" aria-hidden="true" />
           ) : (
-            <button
-              type="button"
+            <IconButton
+              icon={ChevronRight}
+              size="sm"
+              tooltip={false}
               className="clients-tree__toggle"
               aria-expanded={!collapsed.has(row.key)}
-              aria-label={`${collapsed.has(row.key) ? 'Expand' : 'Collapse'} ${row.node.name}`}
+              label={`${collapsed.has(row.key) ? 'Expand' : 'Collapse'} ${row.node.name}`}
               disabled={!row.children}
               onClick={() => toggle(row.key)}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-            </button>
+            />
           )}
-          <span className={row.level === 0 ? 'clients-tree__group' : undefined}>{row.node.name}</span>
+          {row.kind === 'account' ? (
+            <span className="clients-tree__glyph" aria-hidden="true">
+              <Briefcase size={14} strokeWidth={1.75} />
+            </span>
+          ) : (
+            <Avatar name={row.node.name} size={20} square={row.kind === 'family_group'} />
+          )}
+          <span className={row.level === 0 ? 'clients-tree__label clients-tree__label--group' : 'clients-tree__label'}>{row.node.name}</span>
         </span>
       ),
     },
-    { key: 'code', label: 'Code', width: 140, render: (row) => row.node.code },
-    { key: 'kind', label: 'Level', width: 120, render: (row) => KIND_LABEL[row.kind] },
-    { key: 'counts', label: 'Contains', width: 190 },
-    { key: 'status', label: 'Status', width: 120, render: (row) => (row.kind === 'account' ? <StatusBadge status={row.node.status} /> : '') },
-    {
-      key: 'actions',
-      label: '',
-      align: 'right',
-      render: (row) => (
-        <span className="clients-rowactions">
-          {canWrite && row.kind === 'family_group' ? (
-            <LinkButton size="sm" variant="quiet" to={withReturn('/r/owners/new', { family_group_id: row.node.id })} aria-label={`Add owner to ${row.node.name}`}>
-              Add owner
-            </LinkButton>
-          ) : null}
-          {canWrite && row.kind === 'owner' ? (
-            <LinkButton size="sm" variant="quiet" to={withReturn('/r/accounts/new', { owner_id: row.node.id })} aria-label={`Add account for ${row.node.name}`}>
-              Add account
-            </LinkButton>
-          ) : null}
-          <Button size="sm" variant="quiet" onClick={() => applyCoverage(row)} aria-label={`Use ${row.node.name} as coverage`}>
-            Use as coverage
-          </Button>
-        </span>
-      ),
-    },
+    { key: 'code', label: 'Code', width: 130, mono: true, render: (row) => row.node.code },
+    { key: 'counts', label: 'Contains', width: 200, className: 'clients-tree__counts', render: (row) => row.counts },
+    { key: 'status', label: 'Status', width: 130, render: (row) => (row.kind === 'account' ? <StatusBadge status={row.node.status} /> : '') },
   ];
 
   const data = tree.data;
+  const addGroup = (
+    <LinkButton to={withReturn('/r/family-groups/new')} variant="primary" icon={Plus}>
+      Add family group
+    </LinkButton>
+  );
   return (
     <>
       <PageHeader
@@ -137,32 +173,40 @@ export function ClientDirectory() {
         actions={
           canWrite ? (
             <>
-              <LinkButton to={withReturn('/r/accounts/new')}>Add account</LinkButton>
-              <LinkButton to={withReturn('/r/owners/new')}>Add owner</LinkButton>
-              <LinkButton to={withReturn('/r/family-groups/new')} variant="primary">
-                Add family group
+              <LinkButton to={withReturn('/r/owners/new')} icon={UserPlus}>
+                Add owner
               </LinkButton>
+              <LinkButton to={withReturn('/r/accounts/new')} icon={Briefcase}>
+                Add account
+              </LinkButton>
+              {addGroup}
             </>
           ) : null
         }
       />
-      <Toolbar>
-        <TextInput type="search" className="clients-search" aria-label="Search clients" placeholder="Search by code or name" value={q} onChange={setQ} />
-        {data ? (
-          <span className="muted">
-            {plural(groups.length, 'family group', 'family groups')}, {plural(data.account_count ?? 0, 'account', 'accounts')}
-          </span>
-        ) : null}
-        <ToolbarSpacer />
-        <Button variant="quiet" size="sm" onClick={() => setCollapsed(new Set())}>
-          Expand all
-        </Button>
-        <Button variant="quiet" size="sm" onClick={collapseAll}>
-          Collapse all
-        </Button>
-      </Toolbar>
-      {data?.truncated ? <p className="clients-note">Only the first 200 accounts are shown. Search by code or name to narrow the list.</p> : null}
+      <Summary data={whole.data} loading={whole.isPending} />
+      <FilterBar
+        aria-label="Search and tree controls"
+        actions={
+          <>
+            <Button variant="ghost" size="sm" icon={ChevronsUpDown} onClick={() => setCollapsed(new Set())}>
+              Expand all
+            </Button>
+            <Button variant="ghost" size="sm" icon={ChevronsDownUp} onClick={collapseAll}>
+              Collapse all
+            </Button>
+          </>
+        }
+      >
+        <SearchInput className="clients-search" aria-label="Search clients" placeholder="Search by code or name" value={q} onChange={setQ} />
+      </FilterBar>
+      {data?.truncated ? (
+        <Banner tone="info" className="clients-banner">
+          Only the first 200 accounts are shown. Search by code or name to narrow the list.
+        </Banner>
+      ) : null}
       <DataTable
+        caption="Client directory"
         columns={columns}
         rows={rows}
         rowKey="key"
@@ -171,10 +215,24 @@ export function ClientDirectory() {
         onRetry={tree.refetch}
         onRowClick={open}
         maxHeight="none"
+        rowActions={(row) => (
+          <>
+            {canWrite && row.kind === 'family_group' ? <IconButton icon={UserPlus} size="sm" to={withReturn('/r/owners/new', { family_group_id: row.node.id })} label={`Add owner to ${row.node.name}`} /> : null}
+            {canWrite && row.kind === 'owner' ? <IconButton icon={Plus} size="sm" to={withReturn('/r/accounts/new', { owner_id: row.node.id })} label={`Add account for ${row.node.name}`} /> : null}
+            <IconButton icon={Crosshair} size="sm" onClick={() => applyCoverage(row)} label={`Use ${row.node.name} as coverage`} />
+          </>
+        )}
+        footer={
+          data && rows.length ? (
+            <span className="clients-tree__foot">
+              {plural(groups.length, 'family group', 'family groups')}, {plural(data.account_count ?? 0, 'account', 'accounts')}
+            </span>
+          ) : null
+        }
         empty={
           term
-            ? { title: `Nothing matches "${term}"`, description: 'Check the spelling, or search by the code instead of the name.' }
-            : { title: 'No clients yet', description: 'Start with a family group, then add its owners and their accounts.' }
+            ? { icon: SearchX, title: `Nothing matches "${term}"`, description: 'Check the spelling, or search by the code instead of the name.' }
+            : { icon: Users, title: 'No clients yet', description: 'Start with a family group, then add its owners and their accounts.', action: canWrite ? addGroup : undefined }
         }
       />
     </>

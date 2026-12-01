@@ -4,7 +4,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatQty, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Field, NumberInput, PageHeader, Pagination, Select, Tabs, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { CircleCheck, SearchX } from 'lucide-react';
+import { Badge, Banner, Button, DataTable, DateInput, FilterBar, FilterChip, FormActions, NumberInput, PageHeader, Pagination, SearchInput, Tabs, useToast } from '../../ui';
 import { FAMILIES, familyLabel } from './families.js';
 import { price4 } from './SecuritySearch.jsx';
 import { sameDecimal, useDebounced, WRITE_ROLES } from './util.js';
@@ -93,59 +94,73 @@ export function PriceEntry() {
   });
 
   const columns = [
-    { key: 'code', label: 'Code', width: 140, render: (row) => <Link to={`/securities/${row.id}?tab=prices`}>{row.code}</Link> },
+    { key: 'code', label: 'Code', width: 150, mono: true, render: (row) => <Link to={`/securities/${row.id}?tab=prices`}>{row.code}</Link> },
     { key: 'name', label: 'Name' },
-    { key: 'family', label: 'Type', width: 130, format: familyLabel },
+    { key: 'family', label: 'Type', width: 140, format: (v) => (v ? <Badge>{familyLabel(v)}</Badge> : '—') },
     { key: 'price', label: 'Last price', align: 'right', width: 120, format: price4 },
     { key: 'price_date', label: 'Last price date', width: 130, format: 'date' },
-    ...(tab === 'missing' ? [{ key: 'days_stale', label: 'Days old', align: 'right', width: 90, format: (v) => (v === null || v === undefined ? 'Never priced' : formatQty(v, { maxDecimals: 0 })) }] : []),
+    ...(tab === 'missing'
+      ? [{ key: 'days_stale', label: 'Days old', align: 'right', width: 110, format: (v) => (v === null || v === undefined ? <Badge tone="warning">Never priced</Badge> : formatQty(v, { maxDecimals: 0 })) }]
+      : []),
     ...(canWrite
       ? [
           {
             key: 'new_price',
             label: `Price on ${formatDate(date)}`,
             align: 'right',
-            width: 200,
-            render: (row) => (
-              <span className="securities-pricecell">
-                <NumberInput
-                  aria-label={`New price for ${row.code}`}
-                  invalid={Boolean(rowErrors[row.id])}
-                  className="securities-pricecell__input"
-                  value={drafts[row.id] ?? ''}
-                  onChange={(value) => setDraft(row, value)}
-                  allowNegative={false}
-                  disabled={save.isPending}
-                />
-                {rowErrors[row.id] ? (
-                  <span className="securities-pricecell__error" role="alert">
-                    {rowErrors[row.id]}
-                  </span>
-                ) : null}
-              </span>
-            ),
+            width: 190,
+            className: 'securities-pricecell',
+            render: (row) => {
+              const dirty = isChanged(row, drafts[row.id], date);
+              return (
+                <span className={`securities-price${dirty ? ' is-changed' : ''}${rowErrors[row.id] ? ' is-error' : ''}`}>
+                  <NumberInput
+                    aria-label={`New price for ${row.code}`}
+                    invalid={Boolean(rowErrors[row.id])}
+                    className="securities-price__input"
+                    placeholder={row.price_date === date && row.price ? price4(row.price) : ''}
+                    value={drafts[row.id] ?? ''}
+                    onChange={(value) => setDraft(row, value)}
+                    allowNegative={false}
+                    disabled={save.isPending}
+                  />
+                  {rowErrors[row.id] ? (
+                    <span className="securities-price__error" role="alert">
+                      {rowErrors[row.id]}
+                    </span>
+                  ) : null}
+                </span>
+              );
+            },
           },
         ]
       : []),
   ];
 
   const missingCount = missing.data?.rows?.length;
+  const filtered = Boolean(term || family);
+  const discard = () => {
+    setDrafts({});
+    setRowErrors({});
+  };
   return (
     <>
-      <PageHeader
-        title="Price entry"
-        description="Type the closing price or NAV for the date. Only the rows you change are saved."
-        actions={
-          canWrite ? (
-            <Button variant="primary" onClick={() => save.mutate(changed)} disabled={!changed.length || !date} busy={save.isPending}>
-              {changed.length ? `Save prices (${changed.length})` : 'Save prices'}
-            </Button>
-          ) : null
-        }
-      />
-      <Toolbar>
-        <Field label="Price date" className="securities-datefield">
+      <PageHeader title="Price entry" description="Type the closing price or NAV for the date. Only the rows you change are saved.">
+        <Tabs
+          label="Securities to price"
+          value={tab}
+          onChange={(next) => setSearchParams(next === 'missing' ? { tab: 'missing' } : {}, { replace: true })}
+          tabs={[
+            { id: 'all', label: 'All securities' },
+            { id: 'missing', label: 'Missing prices', count: missingCount },
+          ]}
+        />
+      </PageHeader>
+      <FilterBar aria-label="Price date and filters" onClear={family ? () => { setFamily(''); setPage(1); } : undefined}>
+        <label className="securities-datepick">
+          <span className="securities-datepick__label">Price date</span>
           <DateInput
+            className="securities-datepick__input"
             value={date}
             max={today()}
             onChange={(value) => {
@@ -155,60 +170,60 @@ export function PriceEntry() {
               setSummary(null);
             }}
           />
-        </Field>
-        <TextInput type="search" className="securities-search" aria-label="Search securities" placeholder="Code, name or ISIN" value={q} onChange={(value) => { setQ(value); setPage(1); }} />
-        <Select aria-label="Filter by family" placeholder="Family: any" value={family} onChange={(value) => { setFamily(value); setPage(1); }} options={FAMILIES} />
-        <ToolbarSpacer />
-        {changed.length ? (
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() => {
-              setDrafts({});
-              setRowErrors({});
-            }}
-          >
-            Clear typed prices
-          </Button>
-        ) : null}
-      </Toolbar>
-      <Tabs
-        label="Securities to price"
-        value={tab}
-        onChange={(next) => setSearchParams(next === 'missing' ? { tab: 'missing' } : {}, { replace: true })}
-        tabs={[
-          { id: 'all', label: 'All securities' },
-          { id: 'missing', label: 'Missing prices', count: missingCount },
-        ]}
-      />
+        </label>
+        <SearchInput className="securities-search" aria-label="Search securities" placeholder="Code, name or ISIN" value={q} onChange={(value) => { setQ(value); setPage(1); }} />
+        <FilterChip label="Type" value={family} onChange={(value) => { setFamily(value); setPage(1); }} options={FAMILIES} />
+      </FilterBar>
       {summary ? (
-        <p className="securities-note" role="status">
+        <Banner tone={summary.failed ? 'warning' : 'success'} role="status" className="securities-banner" onDismiss={() => setSummary(null)}>
           {summary.saved} saved for {formatDate(summary.date)}.{summary.failed ? ` ${summary.failed} not saved; correct the marked rows and save again.` : ''}
-        </p>
-      ) : null}
-      {tab === 'missing' && missing.data ? (
-        <p className="muted securities-foot">
-          Active securities with no price on {formatDate(missing.data.date)} or in the {missing.data.stale_after_days} days before it.
-        </p>
+        </Banner>
       ) : null}
       <DataTable
+        caption={tab === 'missing' ? 'Securities with a missing price' : 'Securities to price'}
+        className="securities-pricegrid"
         columns={columns}
         rows={rows}
         loading={active.isPending}
         error={active.error}
         onRetry={active.refetch}
         maxHeight="none"
+        footer={
+          tab === 'all' ? (
+            <Pagination page={page} pageSize={pageSize} total={search.data?.total} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
+          ) : missing.data ? (
+            <span className="securities-foot">
+              Active securities with no price on {formatDate(missing.data.date)} or in the {missing.data.stale_after_days} days before it.
+            </span>
+          ) : null
+        }
         empty={
-          tab === 'missing'
-            ? { title: 'No prices are missing', description: `Every active security has a price within ${missing.data?.stale_after_days ?? 5} days of this date.` }
-            : { title: 'No security matches', description: 'Check the spelling, try the ISIN, or clear the family filter.' }
+          tab === 'missing' && !filtered
+            ? { icon: CircleCheck, title: 'No prices are missing', description: `Every active security has a price within ${missing.data?.stale_after_days ?? 5} days of this date.` }
+            : { icon: SearchX, title: 'No security matches', description: 'Check the spelling, try the ISIN, or clear the type filter.' }
         }
       />
-      {tab === 'all' ? (
-        <>
-          <Pagination page={page} pageSize={pageSize} total={search.data?.total} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
-          {changed.length ? <p className="muted securities-foot">The prices you have typed are kept while you search and change pages.</p> : null}
-        </>
+      {canWrite ? (
+        <FormActions
+          wide
+          start={
+            changed.length ? (
+              <span className="securities-savebar is-dirty">
+                <span className="securities-savebar__dot" aria-hidden="true" />
+                {changed.length === 1 ? '1 changed price' : `${changed.length} changed prices`} for {formatDate(date)}. They are kept while you search and change pages.
+              </span>
+            ) : (
+              <span className="securities-savebar">No unsaved prices</span>
+            )
+          }
+        >
+          <Button variant="ghost" onClick={discard} disabled={!changed.length || save.isPending}>
+            Discard changes
+          </Button>
+          <Button variant="primary" onClick={() => save.mutate(changed)} disabled={!changed.length || !date} busy={save.isPending}>
+            {changed.length ? `Save prices (${changed.length})` : 'Save prices'}
+          </Button>
+        </FormActions>
       ) : null}
     </>
   );

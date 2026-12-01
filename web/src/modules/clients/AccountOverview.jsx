@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useResourceMeta } from '../../crud/useResourceMeta.js';
 import { formatDate, formatMoney, formatPct } from '../../lib/format.js';
-import { KeyValue, LinkButton } from '../../ui';
+import { KeyValue } from '../../ui';
 import { optionLabel } from './util.js';
 
 const ADDRESS_ORDER = ['line1', 'line2', 'line3', 'street', 'area', 'city', 'district', 'state', 'postal_code', 'pincode', 'country'];
@@ -24,17 +24,8 @@ function Address({ value }) {
   );
 }
 
-function Group({ title, items, columns = 3 }) {
-  return (
-    <section aria-label={title}>
-      <h2>{title}</h2>
-      <KeyValue columns={columns} items={items} />
-    </section>
-  );
-}
-
-/** The Overview tab: the account's own fields, grouped. Editing happens on the generic account form. */
-export function AccountOverview({ account, canWrite }) {
+/** The Overview tab: the account's own fields in cards. Editing happens on the generic account form ("Edit details" in the header). */
+export function AccountOverview({ account }) {
   const { resource } = useResourceMeta('accounts');
   const pick = (field) => optionLabel(resource, field, account[field]);
   const here = `/clients/accounts/${account.id}`;
@@ -43,11 +34,13 @@ export function AccountOverview({ account, canWrite }) {
   const hasAddress = (v) => v && (typeof v === 'string' ? v.trim() : Object.values(v).some((part) => part !== null && String(part).trim() !== ''));
 
   return (
-    <div className="stack-lg">
-      <Group
+    <div className="clients-detailgrid">
+      <KeyValue
+        card
         title="Identity"
+        columns={2}
         items={[
-          { label: 'Account code', value: account.code },
+          { label: 'Account code', value: account.code, mono: true },
           { label: 'Account name', value: account.name },
           { label: 'Owner', value: <Link to={`/r/owners/${account.owner_id}?return_to=${here}`}>{account.owner_name}</Link> },
           { label: 'Family group', value: <Link to={`/r/family-groups/${account.family_group_id}?return_to=${here}`}>{account.family_group_name}</Link> },
@@ -59,8 +52,10 @@ export function AccountOverview({ account, canWrite }) {
           { label: 'Closed on', value: formatDate(account.closed_date), hidden: !account.closed_date },
         ]}
       />
-      <Group
-        title="Service type and strategy"
+      <KeyValue
+        card
+        title="Service and strategy"
+        columns={2}
         items={[
           { label: 'Service type', value: pick('service_type') },
           { label: 'Strategy', value: account.strategy_name ? `${account.strategy_name} (${account.strategy_code})` : null },
@@ -71,41 +66,42 @@ export function AccountOverview({ account, canWrite }) {
           { label: 'Net worth', value: account.net_worth ? formatMoney(account.net_worth) : null },
         ]}
       />
-      <Group
+      <KeyValue
+        card
         title="Tax and lot method"
+        columns={2}
         items={[
           { label: 'Taxable', value: yesNo(account.taxable) },
           { label: 'Residency', value: pick('residency') },
           { label: 'Tax-lot method', value: pick('lot_method') },
           { label: 'Default treatment of inflows', value: pick('default_capital_treatment') },
           { label: 'KYC status', value: pick('kyc_status') },
-          { label: 'KYC reference', value: account.kyc_ref },
+          { label: 'KYC reference', value: account.kyc_ref, mono: Boolean(account.kyc_ref) },
         ]}
       />
-      <Group
+      <KeyValue
+        card
         title="Distributor"
+        columns={2}
         items={[
           { label: 'Distributor', value: account.distributor_name ? `${account.distributor_name} (${account.distributor_code})` : null },
           { label: 'Distributor share of fees', value: account.distributor_share_pct ? formatPct(account.distributor_share_pct) : null },
           { label: 'Share reports with distributor', value: yesNo(account.share_reports_with_distributor) },
         ]}
       />
-      <Group
+      <KeyValue
+        card
         title="Contact and addresses"
         columns={2}
+        className="clients-detailgrid__wide"
         items={[
           { label: 'Email', value: account.email },
           { label: 'Phone', value: account.phone },
           { label: 'Address', value: hasAddress(account.address) ? address : null },
           { label: 'Mailing address', value: hasAddress(account.mailing_address) ? mailing : null },
-          { label: 'Notes', value: account.notes, hidden: !account.notes },
+          { label: 'Notes', value: account.notes, hidden: !account.notes, span: 2 },
         ]}
       />
-      {canWrite ? (
-        <div>
-          <LinkButton to={`/r/accounts/${account.id}?return_to=${here}`}>Edit details</LinkButton>
-        </div>
-      ) : null}
     </div>
   );
 }

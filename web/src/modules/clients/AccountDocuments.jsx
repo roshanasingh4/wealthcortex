@@ -2,7 +2,8 @@ import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { formatQty, humanize } from '../../lib/format.js';
-import { Button, ConfirmDialog, DataTable, Field, Select, useFieldProps, useToast } from '../../ui';
+import { Download, FileText, Trash2, Upload } from 'lucide-react';
+import { Button, Card, ConfirmDialog, DataTable, Field, IconButton, Select, useFieldProps, useToast } from '../../ui';
 
 const KINDS = ['kyc', 'agreement', 'signature', 'tax', 'statement', 'other'].map((value) => ({ value, label: value === 'kyc' ? 'KYC' : humanize(value) }));
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -85,48 +86,50 @@ export function AccountDocuments({ account, canWrite }) {
   return (
     <div className="stack">
       {canWrite ? (
-        <form className="clients-upload" onSubmit={submit} noValidate>
-          <Field label="File" help="At most 5 MB." error={fileError}>
-            <FileInput inputRef={fileInput} onChange={choose} />
-          </Field>
-          <Field label="Kind">
-            <Select value={kind} onChange={setKind} options={KINDS} />
-          </Field>
-          <Button type="submit" busy={upload.isPending}>
-            Upload document
-          </Button>
-        </form>
+        <Card title="Upload a document" description="Agreements, KYC papers, signatures and statements. At most 5 MB each.">
+          <form className="clients-upload" onSubmit={submit} noValidate>
+            <Field label="File" error={fileError} className="clients-upload__filefield">
+              <FileInput inputRef={fileInput} onChange={choose} />
+            </Field>
+            <Field label="Kind" className="clients-upload__kind">
+              <Select value={kind} onChange={setKind} options={KINDS} />
+            </Field>
+            <Button type="submit" icon={Upload} busy={upload.isPending} className="clients-upload__submit">
+              Upload document
+            </Button>
+          </form>
+        </Card>
       ) : null}
       <DataTable
+        caption="Documents"
         columns={[
-          { key: 'file_name', label: 'File' },
-          { key: 'kind', label: 'Kind', width: 140, format: (v) => KINDS.find((k) => k.value === v)?.label || humanize(v) },
-          { key: 'size', label: 'Size', align: 'right', width: 110, format: fileSize },
-          { key: 'created_at', label: 'Uploaded', format: 'datetime', width: 180 },
           {
-            key: 'actions',
-            label: '',
-            align: 'right',
+            key: 'file_name',
+            label: 'File',
             render: (doc) => (
-              <span className="clients-rowactions">
-                <Button size="sm" variant="quiet" onClick={() => fetchFile(doc)} aria-label={`Download ${doc.file_name}`}>
-                  Download
-                </Button>
-                {canWrite ? (
-                  <Button size="sm" variant="quiet" onClick={() => setDeleting(doc)} aria-label={`Delete ${doc.file_name}`}>
-                    Delete
-                  </Button>
-                ) : null}
+              <span className="clients-file">
+                <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
+                {doc.file_name}
               </span>
             ),
           },
+          { key: 'kind', label: 'Kind', width: 140, format: (v) => KINDS.find((k) => k.value === v)?.label || humanize(v) },
+          { key: 'size', label: 'Size', align: 'right', width: 110, format: fileSize },
+          { key: 'created_at', label: 'Uploaded', format: 'datetime', width: 180 },
         ]}
         rows={documents.data}
         loading={documents.isPending}
         error={documents.error}
         onRetry={documents.refetch}
         maxHeight="none"
-        empty={{ title: 'No documents stored', description: canWrite ? 'Choose a file above and upload it.' : undefined }}
+        skeletonRows={3}
+        rowActions={(doc) => (
+          <>
+            <IconButton icon={Download} size="sm" onClick={() => fetchFile(doc)} label={`Download ${doc.file_name}`} />
+            {canWrite ? <IconButton icon={Trash2} size="sm" onClick={() => setDeleting(doc)} label={`Delete ${doc.file_name}`} /> : null}
+          </>
+        )}
+        empty={{ icon: FileText, title: 'No documents stored', description: canWrite ? 'Choose a file above and upload it.' : 'Files kept against this account appear here.' }}
       />
       <ConfirmDialog
         open={Boolean(deleting)}

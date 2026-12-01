@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Shapes } from 'lucide-react';
 import { initialValues, ResourceControl, toPayload } from '../../crud/ResourceForm.jsx';
 import { useResourceMeta } from '../../crud/useResourceMeta.js';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { Button, ErrorState, Field, FormGrid, PageHeader, Select, Spinner, useToast } from '../../ui';
+import { Banner, Button, EmptyState, ErrorState, Field, FormActions, FormSection, LinkButton, PageHeader, Select, SkeletonText, useToast } from '../../ui';
 import { ALL_TERM_FIELDS, COMMON_FIELDS, derivativeKinds, familyLabel, termGroupsFor } from './families.js';
 import './securities.css';
 
@@ -97,14 +98,19 @@ export function SecurityForm() {
     },
   });
 
-  const back = isNew ? { to: '/securities', label: 'security search' } : { to: `/securities/${id}`, label: 'the security' };
+  const back = isNew ? { to: '/securities', label: 'securities' } : { to: `/securities/${id}`, label: 'the security' };
   const title = isNew ? 'New security' : row ? `Edit ${row.name}` : 'Edit security';
 
   if (meta.isLoading || types.isPending || (!isNew && existing.isPending)) {
     return (
       <>
         <PageHeader title={title} back={back} />
-        <Spinner label="Loading form" />
+        <span className="visually-hidden" role="status">
+          Loading form
+        </span>
+        <FormSection title="Type" columns={0} aria-hidden="true">
+          <SkeletonText lines={3} />
+        </FormSection>
       </>
     );
   }
@@ -165,71 +171,81 @@ export function SecurityForm() {
   const typeOptions = (types.data?.rows || []).map((t) => ({ value: String(t.id), label: `${t.name} (${familyLabel(t.family)})` }));
   const subtypeOptions = (subtypes.data?.rows || []).map((s) => ({ value: String(s.id), label: s.name }));
 
+  const GROUP_HELP = {
+    debt: 'Coupon and redemption. The schedule of dates is kept on the security page.',
+    discounted: 'Issued below its redemption value and repaid at maturity.',
+    future: 'What the contract is on, and when it expires.',
+    option: 'What the contract is on, its strike and when it expires.',
+    fund: 'The plan and the option of the scheme.',
+  };
+
   return (
     <>
       <PageHeader title={title} back={back} description="Choose the type first. It decides which terms the security needs." />
+      {!canWrite ? (
+        <Banner tone="neutral" className="securities-banner">
+          Your role can view securities but not change them.
+        </Banner>
+      ) : null}
       {failure ? (
-        <div className="securities-alert" role="alert">
-          <strong>The security was not saved.</strong> {failure.message}
+        <Banner tone="error" title="The security was not saved." className="securities-banner">
+          {failure.message}
           {failure.loose.length ? (
-            <ul>
+            <ul className="securities-banner__list">
               {failure.loose.map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
           ) : null}
-        </div>
+        </Banner>
       ) : null}
-      <form onSubmit={submit} noValidate className="securities-form">
-        <section aria-label="Type">
-          <h2>Type</h2>
-          <FormGrid columns={2}>
-            <Field label="Security type" required={!disabled} error={errors.security_type_id}>
-              <Select
-                value={typeId}
-                onChange={(value) => {
-                  setTypeId(value);
-                  setSubtypeId('');
-                  setErrors((current) => ({ ...current, security_type_id: undefined, security_subtype_id: undefined }));
-                }}
-                options={typeOptions}
-                placeholder="Choose one"
-                disabled={disabled}
-              />
-            </Field>
-            <Field label="Detailed type" error={errors.security_subtype_id} help={typeId && subtypes.data && !subtypeOptions.length ? 'This type has no detailed types.' : undefined}>
-              <Select value={subtypeId} onChange={setSubtypeId} options={subtypeOptions} placeholder={typeId ? 'None' : 'Choose a security type first'} disabled={disabled || !typeId} />
-            </Field>
-          </FormGrid>
-        </section>
+      <form id="securities-form" onSubmit={submit} noValidate>
+        <FormSection title="Type" description="The family of the type decides which terms are asked for below." aria-label="Type">
+          <Field label="Security type" required={!disabled} error={errors.security_type_id}>
+            <Select
+              value={typeId}
+              onChange={(value) => {
+                setTypeId(value);
+                setSubtypeId('');
+                setErrors((current) => ({ ...current, security_type_id: undefined, security_subtype_id: undefined }));
+              }}
+              options={typeOptions}
+              placeholder="Choose one"
+              disabled={disabled}
+            />
+          </Field>
+          <Field label="Detailed type" error={errors.security_subtype_id} help={typeId && subtypes.data && !subtypeOptions.length ? 'This type has no detailed types.' : undefined}>
+            <Select value={subtypeId} onChange={setSubtypeId} options={subtypeOptions} placeholder={typeId ? 'None' : 'Choose a security type first'} disabled={disabled || !typeId} />
+          </Field>
+        </FormSection>
 
         {family ? (
           <>
-            <section aria-label="Details">
-              <h2>Details</h2>
-              <FormGrid columns={2}>{COMMON_FIELDS.map(renderField)}</FormGrid>
-            </section>
+            <FormSection title="Details" description="How the security is identified, issued and traded." aria-label="Details">
+              {COMMON_FIELDS.map(renderField)}
+            </FormSection>
             {groups.map((group) => (
-              <section key={group.key} aria-label={group.title}>
-                <h2>{group.title}</h2>
-                <FormGrid columns={2}>{group.fields.map(renderField)}</FormGrid>
-              </section>
+              <FormSection key={group.key} title={group.title} description={GROUP_HELP[group.key]} aria-label={group.title}>
+                {group.fields.map(renderField)}
+              </FormSection>
             ))}
           </>
         ) : (
-          <p className="muted">The rest of the form appears once a security type is chosen.</p>
+          <FormSection columns={0}>
+            <EmptyState compact icon={Shapes} title="Choose a security type" description="The rest of the form appears once a type is chosen." />
+          </FormSection>
         )}
-
-        <div className="securities-form__actions">
-          {canWrite ? (
-            <Button type="submit" variant="primary" busy={save.isPending}>
-              Save security
-            </Button>
-          ) : null}
-          <Link to={back.to}>{canWrite ? 'Cancel' : 'Back'}</Link>
-        </div>
-        {!canWrite ? <p className="muted">Your role can view securities but not change them.</p> : null}
       </form>
+      <FormActions>
+        <LinkButton to={back.to} variant="ghost">
+          {canWrite ? 'Cancel' : 'Back'}
+        </LinkButton>
+        {canWrite ? (
+          <Button type="submit" form="securities-form" variant="primary" busy={save.isPending}>
+            Save security
+          </Button>
+        ) : null}
+      </FormActions>
     </>
   );
 }

@@ -57,6 +57,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('AccountPage', () => {
   it('shows the header, badges and only the lifecycle actions the status allows', async () => {
+    const user = userEvent.setup();
     mockFetch({ 'GET /api/meta/resources': meta, 'GET /api/accounts/5/full': account() });
     renderPage();
 
@@ -64,9 +65,12 @@ describe('AccountPage', () => {
     expect(screen.getByText('Active')).toBeInTheDocument();
     expect(screen.getByText('Approved')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Suspend' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Activate' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
+    // Closing sits in the overflow menu, with nothing else from the lifecycle beside it.
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Close account' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Activate|Reopen|Suspend/ })).not.toBeInTheDocument();
     expect(await screen.findByText('Non-discretionary')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Edit details' })).toHaveAttribute('href', '/r/accounts/5?return_to=/clients/accounts/5');
   });
@@ -75,8 +79,11 @@ describe('AccountPage', () => {
     mockFetch({ 'GET /api/meta/resources': meta, 'GET /api/accounts/5/full': account() });
     renderPage(undefined, { id: 3, login: 'view', name: 'Test viewer', roles: ['viewer'] });
 
+    const user = userEvent.setup();
     await screen.findByRole('heading', { name: 'Sample growth account' });
     expect(screen.queryByRole('button', { name: 'Suspend' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.queryByRole('menuitem', { name: 'Close account' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Edit details' })).not.toBeInTheDocument();
   });
 
@@ -118,7 +125,8 @@ describe('AccountPage', () => {
     });
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Close' }));
+    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close account' }));
     const dialog = screen.getByRole('dialog', { name: 'Close account' });
     await user.click(within(dialog).getByRole('button', { name: 'Close account' }));
 

@@ -6,8 +6,33 @@ import { useApproval } from '../../crud/useApproval.jsx';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { formatPct, today } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Dialog, ErrorState, Field, PageHeader, Spinner, StatusBadge, Tabs, Textarea, useToast } from '../../ui';
+import { useFirmContext } from '../../lib/firm.jsx';
+import { formatDate, formatMoney, formatPct, today } from '../../lib/format.js';
+import { Banknote, CirclePause, CirclePlay, Crosshair, History, Lock, MoreHorizontal, Pencil, RotateCcw, Star, TrendingUp, Wallet } from 'lucide-react';
+import {
+  Avatar,
+  Banner,
+  Button,
+  DataTable,
+  DateInput,
+  Dialog,
+  DropdownMenu,
+  ErrorState,
+  Field,
+  IconButton,
+  LinkButton,
+  MenuItem,
+  MenuSeparator,
+  MetricCard,
+  MetricRow,
+  PageHeader,
+  Skeleton,
+  SkeletonText,
+  StatusBadge,
+  Tabs,
+  Textarea,
+  useToast,
+} from '../../ui';
 import { AccountCommitments } from './AccountCommitments.jsx';
 import { AccountDocuments } from './AccountDocuments.jsx';
 import { AccountOverview } from './AccountOverview.jsx';
@@ -23,10 +48,10 @@ const LIFECYCLE = {
   closed: ['reopen'],
 };
 const ACTIONS = {
-  activate: { button: 'Activate', title: 'Activate account', confirm: 'Activate account', done: 'Account activated', help: 'The account becomes active from this date.' },
-  suspend: { button: 'Suspend', title: 'Suspend account', confirm: 'Suspend account', done: 'Account suspended', help: 'No new transactions are accepted while the account is suspended.' },
-  close: { button: 'Close', title: 'Close account', confirm: 'Close account', done: 'Account closed', help: 'The account must have nothing left in it. It can be reopened later.', destructive: true },
-  reopen: { button: 'Reopen', title: 'Reopen account', confirm: 'Reopen account', done: 'Account reopened', help: 'The account becomes active again and its closing date is cleared.' },
+  activate: { icon: CirclePlay, button: 'Activate', title: 'Activate account', confirm: 'Activate account', done: 'Account activated', help: 'The account becomes active from this date.' },
+  suspend: { icon: CirclePause, button: 'Suspend', title: 'Suspend account', confirm: 'Suspend account', done: 'Account suspended', help: 'No new transactions are accepted while the account is suspended.' },
+  close: { icon: Lock, button: 'Close', title: 'Close account', confirm: 'Close account', done: 'Account closed', help: 'The account must have nothing left in it. It can be reopened later.', destructive: true },
+  reopen: { icon: RotateCcw, button: 'Reopen', title: 'Reopen account', confirm: 'Reopen account', done: 'Account reopened', help: 'The account becomes active again and its closing date is cleared.' },
 };
 
 function LifecycleDialog({ account, action, onClose, onDone }) {
@@ -66,29 +91,25 @@ function LifecycleDialog({ account, action, onClose, onDone }) {
       open
       onClose={onClose}
       title={text.title}
+      description={text.help}
       size="sm"
       footer={
         <>
-          <Button onClick={onClose} disabled={change.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={change.isPending}>
             Cancel
           </Button>
-          <Button type="submit" form="clients-lifecycle" variant={text.destructive ? 'danger' : 'primary'} busy={change.isPending}>
+          <Button type="submit" form="clients-lifecycle" variant={text.destructive ? 'danger-solid' : 'primary'} busy={change.isPending}>
             {text.confirm}
           </Button>
         </>
       }
     >
       <form id="clients-lifecycle" onSubmit={submit} noValidate className="stack">
-        {failure ? (
-          <p className="clients-alert" role="alert">
-            {failure}
-          </p>
-        ) : null}
-        <p className="muted">{text.help}</p>
+        {failure ? <Banner tone="error">{failure}</Banner> : null}
         <Field label="Effective date" required error={errors.effective_date}>
           <DateInput value={effectiveDate} onChange={setEffectiveDate} />
         </Field>
-        <Field label="Reason" help="Kept in the account's status history." error={errors.reason}>
+        <Field label="Reason" optional help="Kept in the account's status history." error={errors.reason}>
           <Textarea value={reason} onChange={setReason} rows={3} />
         </Field>
       </form>
@@ -121,7 +142,7 @@ function MakeDefault({ resource, row, label, onDone }) {
   });
   if (row.is_default) return null;
   return (
-    <Button size="sm" variant="quiet" busy={set.isPending} onClick={() => set.mutate()}>
+    <Button size="sm" variant="ghost" icon={Star} busy={set.isPending} onClick={() => set.mutate()}>
       Make default
     </Button>
   );
@@ -129,7 +150,7 @@ function MakeDefault({ resource, row, label, onDone }) {
 
 function builtInTabs(canWrite) {
   return [
-    { key: 'overview', label: 'Overview', order: 10, render: ({ account }) => <AccountOverview account={account} canWrite={canWrite} /> },
+    { key: 'overview', label: 'Overview', order: 10, render: ({ account }) => <AccountOverview account={account} /> },
     {
       key: 'holders',
       label: 'Holders and nominees',
@@ -163,6 +184,7 @@ function builtInTabs(canWrite) {
       key: 'bank',
       label: 'Bank and custody',
       order: 30,
+      count: (a) => (a.banks?.length || 0) + (a.custody?.length || 0) + (a.brokers?.length || 0) || undefined,
       render: ({ account, refetch }) => (
         <div className="stack-lg">
           <ChildTable
@@ -191,6 +213,7 @@ function builtInTabs(canWrite) {
       key: 'benchmarks',
       label: 'Benchmarks',
       order: 40,
+      count: (a) => a.benchmarks?.length || undefined,
       render: ({ account, refetch }) => (
         <ChildTable
           resource="account-benchmarks"
@@ -209,8 +232,10 @@ function builtInTabs(canWrite) {
       key: 'history',
       label: 'History',
       order: 70,
+      count: (a) => a.status_history?.length || undefined,
       render: ({ account }) => (
         <DataTable
+          caption="Status history"
           columns={[
             { key: 'effective_date', label: 'Effective date', format: 'date', width: 140 },
             { key: 'status', label: 'Status', format: 'status', width: 140 },
@@ -219,11 +244,66 @@ function builtInTabs(canWrite) {
           ]}
           rows={[...account.status_history].reverse()}
           maxHeight="none"
-          empty={{ title: 'No status changes yet', description: 'Each activation, suspension, closure and reopening is listed here.' }}
+          empty={{ icon: History, title: 'No status changes yet', description: 'Each activation, suspension, closure and reopening is listed here.' }}
         />
       ),
     },
   ];
+}
+
+/** Headline figures from the valuation, as of the latest processed date. Absent when the account has no valuation. */
+function AccountMetrics({ accountId }) {
+  const firm = useFirmContext();
+  const valuation = useQuery({
+    queryKey: ['account', String(accountId), 'valuation'],
+    queryFn: () => api.get('/valuation/accounts', { scope_kind: 'account', scope_id: accountId }),
+    retry: false,
+  });
+  const row = valuation.data?.rows?.[0];
+  if (valuation.error || (!valuation.isPending && !row)) return null;
+  const loading = valuation.isPending;
+  const currency = firm.base_currency || undefined;
+  const whole = (v) => formatMoney(v, { currency, decimals: 0 });
+  const figure = (v) => <span title={formatMoney(v)}>{whole(v)}</span>;
+  const gain = row ? subtractDecimals(row.market_value, row.cost) : null;
+  return (
+    <MetricRow className="clients-metrics">
+      <MetricCard label="Net value" icon={Wallet} loading={loading} value={row ? figure(row.net_value) : null} hint={valuation.data?.as_of ? `as of ${formatDate(valuation.data.as_of)}` : undefined} />
+      <MetricCard label="Market value" loading={loading} value={row ? figure(row.market_value) : null} hint={row ? `cost ${whole(row.cost)}` : undefined} />
+      <MetricCard
+        label="Unrealized gain"
+        icon={TrendingUp}
+        loading={loading}
+        signValue={gain ?? undefined}
+        value={row ? <span title={formatMoney(gain, { sign: true })}>{formatMoney(gain, { currency, decimals: 0, sign: true })}</span> : null}
+        hint="market value less cost"
+      />
+      <MetricCard label="Cash" icon={Banknote} loading={loading} value={row ? figure(row.cash) : null} hint={row ? `accrued ${whole(row.accrued)}` : undefined} />
+    </MetricRow>
+  );
+}
+
+function LoadingAccount() {
+  return (
+    <>
+      <span className="visually-hidden" role="status">
+        Loading account
+      </span>
+      <MetricRow className="clients-metrics">
+        {['Net value', 'Market value', 'Unrealized gain', 'Cash'].map((label) => (
+          <MetricCard key={label} label={label} loading />
+        ))}
+      </MetricRow>
+      <div className="clients-detailgrid" aria-hidden="true">
+        {[0, 1].map((n) => (
+          <div key={n} className="clients-skeletoncard">
+            <Skeleton width={120} height={16} />
+            <SkeletonText lines={5} />
+          </div>
+        ))}
+      </div>
+    </>
+  );
 }
 
 /** One account: its status, lifecycle and everything attached to it. */
@@ -245,12 +325,11 @@ export function AccountPage() {
   };
   const approval = useApproval({ resource: 'accounts', row: account, label: 'Account', onDone: refetch });
 
-  const back = { to: '/clients', label: 'client directory' };
   if (query.isPending) {
     return (
       <>
-        <PageHeader title="Account" back={back} />
-        <Spinner label="Loading account" />
+        <PageHeader title="Account" />
+        <LoadingAccount />
       </>
     );
   }
@@ -258,7 +337,7 @@ export function AccountPage() {
     const missing = query.error.status === 404;
     return (
       <>
-        <PageHeader title="Account" back={back} />
+        <PageHeader title="Account" />
         <ErrorState error={query.error} title={missing ? 'This account no longer exists' : 'The account could not be loaded'} onRetry={missing ? undefined : query.refetch} />
       </>
     );
@@ -268,51 +347,76 @@ export function AccountPage() {
   const wanted = searchParams.get('tab');
   const current = tabs.find((tab) => tab.key === wanted) || tabs[0];
   const allowed = canWrite ? LIFECYCLE[account.status] || [] : [];
+  // Closing is rare and final, so it lives in the menu; the other lifecycle steps are buttons.
+  const shown = allowed.filter((name) => !ACTIONS[name].destructive);
+  const tucked = allowed.filter((name) => ACTIONS[name].destructive);
   const label = `${account.code} - ${account.name}`;
+  const here = `/clients/accounts/${account.id}`;
 
   return (
     <>
       <PageHeader
         title={account.name}
-        back={back}
         description={
-          <>
-            Account {account.code} of <Link to={`/r/owners/${account.owner_id}?return_to=/clients/accounts/${account.id}`}>{account.owner_name}</Link>, {account.family_group_name}
-          </>
+          <span className="clients-headline">
+            <span className="mono">{account.code}</span>
+            <span aria-hidden="true">·</span>
+            <Link to={`/r/owners/${account.owner_id}?return_to=${here}`}>{account.owner_name}</Link>
+            <span aria-hidden="true">·</span>
+            <Link to={`/r/family-groups/${account.family_group_id}?return_to=${here}`}>{account.family_group_name}</Link>
+          </span>
         }
         status={
           <>
+            <span className="clients-headavatar">
+              <Avatar name={account.name} size={32} square />
+            </span>
             <StatusBadge status={account.status} />
             {approval.badge}
           </>
         }
         actions={
           <>
-            <Button
-              variant="quiet"
-              onClick={() => {
-                coverage.setScope('account', account.id, label);
-                toast.success(`Coverage set to ${label}`);
-              }}
-            >
-              Use as coverage
-            </Button>
-            {allowed.map((name) => (
-              <Button key={name} onClick={() => setAction(name)}>
+            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+              <MenuItem
+                icon={Crosshair}
+                onSelect={() => {
+                  coverage.setScope('account', account.id, label);
+                  toast.success(`Coverage set to ${label}`);
+                }}
+              >
+                Use as coverage
+              </MenuItem>
+              {tucked.length ? <MenuSeparator /> : null}
+              {tucked.map((name) => (
+                <MenuItem key={name} icon={ACTIONS[name].icon} danger onSelect={() => setAction(name)}>
+                  {ACTIONS[name].title}
+                </MenuItem>
+              ))}
+            </DropdownMenu>
+            {canWrite ? (
+              <LinkButton to={`/r/accounts/${account.id}?return_to=${here}`} icon={Pencil}>
+                Edit details
+              </LinkButton>
+            ) : null}
+            {shown.map((name) => (
+              <Button key={name} icon={ACTIONS[name].icon} variant={name !== 'suspend' && !approval.canDecide ? 'primary' : 'secondary'} onClick={() => setAction(name)}>
                 {ACTIONS[name].button}
               </Button>
             ))}
             {approval.actions}
           </>
         }
-      />
+      >
+        <Tabs
+          label="Account sections"
+          value={current.key}
+          onChange={(key) => setSearchParams(key === tabs[0].key ? {} : { tab: key }, { replace: true })}
+          tabs={tabs.map((tab) => ({ id: tab.key, label: tab.label, count: tab.count ? tab.count(account) : undefined }))}
+        />
+      </PageHeader>
       {approval.notices}
-      <Tabs
-        label="Account sections"
-        value={current.key}
-        onChange={(key) => setSearchParams(key === tabs[0].key ? {} : { tab: key }, { replace: true })}
-        tabs={tabs.map((tab) => ({ id: tab.key, label: tab.label, count: tab.count ? tab.count(account) : undefined }))}
-      />
+      {current.key === tabs[0].key ? <AccountMetrics accountId={account.id} /> : null}
       <div className="clients-tabpanel" role="tabpanel" aria-label={current.label}>
         {current.render({ account, refetch })}
       </div>

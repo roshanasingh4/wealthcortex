@@ -1,45 +1,70 @@
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useMemo, useState } from 'react';
+import { Area, AreaChart, CartesianGrid, Tooltip as ChartHover, XAxis, YAxis } from 'recharts';
 import { formatDate, formatQty } from '../../lib/format.js';
+import { Card, ChartFrame, ChartTooltip, chartTheme, SegmentedControl } from '../../ui';
+
+const RANGES = [
+  { value: '1m', label: '1M', months: 1 },
+  { value: '3m', label: '3M', months: 3 },
+  { value: '6m', label: '6M', months: 6 },
+  { value: 'all', label: 'All', months: null },
+];
+
+/** 'YYYY-MM-DD' moved back by whole months, clamped to the end of a shorter month. */
+function monthsBefore(date, months) {
+  const [y, m, d] = date.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 - months, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return `${first.getUTCFullYear()}-${String(first.getUTCMonth() + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+
+const shortDate = (d) => formatDate(d).replace(/ \d{4}$/, '');
 
 /**
- * A small line chart of one value over time (prices, benchmark levels).
- * `points` is [{ date: 'YYYY-MM-DD', value: '123.45' }] in any order.
+ * One value over time (prices, benchmark levels) as an area chart in a card, with a
+ * range switch. `points` is [{ date: 'YYYY-MM-DD', value: '123.45' }] in any order.
  */
-export function SeriesChart({ points, label }) {
-  const data = [...(points || [])]
-    .filter((p) => p.date && p.value !== null && p.value !== undefined)
-    .sort((a, b) => (a.date < b.date ? -1 : 1))
-    // Plotting needs a pixel position, so this is the one place a decimal becomes a float.
-    .map((p) => ({ date: p.date, value: Number(p.value), exact: p.value }));
+export function SeriesChart({ points, label, title = label, loading = false, decimals = 4 }) {
+  const [range, setRange] = useState('all');
+  const data = useMemo(
+    () =>
+      [...(points || [])]
+        .filter((p) => p.date && p.value !== null && p.value !== undefined)
+        .sort((a, b) => (a.date < b.date ? -1 : 1))
+        // Plotting needs a pixel position, so this is the one place a decimal becomes a float.
+        .map((p) => ({ date: p.date, value: Number(p.value), exact: p.value })),
+    [points],
+  );
 
-  if (data.length < 2) return <p className="muted securities-chart__empty">A chart appears once there are two or more values.</p>;
   // The chart measures itself with ResizeObserver; without it (old browsers, tests) the table still tells the story.
   if (typeof ResizeObserver === 'undefined') return null;
 
+  const months = RANGES.find((r) => r.value === range)?.months;
+  const from = months && data.length ? monthsBefore(data[data.length - 1].date, months) : null;
+  const shown = from ? data.filter((p) => p.date >= from) : data;
+  const t = chartTheme();
+  const spansYears = shown.length > 1 && shown[0].date.slice(0, 4) !== shown[shown.length - 1].date.slice(0, 4);
+
   return (
-    <figure className="securities-chart" aria-label={`${label} from ${formatDate(data[0].date)} to ${formatDate(data[data.length - 1].date)}`}>
-      <ResponsiveContainer width="100%" height={220}>
-        <LineChart data={data} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke="var(--wc-rule)" />
-          <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} minTickGap={48} tick={{ fontSize: 12, fill: 'var(--wc-muted)' }} tickLine={false} axisLine={{ stroke: 'var(--wc-rule-strong)' }} />
-          <YAxis
-            domain={['auto', 'auto']}
-            width={72}
-            tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })}
-            tick={{ fontSize: 12, fill: 'var(--wc-muted)' }}
-            tickLine={false}
-            axisLine={false}
-          />
-          <Tooltip
-            isAnimationActive={false}
-            cursor={{ stroke: 'var(--wc-rule-strong)' }}
-            labelFormatter={(d) => formatDate(d)}
-            formatter={(_value, _name, item) => [formatQty(item.payload.exact, { maxDecimals: 4 }), label]}
-            contentStyle={{ border: '1px solid var(--wc-rule-strong)', borderRadius: 0, background: 'var(--wc-surface)', fontSize: 13, padding: '6px 10px' }}
-          />
-          <Line type="linear" dataKey="value" name={label} stroke="var(--wc-green)" strokeWidth={1.5} dot={data.length <= 30 ? { r: 2, fill: 'var(--wc-green)' } : false} activeDot={{ r: 4 }} isAnimationActive={false} />
-        </LineChart>
-      </ResponsiveContainer>
-    </figure>
+    <Card
+      title={title}
+      description={shown.length > 1 ? `${formatDate(shown[0].date)} to ${formatDate(shown[shown.length - 1].date)}` : undefined}
+      actions={data.length > 1 ? <SegmentedControl size="sm" aria-label="Range" value={range} onChange={setRange} options={RANGES} /> : null}
+    >
+      <ChartFrame
+        height={data.length < 2 && !loading ? 96 : 240}
+        label={shown.length > 1 ? `${label} from ${formatDate(shown[0].date)} to ${formatDate(shown[shown.length - 1].date)}` : label}
+        loading={loading}
+        empty={shown.length < 2 && (data.length < 2 ? 'A chart appears once there are two or more values.' : 'Fewer than two values in this range.')}
+      >
+        <AreaChart data={shown} margin={t.margin}>
+          <CartesianGrid {...t.grid} />
+          <XAxis dataKey="date" {...t.xAxis} minTickGap={56} tickFormatter={(d) => (spansYears ? formatDate(d) : shortDate(d))} />
+          <YAxis {...t.yAxis} width={60} domain={['auto', 'auto']} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })} />
+          <ChartHover {...t.tooltip} content={<ChartTooltip labelFormatter={(d) => formatDate(d)} valueFormatter={(_v, _key, item) => formatQty(item.payload.exact, { maxDecimals: decimals, minDecimals: 2 })} />} />
+          <Area dataKey="value" name={label} {...t.area(0)} />
+        </AreaChart>
+      </ChartFrame>
+    </Card>
   );
 }

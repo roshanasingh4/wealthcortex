@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { formatMoney, today } from '../../lib/format.js';
-import { Button, DateInput, Dialog, Field, FormGrid, NumberInput, useToast } from '../../ui';
+import { Banner, Button, DateInput, Dialog, Field, FormGrid, NumberInput, useToast } from '../../ui';
 import { subtractDecimals } from './util.js';
 
 /**
@@ -53,10 +53,11 @@ export function ReceiptDialog({ payment, onClose, onSaved }) {
       open={Boolean(payment)}
       onClose={onClose}
       title="Record receipt"
-      size="sm"
+      description={payment ? `${formatMoney(balance)} is still due of ${formatMoney(payment.amount_due)}.` : undefined}
+      size="md"
       footer={
         <>
-          <Button onClick={onClose} disabled={receive.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={receive.isPending}>
             Cancel
           </Button>
           <Button type="submit" form="clients-receipt" variant="primary" busy={receive.isPending}>
@@ -66,14 +67,7 @@ export function ReceiptDialog({ payment, onClose, onSaved }) {
       }
     >
       <form id="clients-receipt" onSubmit={submit} noValidate className="stack">
-        {failure ? (
-          <p className="clients-alert" role="alert">
-            {failure}
-          </p>
-        ) : null}
-        <p className="muted">
-          {formatMoney(balance)} is still due of {formatMoney(payment?.amount_due)}.
-        </p>
+        {failure ? <Banner tone="error">{failure}</Banner> : null}
         <FormGrid columns={2}>
           <Field label="Amount received" required error={errors.amount}>
             <NumberInput value={amount} onChange={setAmount} allowNegative={false} />
@@ -87,10 +81,10 @@ export function ReceiptDialog({ payment, onClose, onSaved }) {
   );
 }
 
-/** 'Paid', 'Part paid' or 'Due' for a drawdown payment row. */
+/** 'Paid', 'Part paid' or 'Due' for a drawdown payment row, as props for a StatusBadge. */
 export function paymentState(row) {
   const balance = subtractDecimals(row.amount_due, row.amount_paid);
-  if (/^-|^0$/.test(balance)) return { tone: 'good', label: 'Paid' };
-  if (/[1-9]/.test(String(row.amount_paid))) return { tone: 'neutral', label: 'Part paid' };
-  return { tone: 'neutral', label: 'Due' };
+  if (/^-|^0$/.test(balance)) return { status: 'paid', label: 'Paid' };
+  if (/[1-9]/.test(String(row.amount_paid))) return { status: 'partial', label: 'Part paid' };
+  return { status: 'due', label: 'Due' };
 }

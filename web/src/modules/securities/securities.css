@@ -1,123 +1,201 @@
 .securities-search {
-  width: 280px;
+  width: 300px;
+  max-width: 100%;
 }
 
 .securities-foot {
-  margin-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.securities-tabpanel {
-  margin-top: var(--wc-5);
+.securities-tablefoot {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
 }
 
-.securities-tabpanel h2,
-.securities-form h2 {
-  margin-bottom: var(--wc-2);
+.securities-banner {
+  max-width: var(--content-max);
+  margin-bottom: var(--space-4);
 }
 
-.securities-note {
-  margin: var(--wc-3) 0;
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
-}
-
-.securities-alert {
-  max-width: 760px;
-  margin-bottom: var(--wc-3);
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
-}
-
-.securities-alert ul {
-  margin-top: var(--wc-1);
-  padding-left: var(--wc-4);
+.securities-banner__list {
+  margin-top: var(--space-1);
+  padding-left: var(--space-4);
   list-style: disc;
 }
 
-/* Security form */
-.securities-form {
-  max-width: 760px;
-  padding: var(--wc-5);
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+/* A metric row above other content */
+.securities-metrics {
+  margin-bottom: var(--space-4);
 }
 
-.securities-form > section + section,
-.securities-form > section + p {
-  margin-top: var(--wc-6);
+@media (max-width: 560px) {
+  .securities-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
-.securities-form__actions {
-  display: flex;
+/* Security page */
+.securities-headline {
+  display: inline-flex;
   align-items: center;
-  gap: var(--wc-4);
-  margin-top: var(--wc-6);
-  padding-top: var(--wc-4);
-  border-top: 1px solid var(--wc-rule);
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
 }
 
-/* A one-line add form above a table */
-.securities-inline {
+.securities-detailgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.securities-detailgrid__wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+  .securities-detailgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.securities-skeletoncard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+/* A one-line add form at the top of a card, above its table */
+.securities-addrow {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: var(--wc-3);
-  margin-bottom: var(--wc-3);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 
-.securities-inline > .wc-field {
+.securities-addrow__field {
   width: 170px;
 }
 
-.securities-inline > .securities-inline__wide {
+.securities-addrow__field--wide {
   width: 260px;
 }
 
-.securities-inline > .wc-btn {
-  margin-top: 22px; /* lines the button up with the controls under their labels */
+/* Lines the button up with the controls that sit under a label. */
+.securities-addrow__btn {
+  margin-top: 26px;
 }
 
-/* Price entry grid */
-.securities-datefield {
-  width: 160px;
+@media (max-width: 560px) {
+  .securities-addrow__field,
+  .securities-addrow__field--wide {
+    width: 100%;
+  }
+
+  .securities-addrow__btn {
+    margin-top: 0;
+  }
+}
+
+/* Price entry */
+.securities-datepick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.securities-datepick__label {
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.securities-datepick__input {
+  width: 150px;
 }
 
 .securities-pricecell {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.securities-price {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
+  position: relative;
 }
 
-.securities-pricecell__input {
-  width: 140px;
-  height: var(--wc-control-h-sm);
+.securities-price__input {
+  width: 150px;
+  height: var(--control-h-sm);
   text-align: right;
   font-variant-numeric: tabular-nums lining-nums;
 }
 
-.securities-pricecell__error {
-  max-width: 180px;
-  color: var(--wc-brick);
-  font-size: var(--wc-text-xs);
+/* A changed cell: tinted, with an accent edge and a dot, until it is saved. */
+.securities-price.is-changed .securities-price__input {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  font-weight: 500;
+}
+
+.securities-price.is-changed::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  left: var(--space-2);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.securities-price.is-error .securities-price__input {
+  border-color: var(--negative);
+  background: var(--negative-subtle);
+}
+
+.securities-price.is-error::before {
+  background: var(--negative);
+}
+
+.securities-price__error {
+  max-width: 170px;
+  color: var(--negative);
+  font-size: var(--fs-12);
   text-align: right;
   white-space: normal;
 }
 
-/* Charts */
-.securities-chart {
-  margin: 0;
-  padding: var(--wc-3) var(--wc-3) var(--wc-2);
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+.securities-savebar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
 }
 
-.securities-chart__empty {
-  font-size: var(--wc-text-sm);
+.securities-savebar.is-dirty {
+  color: var(--text);
+}
+
+.securities-savebar__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }

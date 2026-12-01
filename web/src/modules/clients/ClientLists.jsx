@@ -5,7 +5,8 @@ import { useResourceMeta } from '../../crud/useResourceMeta.js';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { Button, Checkbox, ConfirmDialog, DataTable, Dialog, ErrorState, Field, PageHeader, RefPicker, Spinner, TextInput, Toolbar, useToast } from '../../ui';
+import { Briefcase, Crosshair, Globe, ListChecks, Lock, MoreHorizontal, Pencil, Plus, Trash2, UserMinus } from 'lucide-react';
+import { Badge, Banner, Button, Card, Checkbox, ConfirmDialog, DataTable, Dialog, DropdownMenu, ErrorState, Field, IconButton, MenuItem, MenuSeparator, PageHeader, RefPicker, SkeletonTable, TextInput, useToast } from '../../ui';
 import './clients.css';
 
 const FALLBACK_WRITE = ['admin', 'operations', 'relationship_manager', 'fund_manager'];
@@ -67,7 +68,7 @@ function ListDialog({ list, onClose, onSaved }) {
       size="sm"
       footer={
         <>
-          <Button onClick={onClose} disabled={save.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={save.isPending}>
             Cancel
           </Button>
           <Button type="submit" form="clients-list-form" variant="primary" busy={save.isPending}>
@@ -77,19 +78,15 @@ function ListDialog({ list, onClose, onSaved }) {
       }
     >
       <form id="clients-list-form" onSubmit={submit} noValidate className="stack">
-        {failure ? (
-          <p className="clients-alert" role="alert">
-            {failure}
-          </p>
-        ) : null}
+        {failure ? <Banner tone="error">{failure}</Banner> : null}
         <Field label="Name" required error={errors.name}>
           <TextInput value={name} onChange={setName} />
         </Field>
-        <Field label="Description" error={errors.description}>
+        <Field label="Description" optional error={errors.description}>
           <TextInput value={description} onChange={setDescription} />
         </Field>
-        <Field help="A list that is not shared is only for the person who created it.">
-          <Checkbox checked={shared} onChange={setShared} label="Shared with everyone" />
+        <Field>
+          <Checkbox checked={shared} onChange={setShared} label="Shared with everyone" description="A list that is not shared is only for the person who created it." />
         </Field>
       </form>
     </Dialog>
@@ -131,46 +128,31 @@ export function ClientLists() {
     toast.success(`Coverage set to ${list.name}`);
   };
 
+  const newList = canWrite ? (
+    <Button variant="primary" icon={Plus} onClick={() => setEditing({})}>
+      New client list
+    </Button>
+  ) : null;
   return (
     <>
-      <PageHeader
-        title="Client lists"
-        description="Group accounts however you need, then use a list as the coverage for any page or report."
-        actions={
-          canWrite ? (
-            <Button variant="primary" onClick={() => setEditing({})}>
-              New client list
-            </Button>
-          ) : null
-        }
-      />
+      <PageHeader title="Client lists" description="Named sets of accounts to use as the coverage of any page or report." actions={newList} />
       <DataTable
+        caption="Client lists"
         columns={[
-          { key: 'name', label: 'Name' },
-          { key: 'description', label: 'Description' },
-          { key: 'shared', label: 'Shared with everyone', format: 'boolean', width: 170 },
           {
-            key: 'actions',
-            label: '',
-            align: 'right',
+            key: 'name',
+            label: 'Name',
             render: (list) => (
-              <span className="clients-rowactions">
-                <Button size="sm" variant="quiet" onClick={() => applyCoverage(list)} aria-label={`Use ${list.name} as coverage`}>
-                  Use as coverage
-                </Button>
-                {canWrite ? (
-                  <>
-                    <Button size="sm" variant="quiet" onClick={() => setEditing(list)} aria-label={`Rename ${list.name}`}>
-                      Rename
-                    </Button>
-                    <Button size="sm" variant="quiet" onClick={() => setDeleting(list)} aria-label={`Delete ${list.name}`}>
-                      Delete
-                    </Button>
-                  </>
-                ) : null}
+              <span className="clients-listname">
+                <span className="clients-listname__icon" aria-hidden="true">
+                  <ListChecks size={14} strokeWidth={1.75} />
+                </span>
+                {list.name}
               </span>
             ),
           },
+          { key: 'description', label: 'Description', className: 'clients-quietcell' },
+          { key: 'shared', label: 'Visibility', width: 150, render: (list) => <SharedBadge shared={list.shared} /> },
         ]}
         rows={lists.data?.rows}
         loading={lists.isPending}
@@ -178,7 +160,24 @@ export function ClientLists() {
         onRetry={lists.refetch}
         onRowClick={(list) => navigate(`/clients/lists/${list.id}`)}
         maxHeight="none"
-        empty={{ title: 'No client lists yet', description: canWrite ? 'Create a list, then add the accounts that belong in it.' : 'Lists appear here once someone creates them.' }}
+        skeletonRows={4}
+        rowActions={(list) => (
+          <>
+            <IconButton icon={Crosshair} size="sm" onClick={() => applyCoverage(list)} label={`Use ${list.name} as coverage`} />
+            {canWrite ? (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} size="sm" tooltip={false} label={`Actions for ${list.name}`} />}>
+                <MenuItem icon={Pencil} onSelect={() => setEditing(list)}>
+                  Rename
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem icon={Trash2} danger onSelect={() => setDeleting(list)}>
+                  Delete
+                </MenuItem>
+              </DropdownMenu>
+            ) : null}
+          </>
+        )}
+        empty={{ icon: ListChecks, title: 'No client lists yet', description: canWrite ? 'Create a list, then add the accounts that belong in it.' : 'Lists appear here once someone creates them.', action: newList || undefined }}
       />
       <ListDialog
         list={editing}
@@ -201,6 +200,10 @@ export function ClientLists() {
       />
     </>
   );
+}
+
+function SharedBadge({ shared }) {
+  return shared ? <Badge icon={Globe}>Shared</Badge> : <Badge icon={Lock}>Private</Badge>;
 }
 
 /** One list and the accounts in it. */
@@ -244,12 +247,11 @@ export function ClientListPage() {
     if (!error) navigate('/clients/lists');
   });
 
-  const back = { to: '/clients/lists', label: 'client lists' };
   if (list.isPending) {
     return (
       <>
-        <PageHeader title="Client list" back={back} />
-        <Spinner label="Loading client list" />
+        <PageHeader title="Client list" />
+        <SkeletonTable rows={5} columns={2} label="Loading client list" />
       </>
     );
   }
@@ -257,7 +259,7 @@ export function ClientListPage() {
     const missing = list.error.status === 404;
     return (
       <>
-        <PageHeader title="Client list" back={back} />
+        <PageHeader title="Client list" />
         <ErrorState error={list.error} title={missing ? 'This client list no longer exists' : 'The client list could not be loaded'} onRetry={missing ? undefined : list.refetch} />
       </>
     );
@@ -265,16 +267,28 @@ export function ClientListPage() {
 
   const row = list.data;
   const rows = members.data?.rows;
+  const count = rows ? rows.length : null;
   return (
     <>
       <PageHeader
         title={row.name}
         description={row.description || undefined}
-        back={back}
+        status={<SharedBadge shared={row.shared} />}
         actions={
           <>
+            {canWrite ? (
+              <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+                <MenuItem icon={Pencil} onSelect={() => setEditing(row)}>
+                  Rename
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem icon={Trash2} danger onSelect={() => setDeleting(true)}>
+                  Delete client list
+                </MenuItem>
+              </DropdownMenu>
+            ) : null}
             <Button
-              variant="quiet"
+              icon={Crosshair}
               onClick={() => {
                 coverage.setScope('list', row.id, row.name);
                 toast.success(`Coverage set to ${row.name}`);
@@ -282,50 +296,48 @@ export function ClientListPage() {
             >
               Use as coverage
             </Button>
-            {canWrite ? (
-              <>
-                <Button onClick={() => setEditing(row)}>Rename</Button>
-                <Button variant="danger" onClick={() => setDeleting(true)}>
-                  Delete client list
-                </Button>
-              </>
-            ) : null}
           </>
         }
       />
-      {canWrite ? (
-        <Toolbar>
-          <Field label="Add an account" error={addError} className="clients-listadd">
-            <RefPicker resource="accounts" value={picked} onChange={(value) => { setPicked(value); setAddError(''); }} />
-          </Field>
-          <Button onClick={() => add.mutate()} disabled={!picked} busy={add.isPending}>
-            Add account
-          </Button>
-        </Toolbar>
-      ) : null}
-      <DataTable
-        columns={[
-          { key: 'account_id_label', label: 'Account', render: (m) => m.account_id_label || `#${m.account_id}` },
-          {
-            key: 'actions',
-            label: '',
-            align: 'right',
-            render: (m) =>
-              canWrite ? (
-                <Button size="sm" variant="quiet" onClick={() => removeMember.mutate(m)} aria-label={`Remove ${m.account_id_label || m.account_id} from the list`}>
-                  Remove
-                </Button>
-              ) : null,
-          },
-        ]}
-        rows={rows}
-        loading={members.isPending}
-        error={members.error}
-        onRetry={members.refetch}
-        onRowClick={(m) => navigate(`/clients/accounts/${m.account_id}`)}
-        maxHeight="none"
-        empty={{ title: 'This list has no accounts', description: canWrite ? 'Search for an account above and add it.' : undefined }}
-      />
+      <Card title="Accounts" description={count === null ? undefined : count === 1 ? '1 account in this list' : `${count} accounts in this list`} flush className="clients-listcard">
+        {canWrite ? (
+          <div className="clients-listadd">
+            <Field label="Add an account" error={addError} className="clients-listadd__field">
+              <RefPicker resource="accounts" value={picked} onChange={(value) => { setPicked(value); setAddError(''); }} />
+            </Field>
+            <Button icon={Plus} onClick={() => add.mutate()} disabled={!picked} busy={add.isPending} className="clients-listadd__btn">
+              Add account
+            </Button>
+          </div>
+        ) : null}
+        <DataTable
+          caption="Accounts in this list"
+          frame={false}
+          columns={[
+            {
+              key: 'account_id_label',
+              label: 'Account',
+              render: (m) => (
+                <span className="clients-listname">
+                  <span className="clients-listname__icon" aria-hidden="true">
+                    <Briefcase size={14} strokeWidth={1.75} />
+                  </span>
+                  {m.account_id_label || `#${m.account_id}`}
+                </span>
+              ),
+            },
+          ]}
+          rows={rows}
+          loading={members.isPending}
+          error={members.error}
+          onRetry={members.refetch}
+          onRowClick={(m) => navigate(`/clients/accounts/${m.account_id}`)}
+          maxHeight="none"
+          skeletonRows={4}
+          rowActions={canWrite ? (m) => <IconButton icon={UserMinus} size="sm" onClick={() => removeMember.mutate(m)} label={`Remove ${m.account_id_label || m.account_id} from the list`} /> : undefined}
+          empty={{ icon: Briefcase, title: 'This list has no accounts', description: canWrite ? 'Search for an account above and add it.' : 'Accounts appear here once someone adds them.' }}
+        />
+      </Card>
       <ListDialog list={editing} onClose={() => setEditing(null)} onSaved={() => queryClient.invalidateQueries({ queryKey: ['resource', 'client-lists'] })} />
       <ConfirmDialog
         open={deleting}
