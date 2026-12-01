@@ -3,8 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { humanize } from '../../lib/format.js';
-import { Checkbox, DateInput, EmptyState, ErrorState, NumberInput, PageHeader, Select, Spinner, TextInput, useToast } from '../../ui';
+import { BarChart3, BookOpen, Building2, Check, CirclePlay, FileText, Landmark, Receipt, ShieldCheck, ShoppingCart, SlidersHorizontal } from 'lucide-react';
+import { Card, DateInput, EmptyState, ErrorState, NumberInput, PageHeader, Select, SkeletonText, Switch, Textarea, TextInput, cx } from '../../ui';
 import './admin.css';
+
+/** How long the "Saved" mark stays beside a control. */
+const SAVED_MS = 2500;
 
 /** `[{ value, label }]` from whatever shape the parameter's options were stored in. */
 function selectOptions(options, current) {
@@ -14,11 +18,13 @@ function selectOptions(options, current) {
 }
 
 function ParameterRow({ parameter, canEdit }) {
-  const toast = useToast();
   const queryClient = useQueryClient();
   const stored = parameter.value ?? '';
   const [draft, setDraft] = useState(stored);
   const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef(null);
+  useEffect(() => () => clearTimeout(savedTimer.current), []);
   const labelId = `admin-param-${parameter.id}`;
 
   // What was last sent, so Enter followed by the blur it causes saves only once.
@@ -36,9 +42,13 @@ function ParameterRow({ parameter, canEdit }) {
       // Put the saved row in the list at once so the editor does not flicker back.
       queryClient.setQueryData(['admin', 'parameters'], (data) => (data && Array.isArray(data.rows) ? { ...data, rows: data.rows.map((r) => (r.id === parameter.id ? { ...r, ...(saved || {}), value: saved && saved.value !== undefined ? saved.value : value } : r)) } : data));
       queryClient.invalidateQueries({ queryKey: ['resource', 'parameters'] });
-      toast.success('Saved');
+      // Said beside the control, where the eye already is, rather than in a toast.
+      setSaved(true);
+      clearTimeout(savedTimer.current);
+      savedTimer.current = setTimeout(() => setSaved(false), SAVED_MS);
     },
     onError: (err) => {
+      setSaved(false);
       sent.current = stored;
       // The server checks the value against the parameter's type; its message says what is wrong ("Must be a whole number").
       setError(errorMessage(err));
@@ -80,9 +90,10 @@ function ParameterRow({ parameter, canEdit }) {
 
   let editor;
   const options = parameter.data_type === 'select' ? selectOptions(parameter.options, stored) : [];
+  const long = parameter.data_type === 'text' && String(stored).length > 60;
   switch (parameter.data_type) {
     case 'boolean':
-      editor = <Checkbox {...common} checked={draft === 'true'} onChange={(checked) => choose(checked ? 'true' : 'false')} />;
+      editor = <Switch {...common} checked={draft === 'true'} onChange={(checked) => choose(checked ? 'true' : 'false')} />;
       break;
     case 'integer':
       editor = <NumberInput {...typing} integer />;
@@ -97,19 +108,29 @@ function ParameterRow({ parameter, canEdit }) {
       editor = options.length > 1 ? <Select {...common} value={draft} options={options} onChange={choose} /> : <TextInput {...typing} />;
       break;
     default:
-      editor = <TextInput {...typing} />;
+      // A paragraph (a disclaimer, a footer) gets room to be read; Enter adds a line there, so it saves on leaving.
+      editor = long ? <Textarea {...typing} onKeyDown={(e) => e.key === 'Escape' && typing.onKeyDown(e)} rows={4} /> : <TextInput {...typing} />;
   }
 
+  const compact = parameter.data_type === 'boolean';
   return (
-    <li className="admin-params__row">
-      <div className="admin-params__label">
+    <li className={cx('admin-param', long && 'admin-param--wide')}>
+      <div className="admin-param__label">
         <span id={labelId}>{parameter.description || humanize(parameter.key)}</span>
-        {parameter.description ? <span className="admin-params__key">{humanize(parameter.key)}</span> : null}
+        {parameter.description ? <span className="admin-param__key">{parameter.key}</span> : null}
       </div>
-      <div className={['admin-params__editor', parameter.data_type === 'boolean' && 'admin-params__editor--box'].filter(Boolean).join(' ')}>
+      <div className={cx('admin-param__editor', compact && 'admin-param__editor--inline')}>
+        <span className="admin-param__state" aria-live="polite">
+          {saved && !error ? (
+            <span className="admin-param__saved">
+              <Check size={12} strokeWidth={2.25} aria-hidden="true" />
+              Saved
+            </span>
+          ) : null}
+        </span>
         {editor}
         {error ? (
-          <p className="admin-params__error" role="alert">
+          <p className="admin-param__error" role="alert">
             Not saved. {error}
           </p>
         ) : null}
@@ -117,6 +138,8 @@ function ParameterRow({ parameter, canEdit }) {
     </li>
   );
 }
+
+const AREA_ICONS = { General: Building2, Accounting: BookOpen, Compliance: ShieldCheck, Fees: Receipt, Funds: Landmark, Performance: BarChart3, Processing: CirclePlay, Reports: FileText, Trading: ShoppingCart };
 
 /** System parameters by area, each edited in place. */
 export function Parameters() {
@@ -140,7 +163,7 @@ export function Parameters() {
   const header = (
     <PageHeader
       title="Parameters"
-      description={canEdit ? 'Settings that apply to the whole firm. A change is saved when you leave the field or press Enter, and takes effect at once.' : 'Settings that apply to the whole firm. Only an administrator can change them.'}
+      description={canEdit ? 'Settings for the whole firm. A change saves when you leave the field or press Enter, and applies at once.' : 'Settings for the whole firm. Only an administrator can change them.'}
     />
   );
 
@@ -148,7 +171,14 @@ export function Parameters() {
     return (
       <>
         {header}
-        <Spinner label="Loading parameters" />
+        <div className="admin-params" role="status">
+          <span className="visually-hidden">Loading parameters</span>
+          {[3, 2].map((n, i) => (
+            <Card key={i} padded aria-hidden="true">
+              <SkeletonText lines={n + 1} />
+            </Card>
+          ))}
+        </div>
       </>
     );
   }
@@ -164,7 +194,7 @@ export function Parameters() {
     return (
       <>
         {header}
-        <EmptyState title="No parameters are defined" description="Parameters are created when the database is set up. Run the migrations, then reload this page." />
+        <EmptyState icon={SlidersHorizontal} title="No parameters are defined" description="Parameters are created when the database is set up. Run the migrations, then reload this page." />
       </>
     );
   }
@@ -172,20 +202,16 @@ export function Parameters() {
   return (
     <>
       {header}
-      <div className="admin-params stack-lg">
-        {groups.map(({ area, rows }) => {
-          const headingId = `admin-params-${area.toLowerCase().replace(/\W+/g, '-')}`;
-          return (
-            <section key={area} aria-labelledby={headingId}>
-              <h2 id={headingId}>{area}</h2>
-              <ul className="admin-params__list">
-                {rows.map((parameter) => (
-                  <ParameterRow key={parameter.id} parameter={parameter} canEdit={canEdit} />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+      <div className="admin-params">
+        {groups.map(({ area, rows }) => (
+          <Card key={area} title={area} icon={AREA_ICONS[area] || SlidersHorizontal} description={rows.length === 1 ? '1 setting' : `${rows.length} settings`} flush>
+            <ul className="admin-params__list">
+              {rows.map((parameter) => (
+                <ParameterRow key={parameter.id} parameter={parameter} canEdit={canEdit} />
+              ))}
+            </ul>
+          </Card>
+        ))}
       </div>
     </>
   );

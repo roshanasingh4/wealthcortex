@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { Button, ConfirmDialog, DataTable, EmptyState, ErrorState, Field, PageHeader, Spinner, Textarea, useToast } from '../../ui';
+import { Check, CircleCheck } from 'lucide-react';
+import { Avatar, Badge, Button, Card, DataTable, EmptyState, ErrorState, Field, PageHeader, Popover, SkeletonTable, Textarea, useToast } from '../../ui';
+import { exactTime, relativeTime } from './relativeTime.js';
 import './admin.css';
 
 const NOT_CHECKER = 'Only a checker or an administrator can decide';
@@ -18,14 +20,57 @@ function groupByResource(rows) {
   return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
+/** The Reject button of one row: a popover that asks for the reason before anything is sent. */
+function RejectButton({ name, disabled, why, busy, onReject }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  return (
+    <Popover
+      label={`Reject ${name}`}
+      align="end"
+      width={320}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setReason('');
+      }}
+      trigger={
+        <Button size="sm" variant="ghost" disabled={disabled} title={why || undefined} aria-label={`Reject ${name}`}>
+          Reject
+        </Button>
+      }
+    >
+      {({ close }) => (
+        <form
+          className="admin-reject"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reason.trim()) onReject(reason.trim());
+          }}
+        >
+          <Field label="Reason" required help="The person who made the change sees this and uses it to correct the record.">
+            <Textarea value={reason} onChange={setReason} rows={3} data-autofocus />
+          </Field>
+          <div className="admin-reject__actions">
+            <Button size="sm" variant="ghost" onClick={close} disabled={busy}>
+              Cancel
+            </Button>
+            <Button size="sm" type="submit" variant="danger" busy={busy} disabled={!reason.trim()}>
+              Reject
+            </Button>
+          </div>
+        </form>
+      )}
+    </Popover>
+  );
+}
+
 /** Everything waiting for a checker, across all maker-checker records. */
 export function Approvals() {
   const { user } = useAuth();
   const isChecker = hasRole(user, 'checker', 'admin');
   const toast = useToast();
   const queryClient = useQueryClient();
-  const [rejecting, setRejecting] = useState(null);
-  const [reason, setReason] = useState('');
 
   const pending = useQuery({ queryKey: ['approvals', 'pending'], queryFn: () => api.get('/approvals/pending') });
   const rows = pending.data?.rows;
@@ -34,14 +79,11 @@ export function Approvals() {
   const decide = useMutation({
     mutationFn: ({ row, action, body }) => api.post(`/${row.resource}/${row.id}/${action}`, body),
     onSuccess: (_data, { row, action }) => {
-      setRejecting(null);
-      setReason('');
       queryClient.invalidateQueries({ queryKey: ['approvals'] });
       queryClient.invalidateQueries({ queryKey: ['resource', row.resource] });
       toast.success(`${row.resource_label || 'Record'} ${row.label || row.id} ${action === 'approve' ? 'approved' : 'rejected'}`);
     },
     onError: (error) => {
-      setRejecting(null);
       // Someone else may have decided it already; show what is waiting now.
       queryClient.invalidateQueries({ queryKey: ['approvals'] });
       toast.error(errorMessage(error));
@@ -54,7 +96,7 @@ export function Approvals() {
     return (
       <>
         {header}
-        <Spinner label="Loading approvals" />
+        <SkeletonTable rows={6} columns={4} label="Loading approvals" />
       </>
     );
   }
@@ -70,7 +112,7 @@ export function Approvals() {
     return (
       <>
         {header}
-        <EmptyState title="Nothing is waiting for approval" description="When someone adds or edits a record that needs a second person, it appears here until a checker approves or rejects it." />
+        <EmptyState icon={CircleCheck} title="Nothing is waiting for approval" description="When someone adds or edits a record that needs a second person, it appears here until a checker approves or rejects it." />
       </>
     );
   }
@@ -79,43 +121,39 @@ export function Approvals() {
   const total = rows.length;
 
   return (
-    <div className="stack-lg">
-      <div>
-        {header}
-        <p className="admin-approvals__count">
-          {total === 1 ? '1 change is waiting.' : `${total} changes are waiting.`}
-          {!isChecker ? ` ${NOT_CHECKER}, so you can open each record but not approve it.` : ''}
-        </p>
-      </div>
-      {groups.map((group) => {
-        const headingId = `admin-approvals-${group.resource}`;
-        return (
-          <section key={group.resource} aria-labelledby={headingId}>
-            <h2 id={headingId} className="admin-approvals__group">
-              {group.label} <span className="admin-approvals__n">{group.rows.length} waiting</span>
-            </h2>
+    <>
+      {header}
+      <p className="admin-approvals__count">
+        {total === 1 ? '1 change is waiting.' : `${total} changes are waiting.`}
+        {!isChecker ? ` ${NOT_CHECKER}, so you can open each record but not approve it.` : ''}
+      </p>
+      <div className="admin-approvals">
+        {groups.map((group) => (
+          <Card key={group.resource} title={group.label} flush actions={<Badge tone="warning">{group.rows.length} waiting</Badge>}>
             <DataTable
+              frame={false}
               maxHeight="none"
               rowKey="id"
+              caption={`${group.label}: changes waiting for approval`}
               columns={[
-                { key: 'label', label: group.label, render: (row) => <Link to={`/r/${row.resource}/${row.id}`}>{row.label || `${group.label} ${row.id}`}</Link> },
-                { key: 'changed_by', label: 'Changed by', width: 200 },
-                { key: 'updated_at', label: 'Changed', format: 'datetime', width: 170 },
+                { key: 'label', label: group.label, width: '100%', render: (row) => <Link to={`/r/${row.resource}/${row.id}`}>{row.label || `${group.label} ${row.id}`}</Link> },
+                {
+                  key: 'changed_by', label: 'Changed by', className: 'admin-approvals__extra',
+                  render: (row) => <span className="admin-actor admin-approvals__who">{row.changed_by ? <><Avatar name={row.changed_by} size={20} /><span>{row.changed_by}</span></> : '—'}</span>,
+                },
+                { key: 'updated_at', label: 'Changed', className: 'admin-approvals__extra', render: (row) => <span className="admin-approvals__when" title={exactTime(row.updated_at)}>{relativeTime(row.updated_at)}</span> },
                 {
                   key: 'actions',
-                  label: '',
+                  label: <span className="visually-hidden">Decide</span>,
                   align: 'right',
-                  width: 330,
                   render: (row) => {
                     const why = !isChecker ? NOT_CHECKER : row.can_decide === false ? OWN_CHANGE : '';
                     const name = row.label || `${group.label} ${row.id}`;
                     return (
                       <span className="admin-approvals__actions">
-                        {why ? <span className="muted">{why}</span> : null}
-                        <Button size="sm" disabled={Boolean(why) || decide.isPending} title={why || undefined} aria-label={`Reject ${name}`} onClick={() => setRejecting(row)}>
-                          Reject
-                        </Button>
-                        <Button size="sm" disabled={Boolean(why) || (decide.isPending && !busyWith(row, 'approve'))} busy={busyWith(row, 'approve')} title={why || undefined} aria-label={`Approve ${name}`} onClick={() => decide.mutate({ row, action: 'approve' })}>
+                        {why ? <span className="admin-approvals__why">{why}</span> : null}
+                        <RejectButton name={name} why={why} disabled={Boolean(why) || decide.isPending} busy={busyWith(row, 'reject')} onReject={(reason) => decide.mutate({ row, action: 'reject', body: { reason } })} />
+                        <Button size="sm" variant="primary" icon={Check} disabled={Boolean(why) || (decide.isPending && !busyWith(row, 'approve'))} busy={busyWith(row, 'approve')} title={why || undefined} aria-label={`Approve ${name}`} onClick={() => decide.mutate({ row, action: 'approve' })}>
                           Approve
                         </Button>
                       </span>
@@ -125,28 +163,9 @@ export function Approvals() {
               ]}
               rows={group.rows}
             />
-          </section>
-        );
-      })}
-
-      <ConfirmDialog
-        open={Boolean(rejecting)}
-        title={rejecting ? `Reject ${rejecting.label || `${rejecting.resource_label} ${rejecting.id}`}?` : ''}
-        confirmLabel="Reject"
-        cancelLabel="Cancel"
-        destructive
-        busy={decide.isPending}
-        confirmDisabled={!reason.trim()}
-        onConfirm={() => decide.mutate({ row: rejecting, action: 'reject', body: { reason: reason.trim() } })}
-        onCancel={() => {
-          setRejecting(null);
-          setReason('');
-        }}
-      >
-        <Field label="Reason" required help="The person who made the change sees this and uses it to correct the record.">
-          <Textarea value={reason} onChange={setReason} rows={3} />
-        </Field>
-      </ConfirmDialog>
-    </div>
+          </Card>
+        ))}
+      </div>
+    </>
   );
 }

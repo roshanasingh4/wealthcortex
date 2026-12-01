@@ -3,7 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { formatDate, today } from '../../lib/format.js';
-import { Button, DateInput, TextInput, useToast } from '../../ui';
+import { Calendar, CalendarX2, Plus } from 'lucide-react';
+import { Avatar, Badge, Button, Checkbox, DateInput, TextInput, cx, useToast } from '../../ui';
 import './notes.css';
 
 /** Where a task's linked record lives, if it has a page. */
@@ -52,21 +53,41 @@ export function TaskQuickAdd({ entityKind = 'none', entityId = null, onChanged, 
 
   return (
     <form className="notes-quickadd" onSubmit={submit}>
-      <TextInput aria-label={label} placeholder={label} value={title} onChange={setTitle} className="notes-quickadd__title" />
-      <DateInput aria-label="Due date" value={due} onChange={setDue} />
-      <Button type="submit" busy={add.isPending} disabled={!title.trim()}>
-        Add task
-      </Button>
+      <div className="notes-quickadd__row">
+        <span className="notes-quickadd__title">
+          <Plus className="notes-quickadd__plus" size={14} strokeWidth={1.75} aria-hidden="true" />
+          <TextInput aria-label={label} placeholder={label} value={title} onChange={setTitle} />
+        </span>
+        <DateInput className="notes-quickadd__due" aria-label="Due date" value={due} onChange={setDue} />
+        <Button type="submit" busy={add.isPending} disabled={!title.trim()}>
+          Add task
+        </Button>
+      </div>
     </form>
   );
 }
 
+/** A task's due date as a badge: red once it is late, amber on the day. */
+function DueBadge({ task, now }) {
+  if (!task.due_date) return <span className="notes-task__nodue">No due date</span>;
+  const done = task.status === 'done';
+  const late = !done && task.due_date < now;
+  const due = !done && task.due_date === now;
+  return (
+    <Badge tone={late ? 'negative' : due ? 'warning' : 'neutral'} icon={late ? CalendarX2 : Calendar} className={cx('notes-due', late && 'notes-due--late')}>
+      {due ? 'Due today' : `${late ? 'Was due' : 'Due'} ${formatDate(task.due_date)}`}
+    </Badge>
+  );
+}
+
 /**
- * Tasks as plain rows with a tick box. Ticking completes the task; unticking reopens it.
+ * Tasks as rows with a tick box. Ticking completes the task; unticking reopens it.
  *
  * <TaskList tasks={rows} showAssignee onOpen={(task) => setEditing(task)} />
+ *
+ * `inset` pads the rows for a list that runs edge to edge in a card.
  */
-export function TaskList({ tasks, showAssignee = false, showEntity = true, onOpen, onChanged, empty = 'No open tasks.' }) {
+export function TaskList({ tasks, showAssignee = false, showEntity = true, onOpen, onChanged, empty = 'No open tasks.', inset = false }) {
   const toast = useToast();
   const refresh = useTaskRefresh(onChanged);
 
@@ -79,45 +100,49 @@ export function TaskList({ tasks, showAssignee = false, showEntity = true, onOpe
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  if (!tasks || !tasks.length) return <p className="muted notes-empty">{empty}</p>;
+  if (!tasks || !tasks.length) return <p className={cx('notes-empty', inset && 'notes-empty--inset')}>{empty}</p>;
   const now = today();
 
   return (
-    <ul className="notes-tasks">
-      {tasks.map((task) => {
-        const done = task.status === 'done';
-        const late = !done && task.due_date && task.due_date < now;
-        const link = entityLink(task.entity_kind, task.entity_id);
-        return (
-          <li key={task.id} className={['notes-task', done && 'is-done'].filter(Boolean).join(' ')}>
-            <input
-              type="checkbox"
-              className="notes-task__tick"
-              checked={done}
-              disabled={toggle.isPending && toggle.variables?.id === task.id}
-              onChange={() => toggle.mutate(task)}
-              aria-label={done ? `Reopen "${task.title}"` : `Mark "${task.title}" as done`}
-            />
-            <span className="notes-task__title">
-              {onOpen ? (
-                <button type="button" className="notes-task__open" onClick={() => onOpen(task)}>
-                  {task.title}
-                </button>
-              ) : (
-                task.title
-              )}
-              {task.detail ? <span className="notes-task__detail">{task.detail}</span> : null}
-            </span>
-            {showEntity && task.entity_label ? (
-              <span className="notes-task__entity">{link ? <Link to={link}>{task.entity_label}</Link> : task.entity_label}</span>
-            ) : null}
-            {showAssignee ? <span className="notes-task__who">{task.assigned_to_name || 'Unassigned'}</span> : null}
-            <span className={['notes-task__due', late && 'num-neg'].filter(Boolean).join(' ')}>
-              {task.due_date ? `${late ? 'Was due' : 'Due'} ${formatDate(task.due_date)}` : 'No due date'}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="notes-tasklist">
+      <ul className={cx('notes-tasks', inset && 'notes-tasks--inset')}>
+        {tasks.map((task) => {
+          const done = task.status === 'done';
+          const link = entityLink(task.entity_kind, task.entity_id);
+          return (
+            <li key={task.id} className={cx('notes-task', done && 'is-done')}>
+              <Checkbox
+                checked={done}
+                disabled={toggle.isPending && toggle.variables?.id === task.id}
+                onChange={() => toggle.mutate(task)}
+                aria-label={done ? `Reopen "${task.title}"` : `Mark "${task.title}" as done`}
+              />
+              <span className="notes-task__title">
+                {onOpen ? (
+                  <button type="button" className="notes-task__open" onClick={() => onOpen(task)}>
+                    {task.title}
+                  </button>
+                ) : (
+                  <span className="notes-task__name">{task.title}</span>
+                )}
+                {task.detail ? <span className="notes-task__detail">{task.detail}</span> : null}
+              </span>
+              <span className="notes-task__meta">
+                {showEntity && task.entity_label ? (
+                  link ? <Link className="notes-task__entity" to={link}>{task.entity_label}</Link> : <span className="notes-task__entity">{task.entity_label}</span>
+                ) : null}
+                <span className="notes-task__due"><DueBadge task={task} now={now} /></span>
+                {showAssignee ? (
+                  <span className="notes-task__who">
+                    <Avatar name={task.assigned_to_name || '?'} size={20} />
+                    <span>{task.assigned_to_name || 'Unassigned'}</span>
+                  </span>
+                ) : null}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

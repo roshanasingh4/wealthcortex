@@ -52,7 +52,8 @@ describe('Tasks page', () => {
     });
     render(<Providers route="/tasks"><Tasks /></Providers>);
     const user = userEvent.setup();
-    expect(await screen.findByText('Was due 1 Jan 2020')).toHaveClass('num-neg');
+    expect(await screen.findByText('Was due 1 Jan 2020')).toHaveClass('notes-due--late');
+    expect(screen.getByText('Due 20 May 2099')).not.toHaveClass('notes-due--late');
     await user.click(screen.getByRole('checkbox', { name: 'Mark "Send the quarterly statement" as done' }));
     expect(await screen.findByText('Task completed')).toBeInTheDocument();
     const done = await screen.findByRole('checkbox', { name: 'Reopen "Send the quarterly statement"' });
@@ -70,8 +71,9 @@ describe('Tasks page', () => {
     expect(screen.queryByText('Test operator')).not.toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: 'All tasks' }));
     expect(await screen.findByText('Test operator')).toBeInTheDocument(); // the assignee is shown when looking at everyone's
-    await user.selectOptions(screen.getByLabelText('Filter by status'), 'done');
-    await user.selectOptions(screen.getByLabelText('Filter by due date'), 'today');
+    await user.click(within(screen.getByRole('radiogroup', { name: 'Filter by status' })).getByRole('radio', { name: 'Done' }));
+    await user.click(screen.getByRole('button', { name: 'Filter by due date' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Today or earlier' }));
     await screen.findByText('Send the quarterly statement');
     const last = String(fetch.mock.calls.at(-1)[0]);
     expect(last).toMatch(/^\/api\/tasks\?status=done&due_before=\d{4}-\d{2}-\d{2}&pageSize=200$/);
@@ -105,7 +107,9 @@ describe('NotesPanel', () => {
     render(<Providers><NotesPanel entityKind="account" entityId={5} /></Providers>);
     const user = userEvent.setup();
     expect(await screen.findByText('Prefers a call before any large sale.')).toBeInTheDocument();
-    expect(screen.getByText('Risk profile reviewed.').closest('li')).toHaveTextContent('Pinned.');
+    expect(screen.getByText('Risk profile reviewed.').closest('li')).toHaveTextContent('Pinned');
+    expect(screen.getAllByRole('button', { name: 'Delete note' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Unpin note' })).toBeInTheDocument();
     expect(await screen.findByText('Send the quarterly statement')).toBeInTheDocument();
     const urls = fetch.mock.calls.map(([url]) => String(url));
     expect(urls).toContain('/api/notes?entity_kind=account&entity_id=5');
@@ -123,7 +127,7 @@ describe('NotesPanel', () => {
     render(<Providers user={{ id: 9, login: 'view', name: 'Viewer', roles: ['viewer'] }}><NotesPanel entityKind="account" entityId={5} /></Providers>);
     expect(await screen.findByText('Prefers a call before any large sale.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add note' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Delete|Pin/ })).not.toBeInTheDocument();
     expect(screen.getByText('No open tasks for this record.')).toBeInTheDocument();
   });
 

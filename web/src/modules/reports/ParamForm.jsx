@@ -37,7 +37,7 @@ export function defaultHint(param, defaults, override) {
  * `asOf` is the date chosen in the context bar; it stands in for an empty "as of" field.
  */
 export function ParamForm({ params, values, onChange, errors = {}, defaults, asOf, columns = 3, disabled = false }) {
-  if (!params?.length) return <p className="muted">This report has no parameters.</p>;
+  if (!params?.length) return <p className="reports-quiet">This report has no parameters.</p>;
   return (
     <FormGrid columns={columns}>
       {params.map((p) => {

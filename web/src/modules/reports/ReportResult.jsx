@@ -1,5 +1,7 @@
 import { formatDate, formatDateTime, formatMoney, formatPct, formatQty, EMPTY } from '../../lib/format.js';
-import { DataTable } from '../../ui';
+import { Rows3 } from 'lucide-react';
+import { DataTable, cx } from '../../ui';
+import { CoverageChip } from './CoverageOverride.jsx';
 
 const NUMERIC = new Set(['money', 'quantity', 'price', 'percent', 'integer']);
 const blank = (v) => v === null || v === undefined || v === '';
@@ -57,42 +59,47 @@ function Section({ section, showGroup, single }) {
         rowKey="__row"
         totals={section.rows.length ? labelledTotals(section) : undefined}
         maxHeight={single || section.rows.length > 25 ? undefined : 'none'}
-        empty={{ title: 'No rows for this selection', description: 'Change the dates, the coverage or the filters and run the report again.' }}
+        empty={{ icon: Rows3, title: 'No rows for this selection', description: 'Change the dates, the coverage or the filters and run the report again.' }}
       />
     </section>
   );
 }
 
 /**
- * A report result on screen: title block, one ledger-style table per section (subtotals in the body, totals in
- * the foot), and footnotes. `stale` dims it while a newer run is on its way.
+ * A report result on screen, laid out like the printed document: a title block, one framed table per section
+ * (group headings and subtotals in the body, totals in the foot), then footnotes. `stale` dims it while a newer
+ * run is on its way.
  */
 export function ReportResult({ result, stale = false }) {
   if (!result) return null;
   const sections = result.sections || [];
   const rows = result.row_count ?? sections.reduce((n, s) => n + s.rows.length, 0);
   return (
-    <article className={['reports-result', stale && 'is-stale'].filter(Boolean).join(' ')} aria-label={result.title} aria-busy={stale || undefined}>
-      <header className="reports-result__head">
-        <h2 className="reports-result__title">{result.title}</h2>
-        <p className="muted">
-          {[result.subtitle, result.coverage_label ? `Coverage: ${result.coverage_label}` : null, `${formatQty(rows, { maxDecimals: 0 })} ${rows === 1 ? 'row' : 'rows'}`,
-            `Generated ${formatDateTime(result.generated_at)}`].filter(Boolean).join(' · ')}
-        </p>
+    <article className={cx('reports-doc', stale && 'is-stale')} aria-label={result.title} aria-busy={stale || undefined}>
+      <header className="reports-doc__head">
+        <h2 className="reports-doc__title">{result.title}</h2>
+        {result.subtitle ? <p className="reports-doc__subtitle">{result.subtitle}</p> : null}
+        <div className="reports-doc__meta">
+          {result.coverage_label ? <CoverageChip label={result.coverage_label} /> : null}
+          <span>{`${formatQty(rows, { maxDecimals: 0 })} ${rows === 1 ? 'row' : 'rows'}`}</span>
+          <span>{`Generated ${formatDateTime(result.generated_at)}`}</span>
+        </div>
       </header>
-      {sections.map((section, index) => (
-        <Section
-          key={`${section.group || ''}/${section.title || ''}/${index}`}
-          section={section}
-          single={sections.length === 1}
-          showGroup={Boolean(section.group) && (index === 0 || sections[index - 1].group !== section.group)}
-        />
-      ))}
-      {result.notes?.length ? (
-        <ol className="reports-notes">
-          {result.notes.map((note) => <li key={note}>{note}</li>)}
-        </ol>
-      ) : null}
+      <div className="reports-doc__body">
+        {sections.map((section, index) => (
+          <Section
+            key={`${section.group || ''}/${section.title || ''}/${index}`}
+            section={section}
+            single={sections.length === 1}
+            showGroup={Boolean(section.group) && (index === 0 || sections[index - 1].group !== section.group)}
+          />
+        ))}
+        {result.notes?.length ? (
+          <ol className="reports-notes">
+            {result.notes.map((note) => <li key={note}>{note}</li>)}
+          </ol>
+        ) : null}
+      </div>
     </article>
   );
 }

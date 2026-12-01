@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { formatDateTime } from '../../lib/format.js';
-import { Button, ConfirmDialog, ErrorState, Spinner, Textarea, useToast } from '../../ui';
+import { ListTodo, Pin, PinOff, StickyNote, Trash2 } from 'lucide-react';
+import { Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, IconButton, SkeletonText, Textarea, cx, useToast } from '../../ui';
+import { exactTime, relativeTime } from '../admin/relativeTime.js';
 import { TaskList, TaskQuickAdd } from './TaskList.jsx';
 import './notes.css';
 
@@ -66,55 +67,64 @@ export function NotesPanel({ entityKind, entityId }) {
     if (body.trim() && !add.isPending) add.mutate();
   };
 
+  const rows = notes.data?.rows;
   return (
     <div className="notes-panel">
-      <section aria-labelledby="notes-panel-notes">
-        <h2 id="notes-panel-notes">Notes</h2>
+      <Card title="Notes" icon={StickyNote} description={rows?.length ? (rows.length === 1 ? '1 note' : `${rows.length} notes`) : undefined} flush>
         {canWrite ? (
           <form className="notes-add" onSubmit={submit}>
             <Textarea aria-label="New note" placeholder="Write a note about this record" rows={3} value={body} onChange={setBody} />
-            <div>
-              <Button type="submit" busy={add.isPending} disabled={!body.trim()}>
+            <div className="notes-add__actions">
+              <Button type="submit" size="sm" busy={add.isPending} disabled={!body.trim()}>
                 Add note
               </Button>
             </div>
           </form>
         ) : null}
-        {notes.isPending ? <Spinner label="Loading notes" /> : null}
+        {notes.isPending ? (
+          <div className="notes-state" role="status">
+            <span className="visually-hidden">Loading notes</span>
+            <SkeletonText lines={3} />
+          </div>
+        ) : null}
         {notes.error ? <ErrorState compact error={notes.error} title="The notes could not be loaded" onRetry={notes.refetch} /> : null}
-        {notes.data && !notes.data.rows.length ? <p className="muted notes-empty">No notes yet.</p> : null}
-        {notes.data?.rows.length ? (
+        {rows && !rows.length ? <EmptyState compact icon={StickyNote} title="No notes yet" description={canWrite ? 'Write down what the next person should know about this record.' : undefined} /> : null}
+        {rows?.length ? (
           <ul className="notes-list">
-            {notes.data.rows.map((note) => (
-              <li key={note.id} className={['notes-note', note.pinned && 'is-pinned'].filter(Boolean).join(' ')}>
-                <p className="notes-note__body">{note.body}</p>
-                <p className="notes-note__meta">
-                  {note.pinned ? 'Pinned. ' : ''}
-                  {note.created_by_name || 'Unknown'}, {formatDateTime(note.created_at)}
-                  {canWrite ? (
-                    <>
-                      <Button variant="quiet" size="sm" onClick={() => pin.mutate(note)}>
-                        {note.pinned ? 'Unpin' : 'Pin'}
-                      </Button>
-                      <Button variant="quiet" size="sm" onClick={() => setDeleting(note)}>
-                        Delete
-                      </Button>
-                    </>
-                  ) : null}
-                </p>
+            {rows.map((note) => (
+              <li key={note.id} className={cx('notes-note', note.pinned && 'is-pinned')}>
+                <Avatar name={note.created_by_name || '?'} size={24} />
+                <div className="notes-note__main">
+                  <p className="notes-note__meta">
+                    <span className="notes-note__who">{note.created_by_name || 'Unknown'}</span>
+                    <span title={exactTime(note.created_at)}>{relativeTime(note.created_at)}</span>
+                    {note.pinned ? <Badge tone="accent" icon={Pin}>Pinned</Badge> : null}
+                  </p>
+                  <p className="notes-note__body">{note.body}</p>
+                </div>
+                {canWrite ? (
+                  <span className="notes-note__actions">
+                    <IconButton size="sm" icon={note.pinned ? PinOff : Pin} label={note.pinned ? 'Unpin note' : 'Pin note'} onClick={() => pin.mutate(note)} />
+                    <IconButton size="sm" icon={Trash2} label="Delete note" onClick={() => setDeleting(note)} />
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : null}
-      </section>
+      </Card>
 
-      <section aria-labelledby="notes-panel-tasks">
-        <h2 id="notes-panel-tasks">Open tasks</h2>
-        {canWrite ? <TaskQuickAdd entityKind={entityKind} entityId={entityId} label="Add a task for this record" /> : null}
-        {tasks.isPending ? <Spinner label="Loading tasks" /> : null}
+      <Card title="Open tasks" icon={ListTodo} description={tasks.data?.rows.length ? (tasks.data.rows.length === 1 ? '1 task' : `${tasks.data.rows.length} tasks`) : undefined} flush>
+        {canWrite ? <div className="notes-taskcard__add"><TaskQuickAdd entityKind={entityKind} entityId={entityId} label="Add a task for this record" /></div> : null}
+        {tasks.isPending ? (
+          <div className="notes-state" role="status">
+            <span className="visually-hidden">Loading tasks</span>
+            <SkeletonText lines={3} />
+          </div>
+        ) : null}
         {tasks.error ? <ErrorState compact error={tasks.error} title="The tasks could not be loaded" onRetry={tasks.refetch} /> : null}
-        {tasks.data ? <TaskList tasks={tasks.data.rows} showAssignee showEntity={false} empty="No open tasks for this record." /> : null}
-      </section>
+        {tasks.data ? <TaskList inset tasks={tasks.data.rows} showAssignee showEntity={false} empty="No open tasks for this record." /> : null}
+      </Card>
 
       <ConfirmDialog
         open={Boolean(deleting)}

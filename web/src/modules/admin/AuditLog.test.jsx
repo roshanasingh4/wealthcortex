@@ -96,6 +96,11 @@ describe('AuditLog', () => {
         <AuditLog />
       </Providers>,
     );
+  /** Opens a filter chip and picks one of its options. */
+  const choose = async (filter, option) => {
+    await userEvent.click(screen.getByRole('button', { name: `Filter by ${filter}` }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: option }));
+  };
   const asked = (fetchMock, query) => fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/audit-log?') && String(url).includes(query));
 
   it('lists changes and opens the comparison for a row', async () => {
@@ -117,31 +122,32 @@ describe('AuditLog', () => {
     const fetchMock = mockFetch(routes);
     show();
     await screen.findByRole('cell', { name: 'Update' });
-    await screen.findByRole('option', { name: 'Broker' });
-    await screen.findByRole('option', { name: 'Test operator (ops)' });
 
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by record type' }), 'Broker');
+    await choose('record type', 'Broker');
     await waitFor(() => expect(asked(fetchMock, 'entity=broker')).toBe(true));
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by action' }), 'Delete');
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by user' }), 'Test operator (ops)');
+    await choose('action', 'Delete');
+    await choose('user', 'Test operator (ops)');
     await waitFor(() => expect(asked(fetchMock, 'entity=broker&action=delete&user_id=7&page=1&pageSize=50')).toBe(true));
+    expect(screen.getByRole('button', { name: 'Filter by record type' })).toHaveTextContent('Broker');
 
     await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(screen.getByRole('combobox', { name: 'Filter by record type' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Filter by record type' })).not.toHaveTextContent('Broker');
+    await waitFor(() => expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/admin/audit-log?page=1&pageSize=50'));
   });
 
   it('lets compliance filter by user and offers the actions the server has recorded', async () => {
     const fetchMock = mockFetch(routes);
     show({ id: 5, login: 'comp', name: 'Test compliance', roles: ['compliance'] });
     await screen.findByRole('cell', { name: 'Update' });
-    expect(await screen.findByRole('option', { name: 'Test operator (ops)' })).toBeInTheDocument();
-    expect(await screen.findByRole('option', { name: 'Set scopes' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by action' }));
+    expect(await screen.findByRole('menuitemradio', { name: 'Set scopes' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
     // The names come from the lookup; the administrators' user list is never asked for.
     expect(fetchMock.mock.calls.some(([url]) => String(url).split('?')[0] === '/api/admin/users')).toBe(false);
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by user' }), 'Test operator (ops)');
+    await choose('user', 'Test operator (ops)');
     await waitFor(() => expect(asked(fetchMock, 'user_id=7')).toBe(true));
     // Choosing a record type asks for that type's actions.
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by record type' }), 'Broker');
+    await choose('record type', 'Broker');
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/audit-log/actions?entity=broker'))).toBe(true));
   });
 

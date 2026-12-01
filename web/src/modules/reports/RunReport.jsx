@@ -3,12 +3,15 @@ import { useMutation } from '@tanstack/react-query';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { api, download, errorMessage, fieldErrors } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { Button, EmptyState, ErrorState, Field, LinkButton, PageHeader, Select, Spinner, useToast } from '../../ui';
+import { ChevronDown, Download, FileBarChart, FileQuestion, FileSpreadsheet, FileText, Play, Table2 } from 'lucide-react';
+import { Button, Card, CardBody, CardFooter, CardHeader, DropdownMenu, EmptyState, ErrorState, Field, LinkButton, MenuItem, PageHeader, Select, Skeleton, SkeletonTable, SkeletonText, useToast } from '../../ui';
 import { CoverageOverride, coverageParams, effectiveCoverage } from './CoverageOverride.jsx';
 import { initialParams, ParamForm } from './ParamForm.jsx';
 import { allReports, compact, CONSOLIDATE_OPTIONS, FORMAT_LABELS, useCatalogue } from './reportApi.js';
 import { ReportResult } from './ReportResult.jsx';
 import './reports.css';
+
+const FORMAT_ICONS = { pdf: FileText, xlsx: FileSpreadsheet, csv: Table2 };
 
 /** The coverage override carried in a deep link, or null. */
 function overrideFrom(search) {
@@ -90,37 +93,65 @@ function RunForm({ def, defaults }) {
     }
   };
 
+  const hasResult = Boolean(result);
   return (
-    <>
-      <form className="panel reports-form" onSubmit={submit} noValidate>
-        {def.coverage ? <CoverageOverride value={override} onChange={setOverride} /> : null}
-        <ParamForm params={def.params} values={values} onChange={setValues} errors={errors} defaults={defaults} asOf={coverage.as_of} />
-        {def.splittable ? (
-          <div className="reports-split">
+    <div className="reports-run">
+      <Card as="form" className="reports-params" aria-label="Parameters" onSubmit={submit} noValidate>
+        <CardHeader title="Parameters" divided />
+        <CardBody className="reports-params__body">
+          {def.coverage ? <CoverageOverride value={override} onChange={setOverride} /> : null}
+          <ParamForm params={def.params} values={values} onChange={setValues} errors={errors} defaults={defaults} asOf={coverage.as_of} columns={1} />
+          {def.splittable ? (
             <Field label="Separate statement for" help="Runs the report once for each and shows them one after another." error={errors.consolidate_by}>
               <Select value={consolidate} onChange={setConsolidate} options={CONSOLIDATE_OPTIONS} placeholder="The whole coverage together" />
             </Field>
+          ) : null}
+        </CardBody>
+        <CardFooter className="reports-params__actions">
+          <DropdownMenu
+            label="Export as"
+            trigger={<Button icon={Download} iconRight={ChevronDown} busy={Boolean(downloading)}>Export</Button>}
+          >
+            {Object.keys(FORMAT_LABELS).map((format) => (
+              <MenuItem key={format} icon={FORMAT_ICONS[format]} onSelect={() => save(format)}>
+                {FORMAT_LABELS[format]}
+              </MenuItem>
+            ))}
+          </DropdownMenu>
+          <Button type="submit" variant="primary" icon={Play} busy={run.isPending}>Run report</Button>
+        </CardFooter>
+      </Card>
+
+      <div className="reports-run__result">
+        {run.isPending && !hasResult ? <ResultSkeleton title={def.name} /> : null}
+        {run.error && !hasResult && !run.isPending ? (
+          <div className="reports-doc reports-doc--state">
+            <ErrorState compact error={run.error} title="The report could not be run" onRetry={() => run.mutate(request)} />
           </div>
         ) : null}
-        <div className="reports-form__actions">
-          <Button type="submit" variant="primary" busy={run.isPending}>Run report</Button>
-          <span className="reports-form__gap" />
-          {Object.keys(FORMAT_LABELS).map((format) => (
-            <Button key={format} onClick={() => save(format)} busy={downloading === format} disabled={Boolean(downloading) && downloading !== format}>
-              Download {FORMAT_LABELS[format]}
-            </Button>
-          ))}
-        </div>
-      </form>
-      {run.isPending && !result ? <div className="reports-result"><Spinner label="Running the report" /></div> : null}
-      {run.error && !result ? <div className="reports-result"><ErrorState error={run.error} title="The report could not be run" onRetry={() => run.mutate(request)} /></div> : null}
-      <ReportResult result={result} stale={run.isPending} />
-      {!result && !run.isPending && !run.error ? (
-        <div className="reports-result">
-          <EmptyState title="Nothing run yet" description="Set the parameters and choose Run report to see it here, or download it straight away." compact />
-        </div>
-      ) : null}
-    </>
+        <ReportResult result={result} stale={run.isPending} />
+        {!hasResult && !run.isPending && !run.error ? (
+          <div className="reports-doc reports-doc--state">
+            <EmptyState compact icon={FileBarChart} title="Nothing run yet" description="Set the parameters and run the report to read it here, or export it straight to a file." />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ResultSkeleton({ title }) {
+  return (
+    <div className="reports-doc" role="status">
+      <span className="visually-hidden">Running {title}</span>
+      <div className="reports-doc__head" aria-hidden="true">
+        <Skeleton width={260} height={18} />
+        <Skeleton width={180} height={12} style={{ marginTop: 10 }} />
+      </div>
+      <div className="reports-doc__body" aria-hidden="true">
+        <SkeletonTable rows={10} columns={5} />
+      </div>
+    </div>
   );
 }
 
@@ -134,7 +165,17 @@ export function RunReport() {
     return (
       <>
         <PageHeader title="Report" back={back} />
-        <Spinner label="Loading the report" />
+        <div className="reports-run">
+          <Card padded className="reports-params" role="status">
+            <span className="visually-hidden">Loading the report</span>
+            <SkeletonText lines={6} />
+          </Card>
+          <div className="reports-run__result">
+            <div className="reports-doc reports-doc--state" aria-hidden="true">
+              <SkeletonText lines={4} />
+            </div>
+          </div>
+        </div>
       </>
     );
   }
@@ -151,6 +192,7 @@ export function RunReport() {
       <>
         <PageHeader title="Report not found" back={back} />
         <EmptyState
+          icon={FileQuestion}
           title="This report is not in your catalogue"
           description="It may have been renamed, or your role may not include it."
           action={<LinkButton to="/reports" variant="primary">Open the report catalogue</LinkButton>}

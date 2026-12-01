@@ -4,7 +4,9 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate } from '../../lib/format.js';
-import { Button, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, LinkButton, PageHeader, Pagination, Select, Spinner, StatusBadge, Tabs, Textarea, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { Archive, Bell, BellOff, BellRing, CalendarDays, ChartLine, ChartPie, Check, CheckCheck, History as History_, Inbox, RefreshCw, UserRound, Wallet } from 'lucide-react';
+import { Avatar, Button, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, IconButton, LinkButton, PageHeader, Pagination, SegmentedControl, Skeleton, StatusBadge, Tabs, Textarea, cx, useToast } from '../../ui';
+import { relativeDay } from '../admin/relativeTime.js';
 import { KINDS } from './sentence.js';
 import './alerts.css';
 
@@ -12,15 +14,31 @@ import './alerts.css';
 export const ALERT_ROLES = ['admin', 'operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance'];
 const RUN_ROLES = ['admin', 'operations', 'compliance', 'fund_manager'];
 
-const KIND_OPTIONS = KINDS.map((k) => ({ value: k.value, label: `${k.label} alerts` }));
 const HISTORY_STATUS = [{ value: 'closed', label: 'Closed' }, { value: 'acknowledged', label: 'Acknowledged' }, { value: 'open', label: 'Open' }];
 
-function subject(event) {
-  const parts = [];
-  if (event.account_id) parts.push(<Link key="a" to={`/clients/accounts/${event.account_id}`}>{event.account_code}</Link>);
-  if (event.security_id) parts.push(<Link key="s" to={`/securities/${event.security_id}`}>{event.security_name}</Link>);
-  if (!parts.length) return 'Whole coverage';
-  return parts.length === 2 ? <>{parts[0]}, {parts[1]}</> : parts[0];
+const KIND_ICONS = { portfolio: ChartPie, market: ChartLine, account: UserRound };
+/** The icon that stands for a kind of alert rule. */
+export const kindIcon = (kind) => KIND_ICONS[kind] || Bell;
+
+/** The account and security an alert is about, as chips that link to them. */
+function Subject({ event }) {
+  if (!event.account_id && !event.security_id) return <span className="alerts-chip alerts-chip--plain">Whole coverage</span>;
+  return (
+    <span className="alerts-chips">
+      {event.account_id ? (
+        <Link className="alerts-chip" to={`/clients/accounts/${event.account_id}`} title={event.account_name || undefined}>
+          <Wallet size={12} strokeWidth={1.75} aria-hidden="true" />
+          {event.account_code}
+        </Link>
+      ) : null}
+      {event.security_id ? (
+        <Link className="alerts-chip" to={`/securities/${event.security_id}`}>
+          <ChartLine size={12} strokeWidth={1.75} aria-hidden="true" />
+          <span>{event.security_name}</span>
+        </Link>
+      ) : null}
+    </span>
+  );
 }
 
 function groupByRule(rows) {
@@ -37,7 +55,7 @@ function DecideDialog({ target, onClose }) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [note, setNote] = useState('');
-  const { action, events } = target;
+  const { action, events, picked = false } = target;
   const many = events.length > 1;
   const closing = action === 'close';
 
@@ -51,6 +69,7 @@ function DecideDialog({ target, onClose }) {
       toast.success(closing ? 'Alert closed' : many ? `${events.length} alerts acknowledged` : 'Alert acknowledged');
       queryClient.invalidateQueries({ queryKey: ['alerts'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      if (target.onDone) target.onDone();
       onClose();
     },
     onError: (error) => {
@@ -68,7 +87,7 @@ function DecideDialog({ target, onClose }) {
       size="md"
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={decide.isPending} onClick={() => decide.mutate()}>
             {confirm}
           </Button>
@@ -76,11 +95,11 @@ function DecideDialog({ target, onClose }) {
       }
     >
       <div className="stack">
-        {many ? <p>Every open alert of the rule "{events[0].rule_name}" is marked as seen.</p> : <p>{events[0].message}</p>}
-        <p className="muted">
+        {many ? <p>{picked ? `The ${events.length} selected alerts are marked as seen.` : `Every open alert of the rule "${events[0].rule_name}" is marked as seen.`}</p> : <p>{events[0].message}</p>}
+        <p className="alerts-quiet">
           {closing ? 'A closed alert moves to History and needs nothing more.' : 'An acknowledged alert stays in this list, marked as seen, until it is closed.'}
         </p>
-        <Field label="Note" help="Optional. What was done about it.">
+        <Field label="Note" optional help="What was done about it.">
           <Textarea rows={3} value={note} onChange={setNote} />
         </Field>
       </div>
@@ -88,75 +107,123 @@ function DecideDialog({ target, onClose }) {
   );
 }
 
-function OpenAlerts({ canWrite }) {
+function AlertRow({ event, canWrite, selected, onSelect, onDecide }) {
+  const open = event.status === 'open';
+  return (
+    <li className={cx('alerts-row', selected && 'is-selected', !open && 'is-seen')}>
+      {canWrite ? (
+        <input type="checkbox" className="alerts-row__check" checked={selected} onChange={() => onSelect(event.id)} aria-label={`Select: ${event.message}`} />
+      ) : null}
+      <span className={cx('alerts-row__state', open && 'is-open')} aria-hidden="true">
+        {open ? <span className="alerts-row__dot" /> : <CheckCheck size={14} strokeWidth={1.75} />}
+      </span>
+      <span className="alerts-row__main">
+        <span className="alerts-row__message">{event.message}</span>
+        <span className="alerts-row__meta">
+          <Subject event={event} />
+          {!open ? <StatusBadge status="acknowledged" /> : null}
+        </span>
+      </span>
+      <span className="alerts-row__end">
+        <span className="alerts-row__time" title={formatDate(event.triggered_on)}>{relativeDay(event.triggered_on)}</span>
+        {canWrite ? (
+          <span className="alerts-row__actions">
+            {open ? <IconButton size="sm" icon={Check} label={`Acknowledge: ${event.message}`} onClick={() => onDecide({ action: 'acknowledge', events: [event] })} /> : null}
+            <IconButton size="sm" icon={Archive} label={`Close: ${event.message}`} onClick={() => onDecide({ action: 'close', events: [event] })} />
+          </span>
+        ) : null}
+      </span>
+    </li>
+  );
+}
+
+function InboxSkeleton() {
+  return (
+    <div className="alerts-group" role="status">
+      <span className="visually-hidden">Loading alerts</span>
+      <div className="alerts-group__head" aria-hidden="true"><Skeleton width={180} height={14} /></div>
+      <ul aria-hidden="true">
+        {Array.from({ length: 6 }, (_, i) => (
+          <li key={i} className="alerts-row">
+            <Skeleton circle width={14} />
+            <span className="alerts-row__main"><Skeleton width={`${70 - (i % 3) * 12}%`} height={12} /><Skeleton width={120} height={10} /></span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function OpenAlerts({ canWrite, summary }) {
   const [kind, setKind] = useState('');
   const [deciding, setDeciding] = useState(null);
+  const [selected, setSelected] = useState([]);
   const params = { status: 'open,acknowledged', kind, pageSize: 500 };
   const alerts = useQuery({ queryKey: ['alerts', 'open', params], queryFn: () => api.get('/alerts', params) });
-  const groups = useMemo(() => groupByRule(alerts.data?.rows || []), [alerts.data]);
+  const rows = alerts.data?.rows;
+  const groups = useMemo(() => groupByRule(rows || []), [rows]);
 
-  const columns = [
-    { key: 'triggered_on', label: 'Raised', format: 'date', width: 110 },
-    { key: 'subject', label: 'About', width: 220, render: subject },
-    { key: 'message', label: 'What happened' },
-    { key: 'status', label: 'Status', width: 130, render: (row) => <StatusBadge status={row.status} tone={row.status === 'open' ? 'pending' : 'neutral'} label={row.status === 'open' ? 'Open' : 'Acknowledged'} /> },
-    ...(canWrite
-      ? [{
-          key: 'actions', label: '', align: 'right', width: 190,
-          render: (row) => (
-            <span className="alerts-rowactions">
-              {row.status === 'open' ? (
-                <Button size="sm" onClick={() => setDeciding({ action: 'acknowledge', events: [row] })} aria-label={`Acknowledge: ${row.message}`}>
-                  Acknowledge
-                </Button>
-              ) : null}
-              <Button size="sm" onClick={() => setDeciding({ action: 'close', events: [row] })} aria-label={`Close: ${row.message}`}>
-                Close
-              </Button>
-            </span>
-          ),
-        }]
-      : []),
-  ];
+  // Only what is still on the list can be selected.
+  const picked = (rows || []).filter((r) => selected.includes(r.id));
+  const pickedOpen = picked.filter((r) => r.status === 'open');
+  const toggle = (id) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  const byKind = summary?.by_kind || {};
+  const kinds = [{ value: '', label: 'All' }, ...KINDS.map((k) => ({ value: k.value, label: byKind[k.value] ? <>{k.label}<span className="alerts-kindcount">{byKind[k.value]}</span></> : k.label, icon: kindIcon(k.value) }))];
 
   return (
     <>
-      <Toolbar>
-        <Select aria-label="Filter by kind of alert" placeholder="All kinds of alert" value={kind} onChange={setKind} options={KIND_OPTIONS} />
-      </Toolbar>
-      {alerts.isPending ? <Spinner label="Loading alerts" /> : null}
+      <FilterBar aria-label="Filters">
+        <SegmentedControl aria-label="Filter by kind of alert" value={kind} onChange={(value) => { setKind(value); setSelected([]); }} options={kinds} />
+      </FilterBar>
+      {alerts.isPending ? <InboxSkeleton /> : null}
       {alerts.error ? <ErrorState error={alerts.error} title="The alerts could not be loaded" onRetry={alerts.refetch} /> : null}
       {alerts.data && !groups.length ? (
         <EmptyState
+          icon={BellOff}
           title="No alerts are open"
-          description="Alerts appear here when a rule fires during daily processing. Set up what to watch for under Alert rules."
+          description={kind ? 'No rule of this kind has an alert waiting. Choose another kind to see the rest.' : 'Alerts appear here when a rule fires during daily processing. Set up what to watch for under Alert rules.'}
           action={<LinkButton to="/alerts/rules">Open alert rules</LinkButton>}
         />
       ) : null}
-      <div className="stack-lg">
+      <div className="alerts-inbox">
         {groups.map((group) => {
           const open = group.rows.filter((r) => r.status === 'open');
+          const Icon = kindIcon(group.kind);
           return (
-            <section key={group.id} aria-label={group.name}>
-              <div className="alerts-grouphead">
-                <h2>
+            <section key={group.id} className="alerts-group" aria-label={group.name}>
+              <div className="alerts-group__head">
+                <Icon className="alerts-group__icon" size={16} strokeWidth={1.75} aria-hidden="true" />
+                <h2 className="alerts-group__title">
                   <Link to={`/alerts/rules/${group.id}`}>{group.name}</Link>
                 </h2>
-                <span className="muted">
+                <span className="alerts-group__count">
                   {group.rows.length === 1 ? '1 alert' : `${group.rows.length} alerts`}
                   {open.length !== group.rows.length ? `, ${open.length} not yet acknowledged` : ''}
                 </span>
                 {canWrite && open.length > 1 ? (
-                  <Button size="sm" variant="quiet" onClick={() => setDeciding({ action: 'acknowledge', events: open })}>
+                  <Button className="alerts-group__all" size="sm" variant="ghost" icon={CheckCheck} onClick={() => setDeciding({ action: 'acknowledge', events: open })}>
                     Acknowledge all {open.length}
                   </Button>
                 ) : null}
               </div>
-              <DataTable columns={columns} rows={group.rows} maxHeight="none" />
+              <ul>
+                {group.rows.map((event) => (
+                  <AlertRow key={event.id} event={event} canWrite={canWrite} selected={selected.includes(event.id)} onSelect={toggle} onDecide={setDeciding} />
+                ))}
+              </ul>
             </section>
           );
         })}
       </div>
+      {canWrite && picked.length ? (
+        <div className="alerts-bulk" role="status">
+          <span className="alerts-bulk__count">{picked.length === 1 ? '1 alert selected' : `${picked.length} alerts selected`}</span>
+          <Button size="sm" icon={Check} disabled={!pickedOpen.length} onClick={() => setDeciding({ action: 'acknowledge', events: pickedOpen, picked: true, onDone: () => setSelected([]) })}>
+            Acknowledge{pickedOpen.length && pickedOpen.length !== picked.length ? ` ${pickedOpen.length}` : ''}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected([])}>Clear selection</Button>
+        </div>
+      ) : null}
       {deciding ? <DecideDialog target={deciding} onClose={() => setDeciding(null)} /> : null}
     </>
   );
@@ -175,33 +242,54 @@ function History() {
     setter(value);
     setPage(1);
   };
+  const range = from || to ? `${from ? formatDate(from) : 'Start'} to ${to ? formatDate(to) : 'today'}` : null;
+  const narrowed = Boolean(kind || from || to);
 
   return (
     <>
-      <Toolbar>
-        <Select aria-label="Filter by status" placeholder="Any status" value={status} onChange={reset(setStatus)} options={HISTORY_STATUS} />
-        <Select aria-label="Filter by kind of alert" placeholder="All kinds of alert" value={kind} onChange={reset(setKind)} options={KIND_OPTIONS} />
-        <DateInput aria-label="Raised from" value={from} onChange={reset(setFrom)} />
-        <DateInput aria-label="Raised to" value={to} onChange={reset(setTo)} />
-        <ToolbarSpacer />
-      </Toolbar>
+      <FilterBar aria-label="Filters" onClear={narrowed ? () => { setKind(''); setFrom(''); setTo(''); setPage(1); } : undefined}>
+        <FilterChip label="Status" value={status} onChange={reset(setStatus)} options={HISTORY_STATUS} />
+        <FilterChip label="Kind" aria-label="Filter by kind of alert" value={kind} onChange={reset(setKind)} options={KINDS.map((k) => ({ value: k.value, label: k.label }))} />
+        <FilterChip label="Raised" aria-label="Filter by date raised" icon={CalendarDays} valueLabel={range} onClear={() => { setFrom(''); setTo(''); setPage(1); }} width={240}>
+          <div className="alerts-daterange">
+            <Field label="From"><DateInput value={from} max={to || undefined} onChange={reset(setFrom)} /></Field>
+            <Field label="To"><DateInput value={to} min={from || undefined} onChange={reset(setTo)} /></Field>
+          </div>
+        </FilterChip>
+      </FilterBar>
       <DataTable
+        caption="Alert history"
         columns={[
           { key: 'triggered_on', label: 'Raised', format: 'date', width: 110 },
-          { key: 'rule_name', label: 'Rule', width: 180 },
-          { key: 'subject', label: 'About', width: 200, render: subject },
-          { key: 'message', label: 'What happened' },
-          { key: 'status', label: 'Status', width: 130, render: (row) => <StatusBadge status={row.status} tone={row.status === 'open' ? 'pending' : 'neutral'} /> },
-          { key: 'handled', label: 'Handled by', width: 180, render: (row) => (row.closed_by_name || row.acknowledged_by_name ? `${row.closed_by_name || row.acknowledged_by_name}, ${formatDate((row.closed_at || row.acknowledged_at || '').slice(0, 10))}` : '—') },
-          { key: 'note', label: 'Note' },
+          { key: 'rule_name', label: 'Rule', width: '16%', wrap: true, render: (row) => <Link to={`/alerts/rules/${row.alert_rule_id}`}>{row.rule_name}</Link> },
+          { key: 'message', label: 'What happened', width: '32%', wrap: true },
+          { key: 'subject', label: 'About', render: (row) => <Subject event={row} /> },
+          { key: 'status', label: 'Status', width: 130, render: (row) => <StatusBadge status={row.status} tone={row.status === 'open' ? 'warning' : undefined} /> },
+          {
+            key: 'handled', label: 'Handled by', width: 180,
+            render: (row) => {
+              const name = row.closed_by_name || row.acknowledged_by_name;
+              if (!name) return '—';
+              return (
+                <span className="alerts-who">
+                  <Avatar name={name} size={20} />
+                  <span className="alerts-who__text">
+                    <span>{name}</span>
+                    <span className="alerts-who__when">{formatDate((row.closed_at || row.acknowledged_at || '').slice(0, 10))}</span>
+                  </span>
+                </span>
+              );
+            },
+          },
+          { key: 'note', label: 'Note', width: '16%', wrap: true },
         ]}
         rows={alerts.data?.rows}
         loading={alerts.isPending}
         error={alerts.error}
         onRetry={alerts.refetch}
-        empty={{ title: 'No alerts match', description: 'Change the status or widen the dates.' }}
+        empty={{ icon: History_, title: 'No alerts match', description: 'Change the status or widen the dates.' }}
+        footer={<Pagination page={page} pageSize={pageSize} total={alerts.data?.total} onPageChange={setPage} onPageSizeChange={reset(setPageSize)} />}
       />
-      <Pagination page={page} pageSize={pageSize} total={alerts.data?.total} onPageChange={setPage} onPageSizeChange={reset(setPageSize)} />
     </>
   );
 }
@@ -231,20 +319,21 @@ export function Alerts() {
     <>
       <PageHeader
         title="Alerts"
-        description="What the alert rules have raised. Acknowledge an alert to show it has been seen; close it when nothing more is needed."
+        description="What the alert rules have raised. Acknowledge an alert to show it was seen; close it when nothing more is needed."
         actions={
           <>
-            <LinkButton to="/alerts/rules">Alert rules</LinkButton>
+            <LinkButton to="/alerts/rules" icon={BellRing}>Alert rules</LinkButton>
             {hasRole(user, ...RUN_ROLES) ? (
-              <Button busy={run.isPending} onClick={() => run.mutate()}>
+              <Button icon={RefreshCw} busy={run.isPending} onClick={() => run.mutate()}>
                 Check alerts now
               </Button>
             ) : null}
           </>
         }
-      />
-      <Tabs label="Alerts" value={tab} onChange={setTab} tabs={[{ id: 'open', label: 'Open', count: live }, { id: 'history', label: 'History' }]} />
-      {tab === 'open' ? <OpenAlerts canWrite={canWrite} /> : <History />}
+      >
+        <Tabs label="Alerts" value={tab} onChange={setTab} tabs={[{ id: 'open', label: 'Open', count: live, icon: Inbox }, { id: 'history', label: 'History', icon: History_ }]} />
+      </PageHeader>
+      {tab === 'open' ? <OpenAlerts canWrite={canWrite} summary={summary.data} /> : <History />}
     </>
   );
 }

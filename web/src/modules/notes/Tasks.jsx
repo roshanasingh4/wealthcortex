@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { today } from '../../lib/format.js';
-import { Button, DateInput, Dialog, ErrorState, Field, FormGrid, PageHeader, RefPicker, Select, Spinner, Tabs, Textarea, TextInput, Toolbar, useToast } from '../../ui';
+import { Calendar, ListChecks, ListTodo, Trash2, UserRound, Users } from 'lucide-react';
+import { Button, Card, CardFooter, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, FormGrid, PageHeader, RefPicker, SegmentedControl, SkeletonText, Tabs, Textarea, TextInput, useToast } from '../../ui';
 import { NOTE_ROLES } from './NotesPanel.jsx';
 import { TaskList, TaskQuickAdd } from './TaskList.jsx';
 import './notes.css';
@@ -14,12 +15,12 @@ function addDays(date, n) {
   return d.toISOString().slice(0, 10);
 }
 
-const STATUSES = [{ value: 'open', label: 'Open' }, { value: 'done', label: 'Done' }, { value: 'all', label: 'Open and done' }];
+const STATUSES = [{ value: 'open', label: 'Open' }, { value: 'done', label: 'Done' }, { value: 'all', label: 'All' }];
 const DUE = [
   { value: 'overdue', label: 'Overdue' },
-  { value: 'today', label: 'Due today or earlier' },
-  { value: 'week', label: 'Due in the next 7 days' },
-  { value: 'month', label: 'Due in the next 30 days' },
+  { value: 'today', label: 'Today or earlier' },
+  { value: 'week', label: 'Next 7 days' },
+  { value: 'month', label: 'Next 30 days' },
 ];
 
 /** The query for a due filter. `due_before` is inclusive on the server. */
@@ -70,10 +71,10 @@ function TaskDialog({ task, onClose }) {
       size="md"
       footer={
         <>
-          <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate()}>
+          <Button className="notes-dialog__delete" variant="danger" icon={Trash2} busy={remove.isPending} onClick={() => remove.mutate()}>
             Delete task
           </Button>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>
             Save task
           </Button>
@@ -90,7 +91,7 @@ function TaskDialog({ task, onClose }) {
         <Field label="Assigned to" error={errors.assigned_to}>
           <RefPicker resource="tasks/assignees" value={v.assigned_to} label={task.assigned_to_name} clearable={false} onChange={(assigned_to) => setV({ ...v, assigned_to })} />
         </Field>
-        <Field label="Detail" span="full" error={errors.detail}>
+        <Field label="Detail" optional span="full" error={errors.detail}>
           <Textarea rows={4} value={v.detail} onChange={(detail) => setV({ ...v, detail })} />
         </Field>
       </FormGrid>
@@ -110,28 +111,36 @@ export function Tasks() {
   const params = { ...(tab === 'mine' ? { mine: 1 } : {}), ...(status === 'all' ? {} : { status }), ...dueParams(due), pageSize: 200 };
   const tasks = useQuery({ queryKey: ['tasks', 'page', params], queryFn: () => api.get('/tasks', params) });
 
+  const rows = tasks.data?.rows;
   return (
     <>
-      <PageHeader title="Tasks" description="Things to follow up. Tick a task when it is done; it stays under Done." />
-      <Tabs label="Whose tasks" value={tab} onChange={setTab} tabs={[{ id: 'mine', label: 'My tasks' }, { id: 'all', label: 'All tasks' }]} />
-      <Toolbar>
-        <Select aria-label="Filter by status" value={status} onChange={(value) => setStatus(value || 'open')} options={STATUSES} />
-        <Select aria-label="Filter by due date" placeholder="Any due date" value={due} onChange={setDue} options={DUE} />
-      </Toolbar>
-      {canWrite ? <TaskQuickAdd /> : null}
-      {tasks.isPending ? <Spinner label="Loading tasks" /> : null}
-      {tasks.error ? <ErrorState error={tasks.error} title="The tasks could not be loaded" onRetry={tasks.refetch} /> : null}
-      {tasks.data ? (
-        <>
-          <TaskList
-            tasks={tasks.data.rows}
-            showAssignee={tab === 'all'}
-            onOpen={canWrite ? setEditing : undefined}
-            empty={tab === 'mine' ? 'You have no tasks that match. Add one in the line above.' : 'No tasks match these filters.'}
+      <PageHeader title="Tasks" description="Things to follow up. Tick a task when it is done; it moves to Done.">
+        <Tabs label="Whose tasks" value={tab} onChange={setTab} tabs={[{ id: 'mine', label: 'My tasks', icon: UserRound }, { id: 'all', label: 'All tasks', icon: Users }]} />
+      </PageHeader>
+      <FilterBar aria-label="Filters">
+        <SegmentedControl aria-label="Filter by status" value={status} onChange={(value) => setStatus(value || 'open')} options={STATUSES} />
+        <FilterChip label="Due" aria-label="Filter by due date" icon={Calendar} value={due} onChange={setDue} options={DUE} />
+      </FilterBar>
+      <Card className="notes-taskcard">
+        {canWrite ? <div className="notes-taskcard__add"><TaskQuickAdd /></div> : null}
+        {tasks.isPending ? (
+          <div className="notes-taskcard__state" role="status">
+            <span className="visually-hidden">Loading tasks</span>
+            <SkeletonText lines={5} />
+          </div>
+        ) : null}
+        {tasks.error ? <ErrorState compact error={tasks.error} title="The tasks could not be loaded" onRetry={tasks.refetch} /> : null}
+        {rows && !rows.length ? (
+          <EmptyState
+            compact
+            icon={status === 'done' ? ListChecks : ListTodo}
+            title={due || status !== 'open' ? 'No tasks match these filters' : tab === 'mine' ? 'You have no open tasks' : 'No open tasks'}
+            description={due || status !== 'open' ? 'Change the status or the due date.' : canWrite ? 'Add one in the line above.' : undefined}
           />
-          {tasks.data.total > tasks.data.rows.length ? <p className="muted notes-empty">Showing the first {tasks.data.rows.length} of {tasks.data.total}. Narrow the filters to see the rest.</p> : null}
-        </>
-      ) : null}
+        ) : null}
+        {rows?.length ? <TaskList inset tasks={rows} showAssignee={tab === 'all'} onOpen={canWrite ? setEditing : undefined} /> : null}
+        {rows && tasks.data.total > rows.length ? <CardFooter>Showing the first {rows.length} of {tasks.data.total}. Narrow the filters to see the rest.</CardFooter> : null}
+      </Card>
       {editing ? <TaskDialog key={editing.id} task={editing} onClose={() => setEditing(null)} /> : null}
     </>
   );

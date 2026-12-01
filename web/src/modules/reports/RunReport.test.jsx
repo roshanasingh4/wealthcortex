@@ -80,7 +80,9 @@ describe('RunReport', () => {
       ['The whole coverage together', 'Each account', 'Each owner', 'Each family group', 'Each strategy']);
     expect(screen.getByText('All clients', { selector: 'strong' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run report' })).toBeInTheDocument();
-    expect(['Download PDF', 'Download Excel', 'Download CSV'].every((name) => screen.getByRole('button', { name }))).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['PDF', 'Excel', 'CSV']);
+    await userEvent.keyboard('{Escape}');
     expect(screen.getByText('Nothing run yet')).toBeInTheDocument();
   });
 
@@ -94,7 +96,10 @@ describe('RunReport', () => {
     const result = await screen.findByRole('article', { name: 'Portfolio appraisal by asset class' });
     const [call] = callsTo(fetchMock, 'POST', '/api/reports/portfolio-appraisal/run');
     expect(bodyOf(call)).toEqual({ group_by: 'sector', top_n: '5', scope_kind: 'firm' });
-    expect(within(result).getByText(/As of 31 Mar 2025 · Coverage: All clients · 6 rows · Generated/)).toBeInTheDocument();
+    expect(within(result).getByText('As of 31 Mar 2025')).toBeInTheDocument();
+    expect(within(result).getByText('All clients', { selector: 'strong' })).toBeInTheDocument();
+    expect(within(result).getByText('6 rows')).toBeInTheDocument();
+    expect(within(result).getByText(/^Generated \d/)).toBeInTheDocument();
 
     const table = within(result).getByRole('table');
     expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Security', 'Quantity', 'Price', 'Market value', 'Unrealized gain', 'Weight']);
@@ -202,15 +207,21 @@ describe('RunReport', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Show lots' }));
     await userEvent.selectOptions(screen.getByLabelText('Separate statement for'), 'family_group');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Download Excel' }));
+    const exportAs = async (format) => {
+      await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: format }));
+    };
+    await exportAs('Excel');
     expect(await screen.findByText('Portfolio appraisal downloaded as Excel')).toBeInTheDocument();
     const [xlsx] = callsTo(fetchMock, 'GET', '/api/reports/portfolio-appraisal/run');
     const query = new URLSearchParams(String(xlsx[0]).split('?')[1]);
     expect(Object.fromEntries(query)).toEqual({ as_of: '2025-01-31', group_by: 'asset_class', detail: 'true', scope_kind: 'firm', consolidate_by: 'family_group', format: 'xlsx' });
     expect(createObjectURL).toHaveBeenCalledTimes(1);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled());
+    await exportAs('PDF');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled());
+    await exportAs('CSV');
     await waitFor(() => expect(callsTo(fetchMock, 'GET', '/api/reports/portfolio-appraisal/run')).toHaveLength(3));
     const formats = callsTo(fetchMock, 'GET', '/api/reports/portfolio-appraisal/run').map(([url]) => new URLSearchParams(String(url).split('?')[1]).get('format'));
     expect(formats).toEqual(['xlsx', 'pdf', 'csv']);

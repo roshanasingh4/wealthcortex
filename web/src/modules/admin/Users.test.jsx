@@ -44,7 +44,8 @@ describe('Users', () => {
     renderAt('/admin/users');
 
     const locked = (await screen.findByText('meera.ops')).closest('tr');
-    expect(within(locked).getByText('Operations, Checker')).toBeInTheDocument();
+    expect(within(locked).getByText('Operations')).toBeInTheDocument();
+    expect(within(locked).getByText('Checker')).toBeInTheDocument();
     expect(within(locked).getByText('Locked')).toBeInTheDocument();
     expect(within(locked).getByText('—')).toBeInTheDocument(); // never signed in
 
@@ -155,12 +156,16 @@ describe('UserForm', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     // Access: one whole-firm rule; adding an unfinished rule is refused, removing all saves an empty list.
-    expect(screen.getByText('Every client of the firm')).toBeInTheDocument();
+    // Access: one whole-firm rule as a chip; a rule cannot be added until its record is chosen; removing all saves an empty list.
+    const access = screen.getByRole('heading', { name: 'Access' }).closest('section');
+    expect(within(access).getByText('Whole firm')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save access' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Add rule' }));
-    expect(screen.getByRole('combobox', { name: 'Rule 2: which account' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Save access' }));
-    expect(screen.getByText(/Choose which record each rule covers/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Remove rule 2' }));
+    const adding = screen.getByRole('dialog', { name: 'Add an access rule' });
+    expect(within(adding).getByRole('combobox', { name: 'Which account' })).toBeInTheDocument();
+    expect(within(adding).getByRole('button', { name: 'Add' })).toBeDisabled();
+    await userEvent.click(within(adding).getByRole('button', { name: 'Cancel' }));
+    expect(within(access).getAllByRole('listitem')).toHaveLength(1);
     await userEvent.click(screen.getByRole('button', { name: 'Remove rule 1' }));
     expect(screen.getByText('No rules. This user sees every client.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Save access' }));
@@ -185,9 +190,14 @@ describe('UserForm', () => {
     renderAt('/admin/users/4');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Rule 1: covers' }), 'Family group');
-    await userEvent.click(screen.getByRole('combobox', { name: 'Rule 1: which family group' }));
+    const adding = screen.getByRole('dialog', { name: 'Add an access rule' });
+    await userEvent.selectOptions(within(adding).getByRole('combobox', { name: 'Covers' }), 'Family group');
+    await userEvent.click(within(adding).getByRole('combobox', { name: 'Which family group' }));
     await userEvent.click(await screen.findByRole('option', { name: 'Sample family' }));
+    await userEvent.click(within(adding).getByRole('button', { name: 'Add' }));
+    const chip = screen.getByText('Sample family').closest('li');
+    expect(chip).toHaveTextContent('Family group');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Save access' }));
 
     expect(await screen.findByText('Access saved')).toBeInTheDocument();

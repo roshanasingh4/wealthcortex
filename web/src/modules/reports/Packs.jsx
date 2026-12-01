@@ -4,15 +4,16 @@ import { Link } from 'react-router-dom';
 import { api, download, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, PageHeader, Select, Textarea, TextInput, useToast } from '../../ui';
-import { coverageParams } from './CoverageOverride.jsx';
+import { ArrowDown, ArrowUp, MoreHorizontal, Package, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { Banner, Button, ConfirmDialog, DataTable, Dialog, DropdownMenu, Field, FormGrid, IconButton, MenuItem, MenuSeparator, PageHeader, SegmentedControl, Select, TextInput, Toolbar, ToolbarSpacer, useToast } from '../../ui';
+import { CoverageChip, coverageParams } from './CoverageOverride.jsx';
 import { initialParams, ParamForm } from './ParamForm.jsx';
 import { allReports, compact, PACK_ROLES, useCatalogue } from './reportApi.js';
 import './reports.css';
 
 const OUTPUTS = [
-  { value: 'merged', label: 'One PDF for the whole coverage' },
-  { value: 'per_account', label: 'One PDF for each account' },
+  { value: 'merged', label: 'One PDF' },
+  { value: 'per_account', label: 'One PDF per account' },
 ];
 
 let itemSeq = 0;
@@ -72,15 +73,15 @@ function PackDialog({ pack, reports, defaults, onClose, onSaved }) {
   };
 
   return (
-    <Dialog open onClose={onClose} title={pack?.id ? 'Edit report pack' : 'New report pack'} size="lg"
-      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="reports-pack-form" variant="primary" busy={save.isPending}>Save report pack</Button></>}>
-      <form id="reports-pack-form" className="stack" onSubmit={submit} noValidate>
+    <Dialog open onClose={onClose} title={pack?.id ? 'Edit report pack' : 'New report pack'} description="Reports print in the order listed, each with the parameters set here." size="lg"
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="reports-pack-form" variant="primary" busy={save.isPending}>Save report pack</Button></>}>
+      <form id="reports-pack-form" className="reports-packform" onSubmit={submit} noValidate>
         <FormGrid columns={2}>
           <Field label="Name" required error={errors.name}><TextInput value={name} onChange={setName} /></Field>
-          <Field label="Description"><Textarea value={description} onChange={setDescription} rows={1} /></Field>
+          <Field label="Description" optional><TextInput value={description} onChange={setDescription} /></Field>
         </FormGrid>
-        <div>
-          <h3 className="reports-section__title">Reports in this pack, in print order</h3>
+        <div className="reports-packform__items">
+          <h3 className="reports-packform__title">Reports in this pack</h3>
           {items.length ? (
             <ol className="reports-pack-items">
               {items.map((item, index) => {
@@ -90,26 +91,28 @@ function PackDialog({ pack, reports, defaults, onClose, onSaved }) {
                   <li key={item.key} className="reports-pack-item">
                     <div className="reports-pack-item__head">
                       <span className="reports-pack-item__name">{index + 1}. {def.name}</span>
-                      <Button size="sm" variant="quiet" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`Move ${def.name} up`}>Move up</Button>
-                      <Button size="sm" variant="quiet" disabled={index === items.length - 1} onClick={() => move(index, 1)} aria-label={`Move ${def.name} down`}>Move down</Button>
-                      <Button size="sm" variant="quiet" onClick={() => setItems((list) => list.filter((i) => i.key !== item.key))} aria-label={`Remove ${def.name}`}>Remove</Button>
+                      <IconButton size="sm" icon={ArrowUp} disabled={index === 0} onClick={() => move(index, -1)} label={`Move ${def.name} up`} />
+                      <IconButton size="sm" icon={ArrowDown} disabled={index === items.length - 1} onClick={() => move(index, 1)} label={`Move ${def.name} down`} />
+                      <IconButton size="sm" icon={X} onClick={() => setItems((list) => list.filter((i) => i.key !== item.key))} label={`Remove ${def.name}`} />
                     </div>
-                    {own.report_code ? <p className="num-neg" role="alert">{own.report_code}</p> : null}
+                    {own.report_code ? <p className="reports-error" role="alert">{own.report_code}</p> : null}
                     {def.params.length ? (
-                      <ParamForm params={def.params} values={item.values} errors={own} defaults={defaults}
-                        onChange={(values) => setItems((list) => list.map((i) => (i.key === item.key ? { ...i, values } : i)))} />
+                      <div className="reports-pack-item__params">
+                        <ParamForm params={def.params} values={item.values} errors={own} defaults={defaults} columns={2}
+                          onChange={(values) => setItems((list) => list.map((i) => (i.key === item.key ? { ...i, values } : i)))} />
+                      </div>
                     ) : null}
                   </li>
                 );
               })}
             </ol>
-          ) : <p className="muted">No reports yet. Choose one below.</p>}
-          {errors.items ? <p className="num-neg" role="alert">{errors.items}</p> : null}
+          ) : <p className="reports-pack-none">No reports yet. Choose one below.</p>}
+          {errors.items ? <p className="reports-error" role="alert">{errors.items}</p> : null}
           <div className="reports-pack-add">
             <Select aria-label="Report to add" placeholder="Choose a report to add" value={adding} onChange={setAdding} options={reports.map((r) => ({ value: r.code, label: `${r.category}: ${r.name}` }))} />
-            <Button onClick={add} disabled={!adding}>Add report</Button>
+            <Button icon={Plus} onClick={add} disabled={!adding}>Add report</Button>
           </div>
-          <p className="muted">Dates left empty are worked out each time the pack runs, so a pack keeps working month after month.</p>
+          <p className="reports-quiet">Dates left empty are worked out each time the pack runs, so a pack keeps working month after month.</p>
         </div>
       </form>
     </Dialog>
@@ -164,37 +167,59 @@ export function Packs() {
     <>
       <PageHeader
         title="Report packs"
-        description="A pack is a named, ordered set of reports with fixed parameters, printed together as one PDF."
-        actions={canWrite ? <Button variant="primary" onClick={() => setEditing({})} disabled={!catalogue.data}>New report pack</Button> : null}
+        description="A named, ordered set of reports with fixed parameters, printed together as one PDF."
+        actions={canWrite ? <Button variant="primary" icon={Plus} onClick={() => setEditing({})} disabled={!catalogue.data}>New report pack</Button> : null}
       />
-      <div className="reports-runbar">
-        <span>Packs run for <strong>{coverage.scope_label}</strong>, the coverage in the bar at the top.</span>
-        <Select aria-label="Output" value={output} onChange={(v) => setOutput(v || 'merged')} options={OUTPUTS} />
-        {last ? <span className="muted" role="status">{last.pack}: {last.count === 1 ? '1 file' : `${last.count} files`} stored in the <Link to="/reports/library">report library</Link>.</span> : null}
-      </div>
+      {last ? (
+        <Banner tone="success" role="status" onDismiss={() => setLast(null)}>
+          {last.pack}: {last.count === 1 ? '1 file' : `${last.count} files`} stored in <Link to="/reports/library">Generated reports</Link>.
+        </Banner>
+      ) : null}
+      <Toolbar aria-label="How packs run" className="reports-runbar">
+        <span className="reports-runbar__text">Packs run for</span>
+        <CoverageChip label={coverage.scope_label} />
+        <span className="reports-coverage__hint">from the top bar</span>
+        <ToolbarSpacer />
+        <SegmentedControl aria-label="Output" size="sm" value={output} onChange={setOutput} options={OUTPUTS} />
+      </Toolbar>
       <DataTable
+        caption="Report packs"
         columns={[
-          { key: 'name', label: 'Pack' },
-          { key: 'description', label: 'Description' },
-          { key: 'items', label: 'Reports, in order', format: (items) => (items || []).map((i) => i.report_name).join(', ') },
           {
-            key: 'actions', label: '', align: 'right', width: 260,
+            key: 'name', label: 'Pack', width: '32%',
             render: (row) => (
-              <span className="reports-row-actions">
-                <Button size="sm" onClick={() => run.mutate(row)} busy={run.isPending && run.variables?.id === row.id} aria-label={`Run ${row.name}`}>Run pack</Button>
-                {canWrite ? <Button size="sm" variant="quiet" onClick={() => setEditing(row)} aria-label={`Edit ${row.name}`}>Edit</Button> : null}
-                {canWrite ? <Button size="sm" variant="quiet" onClick={() => setAsking(row)} aria-label={`Delete ${row.name}`}>Delete</Button> : null}
+              <span className="reports-file">
+                <Package className="reports-file__icon" size={16} strokeWidth={1.75} aria-hidden="true" />
+                <span className="reports-file__text">
+                  <span className="reports-file__title">{row.name}</span>
+                  {row.description ? <span className="reports-file__sub">{row.description}</span> : null}
+                </span>
               </span>
             ),
+          },
+          { key: 'count', label: 'Reports', width: 90, align: 'right', render: (row) => <span className="num">{(row.items || []).length}</span> },
+          { key: 'items', label: 'In print order', wrap: true, format: (items) => (items || []).map((i) => i.report_name).join(', ') },
+          {
+            key: 'run', label: <span className="visually-hidden">Run</span>, align: 'right', width: 120,
+            render: (row) => <Button size="sm" icon={Play} onClick={() => run.mutate(row)} busy={run.isPending && run.variables?.id === row.id} aria-label={`Run ${row.name}`}>Run pack</Button>,
           },
         ]}
         rows={packs.data?.rows}
         loading={packs.isPending}
         error={packs.error}
         onRetry={packs.refetch}
+        rowActions={canWrite ? (row) => (
+          <DropdownMenu align="end" trigger={<IconButton size="sm" icon={MoreHorizontal} label={`More actions for ${row.name}`} tooltip={false} />}>
+            <MenuItem icon={Pencil} onSelect={() => setEditing(row)}>Edit</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={Trash2} danger onSelect={() => setAsking(row)}>Delete</MenuItem>
+          </DropdownMenu>
+        ) : undefined}
         empty={{
+          icon: Package,
           title: 'No report packs yet',
           description: canWrite ? 'Create one to print the same set of reports for any client in one go.' : 'Ask an operations user to create one.',
+          action: canWrite ? <Button variant="primary" icon={Plus} onClick={() => setEditing({})} disabled={!catalogue.data}>New report pack</Button> : undefined,
         }}
       />
       {editing ? (

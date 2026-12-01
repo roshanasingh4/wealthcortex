@@ -47,7 +47,7 @@ describe('Parameters', () => {
 
     // The description is the label of the control.
     expect(screen.getByRole('textbox', { name: 'Currency all values are reported in' })).toHaveValue('INR');
-    expect(screen.getByRole('checkbox', { name: 'Let a user approve their own changes (not recommended)' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Let a user approve their own changes (not recommended)' })).not.toBeChecked();
     expect(screen.getByRole('combobox', { name: 'Tax-lot method for new accounts' })).toHaveValue('fifo');
     const days = screen.getByRole('textbox', { name: 'Holding days after which equity and equity fund gains are long term' });
     expect(days).toHaveValue('365');
@@ -56,7 +56,7 @@ describe('Parameters', () => {
     expect(screen.getByLabelText('No entries are accepted on or before this date')).toHaveAttribute('type', 'date');
   });
 
-  it('saves a changed value when the field loses focus and confirms with a toast', async () => {
+  it('saves a changed value when the field loses focus and says so beside the field', async () => {
     const fetchMock = mockFetch(routes());
     show();
 
@@ -66,7 +66,8 @@ describe('Parameters', () => {
     expect(puts(fetchMock)).toEqual([]); // nothing is sent while typing
     await userEvent.tab();
 
-    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    const saved = await screen.findByText('Saved');
+    expect(within(saved.closest('li')).getByRole('textbox')).toHaveAccessibleName('Holding days after which equity and equity fund gains are long term');
     expect(puts(fetchMock)).toEqual([['/api/parameters/4', { value: '730' }]]);
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Holding days after which equity and equity fund gains are long term' })).toHaveValue('730'));
   });
@@ -88,13 +89,13 @@ describe('Parameters', () => {
     expect(puts(fetchMock)).toEqual([['/api/parameters/6', { value: '3000.50' }]]);
   });
 
-  it('saves a checkbox and a choice as soon as they change', async () => {
+  it('saves a switch and a choice as soon as they change', async () => {
     const fetchMock = mockFetch(routes());
     show();
 
-    await userEvent.click(await screen.findByRole('checkbox', { name: 'Let a user approve their own changes (not recommended)' }));
+    await userEvent.click(await screen.findByRole('switch', { name: 'Let a user approve their own changes (not recommended)' }));
     await waitFor(() => expect(puts(fetchMock)).toEqual([['/api/parameters/2', { value: 'true' }]]));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Let a user approve their own changes (not recommended)' })).toBeChecked());
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Let a user approve their own changes (not recommended)' })).toBeChecked());
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Tax-lot method for new accounts' }), 'Lifo');
     await waitFor(() => expect(puts(fetchMock)).toContainEqual(['/api/parameters/3', { value: 'lifo' }]));
@@ -118,7 +119,7 @@ describe('Parameters', () => {
     show({ id: 7, login: 'ops', name: 'Test operator', roles: ['operations'] });
 
     expect(await screen.findByRole('textbox', { name: 'Currency all values are reported in' })).toBeDisabled();
-    expect(screen.getByRole('checkbox', { name: 'Let a user approve their own changes (not recommended)' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Let a user approve their own changes (not recommended)' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'Tax-lot method for new accounts' })).toBeDisabled();
     expect(screen.getByText(/Only an administrator can change them/)).toBeInTheDocument();
     expect(puts(fetchMock)).toEqual([]);

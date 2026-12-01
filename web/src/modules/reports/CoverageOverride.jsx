@@ -1,4 +1,5 @@
 import { SCOPE_KINDS, scopeKind, useCoverage } from '../../lib/coverage.jsx';
+import { Users } from 'lucide-react';
 import { Button, RefPicker, Select } from '../../ui';
 
 /** The coverage a page should use: the override when one is set, else the one in the context bar. */
@@ -17,6 +18,16 @@ export function effectiveCoverage(coverage, override) {
 /** scope_kind / scope_id as request parameters. */
 export const coverageParams = (c) => (c.scope_kind === 'firm' || !c.scope_id ? { scope_kind: 'firm' } : { scope_kind: c.scope_kind, scope_id: c.scope_id });
 
+/** The coverage a report runs for, as a chip. */
+export function CoverageChip({ label }) {
+  return (
+    <span className="reports-chip">
+      <Users size={14} strokeWidth={1.75} aria-hidden="true" />
+      <strong>{label}</strong>
+    </span>
+  );
+}
+
 /**
  * States which coverage a report will run for and lets this one report use another, without touching the
  * coverage chosen in the bar at the top. `value` is null or `{ scope_kind, scope_id, scope_label }`.
@@ -26,17 +37,22 @@ export function CoverageOverride({ value, onChange }) {
   const current = effectiveCoverage(coverage, value);
   if (!value) {
     return (
-      <p className="reports-coverage">
-        <span>Runs for <strong>{coverage.scope_label}</strong>, the coverage in the bar at the top.</span>
-        <Button variant="quiet" size="sm" onClick={() => onChange({ scope_kind: coverage.scope_kind === 'firm' ? 'account' : coverage.scope_kind, scope_id: null, scope_label: '' })}>
+      <div className="reports-coverage">
+        <span className="reports-coverage__label">Coverage</span>
+        <span className="reports-coverage__line">
+          <CoverageChip label={coverage.scope_label} />
+          <span className="reports-coverage__hint">from the top bar</span>
+        </span>
+        <Button className="reports-coverage__switch" variant="ghost" size="sm" onClick={() => onChange({ scope_kind: coverage.scope_kind === 'firm' ? 'account' : coverage.scope_kind, scope_id: null, scope_label: '' })}>
           Use another coverage for this report
         </Button>
-      </p>
+      </div>
     );
   }
   const kind = scopeKind(value.scope_kind);
   return (
     <div className="reports-coverage reports-coverage--edit" role="group" aria-label="Coverage for this report">
+      <span className="reports-coverage__label">Coverage for this report</span>
       <Select
         aria-label="Cover by"
         value={value.scope_kind}
@@ -54,8 +70,8 @@ export function CoverageOverride({ value, onChange }) {
           onChange={(id, option) => onChange({ ...value, scope_id: id, scope_label: option?.label ?? '' })}
         />
       ) : null}
-      <Button variant="quiet" size="sm" onClick={() => onChange(null)}>Use the coverage bar again</Button>
-      {!current.overridden ? <span className="muted">Choose a record, or the report runs for {coverage.scope_label}.</span> : null}
+      {!current.overridden ? <span className="reports-coverage__hint">Choose a record, or the report runs for {coverage.scope_label}.</span> : null}
+      <Button className="reports-coverage__switch" variant="ghost" size="sm" onClick={() => onChange(null)}>Use the coverage bar again</Button>
     </div>
   );
 }

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { KeyRound, LockOpen, ShieldAlert } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDateTime } from '../../lib/format.js';
-import { Button, Checkbox, Dialog, EmptyState, ErrorState, Field, FormGrid, KeyValue, PageHeader, Spinner, TextInput, useToast } from '../../ui';
+import { Banner, Button, Checkbox, Dialog, EmptyState, ErrorState, Field, FormActions, FormSection, KeyValue, LinkButton, PageHeader, SkeletonText, TextInput, useToast } from '../../ui';
 import { AccessRules } from './AccessRules.jsx';
 import { isLocked, roleDescription, roleLabel } from './roles.js';
 import { UserStatus } from './Users.jsx';
@@ -62,7 +63,7 @@ function ResetPassword({ user, open, onClose }) {
       size="sm"
       footer={
         <>
-          <Button onClick={onClose} disabled={reset.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={reset.isPending}>
             Cancel
           </Button>
           <Button type="submit" form="admin-reset-password" variant="primary" busy={reset.isPending}>
@@ -154,7 +155,7 @@ export function UserForm() {
     return (
       <>
         <PageHeader title="Users" />
-        <EmptyState title="Only administrators can manage users" description="Ask an administrator if you need a new user, a role change or a password reset." />
+        <EmptyState icon={ShieldAlert} title="Only administrators can manage users" description="Ask an administrator if you need a new user, a role change or a password reset." />
       </>
     );
   }
@@ -162,7 +163,10 @@ export function UserForm() {
     return (
       <>
         <PageHeader title="User" back={back} />
-        <Spinner label="Loading user" />
+        <FormSection title="Profile" columns={0} role="status">
+          <span className="visually-hidden">Loading user</span>
+          <SkeletonText lines={4} />
+        </FormSection>
       </>
     );
   }
@@ -208,49 +212,42 @@ export function UserForm() {
   const isSelf = row && me && String(row.id) === String(me.id);
 
   return (
-    <div className="stack-lg">
-      <div>
-        <PageHeader
-          title={isNew ? 'Add user' : row.name || row.login}
-          back={back}
-          status={row ? <UserStatus user={row} /> : null}
-          actions={
-            row ? (
-              <>
-                {locked ? (
-                  <Button onClick={() => unlock.mutate()} busy={unlock.isPending}>
-                    Unlock
-                  </Button>
-                ) : null}
-                <Button onClick={() => setResetting(true)}>Reset password</Button>
-              </>
-            ) : null
-          }
-        />
+    <>
+      <PageHeader
+        title={isNew ? 'Add user' : row.name || row.login}
+        description={row ? row.login : 'They can sign in as soon as you save.'}
+        back={back}
+        status={row ? <UserStatus user={row} /> : null}
+      />
 
-        {locked ? <p className="admin-notice admin-notice--error">Locked after too many failed sign-ins until {formatDateTime(row.locked_until)}. Unlock to let them try again now.</p> : null}
+      <div className="admin-userpage">
+        {locked ? (
+          <Banner tone="warning" title="Locked after too many failed sign-ins">
+            Stays locked until {formatDateTime(row.locked_until)}. Unlock the user under Security to let them try again now.
+          </Banner>
+        ) : null}
         {formError ? (
-          <div className="admin-notice admin-notice--error" role="alert">
-            <strong>The user was not saved.</strong> {formError.message}
+          <Banner tone="error" title="The user was not saved.">
+            {formError.message}
             {formError.loose.length ? (
-              <ul>
+              <ul className="admin-loose">
                 {formError.loose.map((line) => (
                   <li key={line}>{line}</li>
                 ))}
               </ul>
             ) : null}
-          </div>
+          </Banner>
         ) : null}
 
-        <form onSubmit={submit} noValidate className="admin-form">
-          <FormGrid columns={2}>
+        <form id="admin-user-form" onSubmit={submit} noValidate>
+          <FormSection title="Profile" description="Who they are and how they sign in.">
             <Field label="Login" required={isNew} help={isNew ? 'What they type to sign in. Letters, digits, dot, dash or underscore. It cannot be changed later.' : 'The login cannot be changed.'} error={errors.login}>
               <TextInput value={values.login} onChange={set('login')} disabled={!isNew} autoComplete="off" autoCapitalize="none" spellCheck={false} />
             </Field>
             <Field label="Name" required error={errors.name}>
               <TextInput value={values.name} onChange={set('name')} autoComplete="off" />
             </Field>
-            <Field label="Email" error={errors.email}>
+            <Field label="Email" optional error={errors.email}>
               <TextInput type="email" value={values.email} onChange={set('email')} autoComplete="off" />
             </Field>
             {isNew ? (
@@ -258,59 +255,83 @@ export function UserForm() {
                 <TextInput type="password" value={values.password} onChange={set('password')} autoComplete="new-password" />
               </Field>
             ) : (
-              <Field help={isSelf ? 'You cannot deactivate yourself.' : 'An inactive user cannot sign in. Their history is kept.'} error={errors.active}>
-                <Checkbox checked={values.active} onChange={set('active')} label="Active" disabled={isSelf} />
+              <Field error={errors.active}>
+                <Checkbox checked={values.active} onChange={set('active')} label="Active" description={isSelf ? 'You cannot deactivate yourself.' : 'An inactive user cannot sign in. Their history is kept.'} disabled={isSelf} />
               </Field>
             )}
-          </FormGrid>
+          </FormSection>
 
-          <fieldset className="admin-roles" aria-describedby={errors.roles ? 'admin-roles-error' : undefined}>
-            <legend>Roles (required)</legend>
-            {roles.isPending ? <Spinner label="Loading roles" /> : null}
-            {roles.error ? <p className="admin-roles__error">The list of roles could not be loaded. {errorMessage(roles.error)}</p> : null}
-            <ul>
-              {roleList.map((role) => (
-                <li key={role}>
-                  <Checkbox checked={values.roles.includes(role)} onChange={toggleRole(role)} label={roleLabel(role)} aria-describedby={`admin-role-${role}`} />
-                  <p className="admin-roles__what" id={`admin-role-${role}`}>
-                    {roleDescription(role)}
-                  </p>
-                </li>
-              ))}
-            </ul>
-            {errors.roles ? (
-              <p className="admin-roles__error" id="admin-roles-error" role="alert">
-                {errors.roles}
-              </p>
-            ) : null}
-          </fieldset>
-
-          <div className="admin-form__actions">
-            <Button type="submit" variant="primary" busy={save.isPending}>
-              {isNew ? 'Add user' : 'Save user'}
-            </Button>
-            <Link to="/admin/users">Cancel</Link>
-          </div>
+          <FormSection title="Roles" description="What they may do. Choose at least one." columns={0} className="admin-rolesection">
+            <fieldset className="admin-roles" aria-describedby={errors.roles ? 'admin-roles-error' : undefined}>
+              <legend className="visually-hidden">Roles (required)</legend>
+              {roles.isPending ? <SkeletonText lines={4} /> : null}
+              {roles.error ? <Banner tone="error">The list of roles could not be loaded. {errorMessage(roles.error)}</Banner> : null}
+              <ul>
+                {roleList.map((role) => (
+                  <li key={role} className={values.roles.includes(role) ? 'is-on' : undefined}>
+                    <Checkbox checked={values.roles.includes(role)} onChange={toggleRole(role)} label={roleLabel(role)} aria-describedby={`admin-role-${role}`} />
+                    <p className="admin-roles__what" id={`admin-role-${role}`}>
+                      {roleDescription(role)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              {errors.roles ? (
+                <p className="admin-roles__error" id="admin-roles-error" role="alert">
+                  {errors.roles}
+                </p>
+              ) : null}
+            </fieldset>
+          </FormSection>
         </form>
-      </div>
 
-      {row ? (
-        <>
-          <AccessRules userId={row.id} scopes={row.scopes || []} />
-          <section className="admin-section" aria-label="Sign-in history">
-            <h2>Sign-in history</h2>
+        {row ? (
+          <>
+            <AccessRules userId={row.id} scopes={row.scopes || []} />
             <KeyValue
-              columns={2}
+              card
+              className="admin-inset"
+              title="Sign-in history"
+              columns={3}
               items={[
                 { label: 'Last sign-in', value: row.last_login_at ? formatDateTime(row.last_login_at) : 'Never' },
                 { label: 'Failed sign-ins in a row', value: String(row.failed_logins ?? 0) },
                 { label: 'Added', value: row.created_at ? formatDateTime(row.created_at) : null },
               ]}
             />
-          </section>
-          <ResetPassword user={row} open={resetting} onClose={() => setResetting(false)} />
-        </>
-      ) : null}
-    </div>
+            <FormSection tone="danger" title="Security" description="These take effect at once, without saving the form." columns={0}>
+              <ul className="admin-security">
+                <li>
+                  <span className="admin-security__text">
+                    <span>Reset password</span>
+                    <span>Set a new password and tell them yourself. The old one stops working at once.</span>
+                  </span>
+                  <Button icon={KeyRound} onClick={() => setResetting(true)}>Reset password</Button>
+                </li>
+                {locked ? (
+                  <li>
+                    <span className="admin-security__text">
+                      <span>Unlock</span>
+                      <span>Clears the lock from failed sign-ins so they can try again now.</span>
+                    </span>
+                    <Button icon={LockOpen} onClick={() => unlock.mutate()} busy={unlock.isPending}>
+                      Unlock
+                    </Button>
+                  </li>
+                ) : null}
+              </ul>
+            </FormSection>
+            <ResetPassword user={row} open={resetting} onClose={() => setResetting(false)} />
+          </>
+        ) : null}
+      </div>
+
+      <FormActions>
+        <LinkButton to="/admin/users" variant="ghost">Cancel</LinkButton>
+        <Button type="submit" form="admin-user-form" variant="primary" busy={save.isPending}>
+          {isNew ? 'Add user' : 'Save user'}
+        </Button>
+      </FormActions>
+    </>
   );
 }

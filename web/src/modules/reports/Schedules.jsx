@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { formatDateTime } from '../../lib/format.js';
-import { Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, NumberInput, PageHeader, Select, StatusBadge, TextInput, useToast } from '../../ui';
+import { CalendarClock, FileText, Package, Play, Plus, Repeat, Trash2 } from 'lucide-react';
+import { humanize } from '../../lib/format.js';
+import { Badge, Banner, Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, NumberInput, PageHeader, SegmentedControl, Select, StatusBadge, Switch, TextInput, useToast } from '../../ui';
+import { exactTime, relativeTime } from '../admin/relativeTime.js';
 import { coverageParams } from './CoverageOverride.jsx';
 import { allReports, describeFrequency, FORMAT_LABELS, SCHEDULE_ROLES, useCatalogue, WEEKDAY_OPTIONS } from './reportApi.js';
 import './reports.css';
@@ -16,8 +18,8 @@ const FREQUENCIES = [
   { value: 'quarterly', label: 'Every quarter' },
 ];
 const OUTPUTS = [
-  { value: 'merged', label: 'One PDF for the whole coverage' },
-  { value: 'per_account', label: 'One PDF for each account' },
+  { value: 'merged', label: 'One PDF' },
+  { value: 'per_account', label: 'One PDF per account' },
 ];
 
 function ScheduleDialog({ reports, packs, onClose, onSaved }) {
@@ -59,13 +61,15 @@ function ScheduleDialog({ reports, packs, onClose, onSaved }) {
 
   return (
     <Dialog open onClose={onClose} title="New report schedule" size="lg"
-      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="reports-schedule-form" variant="primary" busy={save.isPending}>Save report schedule</Button></>}>
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="reports-schedule-form" variant="primary" busy={save.isPending}>Save report schedule</Button></>}>
       <form id="reports-schedule-form" className="stack" onSubmit={submit} noValidate>
-        <p className="reports-coverage">Runs for <strong>{coverage.scope_label}</strong>, the coverage in the bar at the top, with each report&apos;s default dates on the day it runs.</p>
+        <Banner tone="neutral">
+          Runs for <strong>{coverage.scope_label}</strong>, the coverage in the top bar, with each report&apos;s default dates on the day it runs.
+        </Banner>
         <FormGrid columns={2}>
           <Field label="Name" required error={errors.name} span="full"><TextInput value={v.name} onChange={(name) => set({ name })} /></Field>
           <Field label="Run">
-            <Select value={v.what} onChange={(what) => set({ what: what || 'report' })} options={[{ value: 'report', label: 'A single report' }, { value: 'pack', label: 'A report pack' }]} />
+            <SegmentedControl aria-label="Run" value={v.what} onChange={(what) => set({ what: what || 'report' })} options={[{ value: 'report', label: 'A single report' }, { value: 'pack', label: 'A report pack' }]} />
           </Field>
           {v.what === 'report' ? (
             <Field label="Report" required error={errors.report_code}>
@@ -92,17 +96,27 @@ function ScheduleDialog({ reports, packs, onClose, onSaved }) {
           ) : null}
           {v.what === 'report' ? (
             <Field label="File format" error={errors.format}>
-              <Select value={v.format} onChange={(format) => set({ format: format || 'pdf' })} options={Object.entries(FORMAT_LABELS).map(([value, label]) => ({ value, label }))} />
+              <SegmentedControl aria-label="File format" value={v.format} onChange={(format) => set({ format: format || 'pdf' })} options={Object.entries(FORMAT_LABELS).map(([value, label]) => ({ value, label }))} />
             </Field>
           ) : (
             <Field label="Output" error={errors.output}>
-              <Select value={v.output} onChange={(output) => set({ output: output || 'merged' })} options={OUTPUTS} />
+              <SegmentedControl aria-label="Output" value={v.output} onChange={(output) => set({ output: output || 'merged' })} options={OUTPUTS} />
             </Field>
           )}
         </FormGrid>
       </form>
     </Dialog>
   );
+}
+
+const FREQUENCY_LABELS = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', quarterly: 'Quarterly' };
+
+/** The part of a frequency the badge does not say: 'Monday', 'Day 5'. */
+export function frequencyDetail({ frequency, run_day: day }) {
+  if (frequency === 'weekly') return WEEKDAY_OPTIONS[Number(day)]?.label || '';
+  if (frequency === 'monthly') return `Day ${day}`;
+  if (frequency === 'quarterly') return `Day ${day} of Jan, Apr, Jul, Oct`;
+  return '';
 }
 
 export function Schedules() {
@@ -148,50 +162,77 @@ export function Schedules() {
     onError,
   });
 
+  const newButton = <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} disabled={!catalogue.data}>New report schedule</Button>;
   return (
     <>
       <PageHeader
         title="Report schedules"
-        description="Reports and packs that run by themselves. The files are kept in the report library."
+        description="Reports and packs that run by themselves. The files are kept in Generated reports."
         actions={canWrite ? (
           <>
-            <Button onClick={() => runDue.mutate()} busy={runDue.isPending}>Run due schedules now</Button>
-            <Button variant="primary" onClick={() => setCreating(true)} disabled={!catalogue.data}>New report schedule</Button>
+            <Button icon={Play} onClick={() => runDue.mutate()} busy={runDue.isPending}>Run due schedules now</Button>
+            {newButton}
           </>
         ) : null}
       />
       <DataTable
+        caption="Report schedules"
         columns={[
-          { key: 'name', label: 'Schedule' },
-          { key: 'what', label: 'Runs', render: (row) => (row.report_pack_id ? `Pack: ${row.pack_name}` : row.report_name) },
-          { key: 'coverage_label', label: 'Coverage' },
-          { key: 'frequency', label: 'How often', render: (row) => describeFrequency(row) },
-          { key: 'format', label: 'Format', width: 80, format: (v) => FORMAT_LABELS[v] || v },
-          { key: 'active', label: 'Status', width: 110, render: (row) => (row.active ? <StatusBadge status="active" /> : <StatusBadge status="paused" tone="neutral" label="Paused" />) },
           {
-            key: 'last_run_at', label: 'Last run', width: 190,
-            render: (row) => (row.last_run_at
-              ? <span className={row.last_status === 'failed' ? 'num-neg' : undefined} title={row.last_error || undefined}>{formatDateTime(row.last_run_at)}{row.last_status === 'failed' ? ', failed' : ''}</span>
-              : 'Not run yet'),
-          },
-          { key: 'next_run_at', label: 'Next run', width: 170, render: (row) => (row.next_run_at ? formatDateTime(row.next_run_at) : '—') },
-          {
-            key: 'actions', label: '', align: 'right', width: 170,
-            render: (row) => (canWrite ? (
-              <span className="reports-row-actions">
-                <Button size="sm" onClick={() => toggle.mutate(row)} busy={toggle.isPending && toggle.variables?.id === row.id} aria-label={`${row.active ? 'Pause' : 'Resume'} ${row.name}`}>{row.active ? 'Pause' : 'Resume'}</Button>
-                <Button size="sm" variant="quiet" onClick={() => setAsking(row)} aria-label={`Delete ${row.name}`}>Delete</Button>
+            key: 'name', label: 'Schedule',
+            render: (row) => (
+              <span className="reports-file">
+                {row.report_pack_id
+                  ? <Package className="reports-file__icon" size={16} strokeWidth={1.75} aria-hidden="true" />
+                  : <FileText className="reports-file__icon" size={16} strokeWidth={1.75} aria-hidden="true" />}
+                <span className="reports-file__text">
+                  <span className="reports-file__title">{row.name}</span>
+                  <span className="reports-file__sub">{row.report_pack_id ? `Pack: ${row.pack_name}` : row.report_name}</span>
+                </span>
               </span>
-            ) : null),
+            ),
+          },
+          { key: 'coverage_label', label: 'Coverage', width: 150 },
+          {
+            key: 'frequency', label: 'Frequency', width: 230,
+            render: (row) => (
+              <span className="reports-frequency" title={describeFrequency(row)}>
+                <Badge tone="info" icon={Repeat}>{FREQUENCY_LABELS[row.frequency] || humanize(row.frequency)}</Badge>
+                <span>{frequencyDetail(row)}</span>
+              </span>
+            ),
+          },
+          { key: 'format', label: 'Format', width: 80, format: (v) => FORMAT_LABELS[v] || v },
+          {
+            key: 'last_run_at', label: 'Last run', width: 170,
+            render: (row) => (row.last_run_at ? (
+              <span className="reports-lastrun" title={row.last_error || exactTime(row.last_run_at)}>
+                {relativeTime(row.last_run_at)}
+                {row.last_status === 'failed' ? <Badge tone="negative">Failed</Badge> : null}
+              </span>
+            ) : <span className="reports-quiet">Not run yet</span>),
+          },
+          { key: 'next_run_at', label: 'Next run', width: 130, render: (row) => (row.next_run_at ? <span title={exactTime(row.next_run_at)}>{relativeTime(row.next_run_at)}</span> : '—') },
+          {
+            key: 'active', label: 'Status', width: 130,
+            render: (row) => (canWrite ? (
+              <span className="reports-toggle">
+                <Switch checked={Boolean(row.active)} onChange={() => toggle.mutate(row)} disabled={toggle.isPending && toggle.variables?.id === row.id} aria-label={`Run ${row.name} on schedule`} />
+                <span>{row.active ? 'Active' : 'Paused'}</span>
+              </span>
+            ) : <StatusBadge status={row.active ? 'active' : 'paused'} />),
           },
         ]}
         rows={schedules.data?.rows}
         loading={schedules.isPending}
         error={schedules.error}
         onRetry={schedules.refetch}
+        rowActions={canWrite ? (row) => <IconButton size="sm" icon={Trash2} label={`Delete ${row.name}`} onClick={() => setAsking(row)} /> : undefined}
         empty={{
+          icon: CalendarClock,
           title: 'No report schedules yet',
           description: canWrite ? 'Create one to have a report or a pack produced every day, week, month or quarter.' : 'Ask an operations user to set one up.',
+          action: canWrite ? newButton : undefined,
         }}
       />
       {creating ? (

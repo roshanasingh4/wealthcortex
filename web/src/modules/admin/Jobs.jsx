@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api.js';
 import { formatDate, formatDateTime, humanize } from '../../lib/format.js';
-import { Button, DataTable, Dialog, KeyValue, PageHeader, StatusBadge } from '../../ui';
+import { ChevronRight, CircleCheck, CircleDashed, CirclePlay, CircleX, LoaderCircle, RotateCw } from 'lucide-react';
+import { Avatar, Banner, Button, Card, DataTable, Dialog, IconButton, KeyValue, PageHeader, StatusBadge } from '../../ui';
+import { exactTime, relativeTime } from './relativeTime.js';
 import { displayValue } from './auditDiff.js';
 import './admin.css';
 
@@ -19,11 +21,21 @@ export function formatDuration(startedAt, finishedAt) {
   return `${Math.floor(seconds / 3600)} h ${pad(Math.floor((seconds % 3600) / 60))} min`;
 }
 
-// Ochre is kept for approvals, so a run in progress is neutral.
+const STATUS_ICONS = { done: CircleCheck, failed: CircleX, running: LoaderCircle };
+
+/** A run's status as a badge; the tone comes from the status. */
 export function JobStatus({ status }) {
-  if (status === 'done') return <StatusBadge status="done" tone="good" label="Done" />;
-  if (status === 'running') return <StatusBadge status="running" tone="neutral" label="Running" />;
   return <StatusBadge status={status} />;
+}
+
+/** The first few figures of a run's summary, for the line under its name: "Accounts 32, Rules 136". */
+function summaryLine(summary) {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return '';
+  return Object.entries(summary)
+    .filter(([, v]) => typeof v === 'number')
+    .slice(0, 4)
+    .map(([key, v]) => `${humanize(key)} ${v}`)
+    .join(', ');
 }
 
 function entries(value) {
@@ -36,34 +48,31 @@ function JobDetail({ row }) {
   const summary = entries(row.summary);
   const params = entries(row.params);
   return (
-    <div className="stack">
+    <div className="admin-job">
+      {row.error ? (
+        <Banner tone="error" title="This run failed.">
+          <span className="admin-job__error">{row.error}</span>
+        </Banner>
+      ) : null}
       <KeyValue
-        columns={2}
+        columns={3}
         items={[
           { label: 'Status', value: <JobStatus status={row.status} /> },
           { label: 'Business date', value: formatDate(row.business_date) },
+          { label: 'Started by', value: row.started_by || 'System' },
           { label: 'Started', value: formatDateTime(row.started_at) },
           { label: 'Finished', value: row.finished_at ? formatDateTime(row.finished_at) : 'Still running' },
           { label: 'Duration', value: formatDuration(row.started_at, row.finished_at) },
-          { label: 'Started by', value: row.started_by || 'System' },
         ]}
       />
-      {row.error ? (
-        <div className="admin-notice admin-notice--error" role="alert">
-          <strong>This run failed.</strong>
-          <p className="admin-jobs__error">{row.error}</p>
-        </div>
-      ) : null}
-      <section>
-        <h3 className="admin-subhead">Summary</h3>
-        {summary.length ? <KeyValue columns={1} items={summary} /> : <p className="muted">{row.status === 'running' ? 'The summary appears when the run finishes.' : 'This run did not record a summary.'}</p>}
-      </section>
-      {params.length ? (
-        <section>
-          <h3 className="admin-subhead">Run with</h3>
-          <KeyValue columns={1} items={params} />
-        </section>
-      ) : null}
+      {summary.length ? (
+        <KeyValue card title="Summary" layout="rows" items={summary} />
+      ) : (
+        <Card title="Summary">
+          <p className="admin-quiet">{row.status === 'running' ? 'The summary appears when the run finishes.' : 'This run did not record a summary.'}</p>
+        </Card>
+      )}
+      {params.length ? <KeyValue card title="Run with" layout="rows" items={params} /> : null}
     </div>
   );
 }
@@ -87,33 +96,50 @@ export function Jobs() {
         title="Jobs"
         description="Processing runs, newest first. Open a run to see what it did."
         actions={
-          <Button onClick={() => jobs.refetch()} busy={jobs.isFetching && !jobs.isPending}>
+          <Button icon={RotateCw} onClick={() => jobs.refetch()} busy={jobs.isFetching && !jobs.isPending}>
             Refresh
           </Button>
         }
       />
       {running ? (
-        <p className="muted admin-jobs__live" role="status">
+        <Banner tone="info" role="status" className="admin-jobs__live">
           {running === 1 ? '1 run is in progress.' : `${running} runs are in progress.`} This list refreshes every 10 seconds until they finish.
-        </p>
+        </Banner>
       ) : null}
       <DataTable
+        caption="Jobs"
         columns={[
-          { key: 'job', label: 'Job', format: (v) => humanize(v) },
+          {
+            key: 'job', label: 'Job',
+            render: (row) => {
+              const Icon = STATUS_ICONS[row.status] || CircleDashed;
+              const line = summaryLine(row.summary);
+              return (
+                <span className="admin-jobrow">
+                  <Icon className={`admin-jobrow__icon is-${row.status}`} size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="admin-jobrow__text">
+                    <span className="admin-jobrow__name">{humanize(row.job)}</span>
+                    {row.error ? <span className="admin-jobrow__sub is-error" aria-hidden="true">{row.error}</span> : line ? <span className="admin-jobrow__sub" aria-hidden="true">{line}</span> : null}
+                  </span>
+                </span>
+              );
+            },
+          },
           { key: 'business_date', label: 'Business date', format: 'date', width: 130 },
           { key: 'status', label: 'Status', width: 120, render: (row) => <JobStatus status={row.status} /> },
-          { key: 'started_at', label: 'Started', format: 'datetime', width: 170 },
-          { key: 'duration', label: 'Duration', align: 'right', width: 120, render: (row) => formatDuration(row.started_at, row.finished_at) || '—' },
-          { key: 'started_by', label: 'Started by', format: (v) => v || 'System' },
+          { key: 'started_at', label: 'Started', width: 140, render: (row) => <span title={exactTime(row.started_at)}>{relativeTime(row.started_at)}</span> },
+          { key: 'duration', label: 'Duration', align: 'right', width: 110, render: (row) => <span className="num">{formatDuration(row.started_at, row.finished_at) || '—'}</span> },
+          { key: 'started_by', label: 'Started by', width: 190, format: (v) => <span className="admin-actor"><Avatar name={v || 'System'} size={20} /><span>{v || 'System'}</span></span> },
         ]}
         rows={rows}
         loading={jobs.isPending}
         error={jobs.error}
         onRetry={jobs.refetch}
         onRowClick={(row) => setOpenId(row.id)}
-        empty={{ title: 'No jobs have run yet', description: 'Runs appear here when day-end processing, imports or reports are started.' }}
+        rowActions={(row) => <IconButton size="sm" icon={ChevronRight} label={`Open ${humanize(row.job)} run ${row.id}`} tooltip={false} onClick={() => setOpenId(row.id)} />}
+        empty={{ icon: CirclePlay, title: 'No jobs have run yet', description: 'Runs appear here when day-end processing, imports or reports are started.' }}
       />
-      <Dialog open={Boolean(open)} onClose={() => setOpenId(null)} title={open ? `${humanize(open.job)}${open.business_date ? `, ${formatDate(open.business_date)}` : ''}` : ''} size="lg" footer={<Button onClick={() => setOpenId(null)}>Close</Button>}>
+      <Dialog open={Boolean(open)} onClose={() => setOpenId(null)} title={open ? humanize(open.job) : ''} description={open?.business_date ? `Business date ${formatDate(open.business_date)}` : undefined} size="lg" footer={<Button onClick={() => setOpenId(null)}>Close</Button>}>
         {open ? <JobDetail row={open} /> : null}
       </Dialog>
     </>

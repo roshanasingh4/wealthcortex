@@ -97,9 +97,10 @@ describe('alert rule editor', () => {
     // Another condition swaps the inputs and the sentence.
     await user.selectOptions(screen.getByLabelText('Condition'), 'value_change_pct');
     expect(sentence).toHaveTextContent('Tell me when the value of a portfolio falls more than …% in … days.');
-    await user.selectOptions(screen.getByLabelText('Kind of alert'), 'account');
+    const kindOf = (name) => within(screen.getByRole('radiogroup', { name: 'Kind of alert' })).getByRole('radio', { name });
+    await user.click(kindOf('Account'));
     expect(sentence).toHaveTextContent('Tell me when a debt or deposit holding matures within … days.');
-    await user.selectOptions(screen.getByLabelText('Kind of alert'), 'portfolio');
+    await user.click(kindOf('Portfolio'));
     await user.selectOptions(screen.getByLabelText('Condition'), 'position_weight_above');
     await user.type(screen.getByLabelText(/^Percent/), '10');
 
@@ -225,7 +226,8 @@ describe('alerts page', () => {
     render(<Providers route="/alerts"><Alerts /></Providers>);
     await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }));
     expect(await screen.findByText('Position trimmed')).toBeInTheDocument();
-    expect(screen.getByText('Test operator, 16 May 2025')).toBeInTheDocument();
+    const handled = screen.getByText('Test operator').closest('td');
+    expect(handled).toHaveTextContent('16 May 2025');
     expect(fetch.mock.calls.some(([url]) => String(url).includes('status=closed'))).toBe(true);
   });
 });
