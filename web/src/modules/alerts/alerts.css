@@ -1,0 +1,62 @@
+.alerts-grouphead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--wc-3);
+  padding-bottom: var(--wc-2);
+  font-size: var(--wc-text-sm);
+}
+
+.alerts-grouphead h2 a {
+  color: var(--wc-ink);
+  text-decoration: none;
+}
+
+.alerts-grouphead h2 a:hover {
+  color: var(--wc-green);
+  text-decoration: underline;
+}
+
+.alerts-rowactions {
+  display: inline-flex;
+  gap: var(--wc-2);
+}
+
+.alerts-form h2 {
+  padding-bottom: var(--wc-1);
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+/* The condition read back: the one line on the form meant to be read aloud. */
+.alerts-sentence {
+  padding: var(--wc-3) 0;
+  border-top: 1px solid var(--wc-ink);
+  border-bottom: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-lg);
+}
+
+.alerts-sentence .muted {
+  font-size: var(--wc-text-md);
+}
+
+.alerts-formactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wc-2);
+}
+
+.alerts-test {
+  padding-top: var(--wc-3);
+  border-top: 1px solid var(--wc-ink);
+}
+
+.alerts-test ul {
+  margin: var(--wc-2) 0;
+  border-top: 1px solid var(--wc-rule);
+}
+
+.alerts-test li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-sm);
+}
