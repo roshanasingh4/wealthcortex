@@ -1,6 +1,6 @@
 # WealthCortex
 
-An open-source version of WealthSpectrum — a portfolio and wealth management platform for
+A source-available version of WealthSpectrum — a portfolio and wealth management platform for
 portfolio managers, alternative funds, advisors and family offices.
 
 WealthCortex is an independent project. It is not affiliated with or endorsed by the
@@ -95,3 +95,12 @@ the deployment checklist (a strong `JWT_SECRET`, TLS, a least-privilege database
 limitations. `.env.example` lists every security-relevant setting. The demo sign-ins created by `npm run db:seed`
 share a well-known password and are for your own machine only; the seeder refuses to run with
 `NODE_ENV=production`.
+
+## Licence
+
+WealthCortex is source-available under the [PolyForm Shield License 1.0.0](LICENSE.md).
+You may read, run, modify and self-host it for your own firm at no charge. You may not use
+it to offer a product or service that competes with WealthCortex, which includes reselling
+it or offering it to others as a hosted service.
+
+Required Notice: Copyright Roshan Singh (https://github.com/roshanasingh4/wealthcortex)
