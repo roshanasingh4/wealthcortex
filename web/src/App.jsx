@@ -4,10 +4,12 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { ResourceForm } from './crud/ResourceForm.jsx';
 import { ResourceList } from './crud/ResourceList.jsx';
 import { AuthProvider, useAuth } from './lib/auth.jsx';
+import { ThemeProvider } from './lib/theme.jsx';
 import { AppShell } from './shell/AppShell.jsx';
 import { Login } from './shell/Login.jsx';
 import { getModuleRoutes } from './shell/modules.js';
 import { NotFound } from './shell/NotFound.jsx';
+import { StyleGuide } from './shell/StyleGuide.jsx';
 import { Spinner, ToastProvider } from './ui';
 
 function makeQueryClient() {
@@ -41,6 +43,7 @@ export default function App() {
   const [queryClient] = useState(makeQueryClient);
   return (
     <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
       <BrowserRouter>
         <ToastProvider>
           <AuthProvider>
@@ -56,6 +59,7 @@ export default function App() {
                 {getModuleRoutes().map((route) => (
                   <Route key={route.path} path={route.path} element={route.element} />
                 ))}
+                <Route path="/styleguide" element={<StyleGuide />} />
                 <Route path="/r/:resource" element={<ResourceList />} />
                 <Route path="/r/:resource/new" element={<ResourceForm />} />
                 <Route path="/r/:resource/:id" element={<ResourceForm />} />
@@ -65,6 +69,7 @@ export default function App() {
           </AuthProvider>
         </ToastProvider>
       </BrowserRouter>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

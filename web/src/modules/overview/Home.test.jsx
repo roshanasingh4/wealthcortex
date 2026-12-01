@@ -72,30 +72,54 @@ const fullOverview = {
 const renderHome = () => render(<Providers><Home /></Providers>);
 
 describe('Home', () => {
-  it('shows the net value large with cost, gain and cash beside it', async () => {
+  it('shows the headline figures as metric cards: net value and its change, gain, cash, flows and accounts', async () => {
     const fetch = mockFetch({ 'GET /api/dashboard/overview': fullOverview });
     renderHome();
-    expect(await screen.findByTestId('net-value')).toHaveTextContent('20,56,000.00');
-    expect(screen.getByText(/Net value of All clients as of 15 May 2025/)).toHaveTextContent('up 48,000.00 (2.39%) since 30 Apr 2025');
-    const figures = screen.getByText('Cost').closest('dl');
-    expect(within(figures).getByText('3,55,000.00')).toBeInTheDocument();
-    expect(within(figures).getByText('+6,000.00')).toHaveClass('num-pos');
-    expect(within(figures).getByText('16,95,000.00')).toBeInTheDocument();
-    expect(within(figures).getByText('82.44%')).toBeInTheDocument();
-    expect(screen.getByText(/3 active accounts, 3 owners, 2 family groups/)).toHaveTextContent('behind the last business day (16 May 2025)');
+    // Headline cards show whole rupees; the exact figure is in the tooltip.
+    const net = await screen.findByTestId('net-value');
+    expect(net).toHaveTextContent('20,56,000');
+    expect(within(net).getByTitle('20,56,000.00')).toBeInTheDocument();
+    const card = (label) => screen.getByText(label, { selector: 'dt' }).closest('div');
+    expect(card('Net value')).toHaveTextContent('2.39%');
+    expect(screen.getByTestId('net-change')).toHaveTextContent('since 30 Apr 2025');
+    expect(screen.getByTestId('net-change')).toHaveAttribute('title', 'Up 48,000.00 since 30 Apr 2025');
+    expect(within(card('Unrealized gain')).getByText('+6,000').closest('dd')).toHaveClass('num-pos');
+    expect(card('Unrealized gain')).toHaveTextContent('1.69%');
+    expect(within(card('Unrealized gain')).getByTitle('Cost 3,55,000.00')).toHaveTextContent('on cost of');
+    expect(card('Cash')).toHaveTextContent('16,95,000');
+    expect(card('Cash')).toHaveTextContent('82.44% of net value');
+    expect(card('Net capital flow this month')).toHaveTextContent('+50,000');
+    expect(card('Net capital flow this month')).toHaveTextContent('+7,50,000 since 1 Apr 2025');
+    expect(card('Active accounts')).toHaveTextContent('3 owners, 2 family groups');
+    expect(screen.getByRole('heading', { name: 'Home' })).toBeInTheDocument();
+    expect(screen.getByText('All clients as of 15 May 2025')).toBeInTheDocument();
+    expect(screen.getByText(/Processed up to 15 May 2025/)).toHaveTextContent('behind the last business day (16 May 2025)');
     // Everything came from one request, sent with the coverage.
     const calls = fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/dashboard/'));
     expect(calls).toEqual(['/api/dashboard/overview?scope_kind=firm']);
   });
 
-  it('lists what needs attention as counts with links', async () => {
+  it('lists what needs attention as rows with a count, each a link', async () => {
     mockFetch({ 'GET /api/dashboard/overview': fullOverview });
     renderHome();
     const section = (await screen.findByRole('heading', { name: 'Needs attention' })).closest('section');
     const items = within(section).getAllByRole('listitem');
-    expect(items.map((li) => li.textContent)).toEqual(['2Accounts awaiting approval', '3Held securities with missing or stale prices']);
-    expect(within(section).getByRole('link', { name: 'Accounts awaiting approval' })).toHaveAttribute('href', '/approvals');
-    expect(within(section).getByRole('link', { name: 'Held securities with missing or stale prices' })).toHaveAttribute('href', '/securities/prices');
+    expect(items.map((li) => li.textContent)).toEqual(['Accounts awaiting approval2', 'Held securities with missing or stale prices3']);
+    expect(within(section).getByRole('link', { name: /Accounts awaiting approval/ })).toHaveAttribute('href', '/approvals');
+    expect(within(section).getByRole('link', { name: /Held securities with missing or stale prices/ })).toHaveAttribute('href', '/securities/prices');
+    // Short lists are shown whole, with nothing to expand.
+    expect(within(section).queryByRole('button', { name: /Show \d+ more/ })).not.toBeInTheDocument();
+  });
+
+  it('collapses a long attention list and expands it on request', async () => {
+    const many = Array.from({ length: 10 }, (_, i) => ({ kind: `approval:thing${i}`, label: `Thing ${i} awaiting approval`, count: i + 1, link: '/approvals' }));
+    mockFetch({ 'GET /api/dashboard/overview': { ...fullOverview, attention: many } });
+    renderHome();
+    const section = (await screen.findByRole('heading', { name: 'Needs attention' })).closest('section');
+    expect(within(section).getAllByRole('listitem')).toHaveLength(7);
+    await userEvent.click(within(section).getByRole('button', { name: 'Show 3 more' }));
+    expect(within(section).getAllByRole('listitem')).toHaveLength(10);
+    expect(within(section).getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('says so in one line when nothing needs attention', async () => {
@@ -116,7 +140,11 @@ describe('Home', () => {
     expect(within(screen.getByRole('heading', { name: 'Top clients' }).closest('section')).getByText('North Family')).toBeInTheDocument();
     expect(within(screen.getByRole('heading', { name: 'Worst positions' }).closest('section')).getByText('-20.00%')).toHaveClass('num-neg');
     expect(within(screen.getByRole('heading', { name: 'Recent activity' }).closest('section')).getByText('Capital deposit')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Capital flows by month' }).closest('section')).toHaveTextContent('Apr 25 to May 25: in 8,00,000.00, out 50,000.00, net +7,50,000.00.');
+    const flows = screen.getByRole('heading', { name: 'Capital flows by month' }).closest('section');
+    expect(flows).toHaveTextContent('Apr 25 to May 25');
+    const totals = Object.fromEntries(within(flows).getAllByRole('term').map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    expect(totals).toEqual({ In: '8,00,000.00', Out: '50,000.00', Net: '+7,50,000.00' });
+    expect(within(flows).getByText('+7,50,000.00')).toHaveClass('num-pos');
     expect(screen.getByRole('checkbox', { name: 'Mark "Call the Sample family" as done' })).not.toBeChecked();
     expect(screen.queryByText('Getting started')).not.toBeInTheDocument();
   });
@@ -148,7 +176,9 @@ describe('Home', () => {
       ['Enter a transaction', '/transactions/new'], ['Run daily processing', '/processing'],
     ]);
     expect(within(section).getAllByRole('listitem')[0]).toHaveTextContent('Done');
-    expect(screen.getByTestId('net-value')).toHaveTextContent('0.00');
+    expect(within(section).getByRole('progressbar', { name: '1 of 5 done' })).toHaveAttribute('aria-valuenow', '20');
+    expect(screen.getByTestId('net-value')).toHaveTextContent(/^0$/);
+    expect(screen.getByText('Daily processing has not been run yet')).toBeInTheDocument();
     expect(screen.getByText('Nothing needs attention.')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Top holdings' })).not.toBeInTheDocument();
     expect(screen.getByText('You have no open tasks.')).toBeInTheDocument();

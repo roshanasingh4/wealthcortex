@@ -18,7 +18,8 @@ src/
   main.jsx, App.jsx      providers and routes
   lib/                   api.js, auth.jsx, coverage.jsx, format.js
   ui/                    the design system; import everything from 'ui/index.js'
-  shell/                 rail, context bar, login, 404, module discovery
+  lib/theme.jsx          light / dark / system theme
+  shell/                 sidebar, top bar, command menu, login, 404, style guide, module discovery
   crud/                  generic list and form screens for declared resources
   modules/<name>/        one folder per module; overview/ is the worked example
   test/                  setup.js and helpers.jsx (mockFetch, Providers)
@@ -26,6 +27,9 @@ src/
 
 Stay inside your own `modules/<name>/` folder. If a shared component is missing
 something, extend it in `ui/` rather than restyling it locally.
+
+Restyling a screen? Go straight to "Restyling a module screen: patterns" below, and keep
+`/styleguide` open in the app.
 
 ## Adding a module
 
@@ -57,10 +61,12 @@ Do not use paths under `/r/`; those belong to the generic CRUD screens.
   keep the order they were declared in and come after the ordered ones; generated links for
   CRUD resources come last, alphabetically. Give the pages people open every day a low number
   (Home is 1 in Overview; Transactions runs New transaction, Transactions, Quick batch entry).
+- Every link has an icon: add your page's path to `shell/navIcons.js` (a link without an
+  entry gets its group's icon).
 - Labels are sentence case, name the thing ("Fee invoices", not "Invoices") and are unique
-  across the whole rail. `shell/nav.test.js` checks the groups, the case and the uniqueness of
+  across the whole sidebar. `shell/nav.test.js` checks the groups, the case and the uniqueness of
   every module's links.
-- The rail highlights one link only: the longest link path that is the current page or a
+- The sidebar highlights one link only: the longest link path that is the current page or a
   parent of it (`activePath` in `shell/nav.js`), so `/transactions/new` lights "New
   transaction" and `/transactions/41` lights "Transactions".
 - When a module has a purpose-built screen for a CRUD resource, the server marks the resource
@@ -84,7 +90,7 @@ export function Holdings() {
   });
   return (
     <>
-      <PageHeader title="Holdings" actions={<Button>Export CSV</Button>} />
+      <PageHeader title="Holdings" description={`${coverage.scope_label}, valued at the latest price.`} actions={<Button icon={Download}>Export CSV</Button>} />
       <DataTable
         columns={[
           { key: 'security_name', label: 'Security' },
@@ -96,20 +102,21 @@ export function Holdings() {
         loading={holdings.isPending}
         error={holdings.error}
         onRetry={holdings.refetch}
-        empty={{ title: 'No holdings on this date', description: 'Pick a later as-of date in the bar at the top.' }}
+        empty={{ icon: ChartPie, title: 'No holdings on this date', description: 'Pick a later as-of date in the bar at the top.' }}
       />
     </>
   );
 }
 ```
 
-`src/modules/overview/Home.jsx` shows the same pattern with a 404-tolerant query.
+`src/modules/overview/Home.jsx` is the worked example of a dashboard page built only from
+the shared components.
 
 ### Masters you do not need to build
 
 Anything the server declares as a CRUD resource already has a list at `/r/<name>`, a
-form at `/r/<name>/new` and `/r/<name>/<id>`, and a rail link in its `group`, including
-maker-checker approval. Link to them (`<Link to="/r/brokers">`); only write a custom
+form at `/r/<name>/new` and `/r/<name>/<id>`, and a sidebar link in its `group`, including
+maker-checker approval (a banner with Approve and Reject for eligible users). Link to them (`<Link to="/r/brokers">`); only write a custom
 screen when the generic one cannot do the job. `useResourceMeta('brokers')` from
 `crud/useResourceMeta.js` gives you a resource definition if you need its fields.
 
@@ -144,7 +151,7 @@ resource definition, and the write buttons follow the resource's `writeRoles`.
 ```
 
 **useApproval** (`crud/useApproval.jsx`) gives a purpose-built page about one row of a
-maker-checker resource the same badge, Approve and Reject buttons, notices and reject dialog
+maker-checker resource the same badge, Approve and Reject buttons, banners and reject dialog
 as the generic form:
 
 ```jsx
@@ -203,8 +210,8 @@ Hide actions the user's role cannot perform; the server still enforces them.
 
 ## Coverage: `lib/coverage.jsx`
 
-The dark bar at the top of every page states which accounts and which date the page
-is about. It is the only place the user chooses them. Pages read; they never show
+The coverage and as-of pills in the top bar state which accounts and which date the page
+is about. They are the only place the user chooses them. Pages read; they never show
 their own account or date pickers for the same purpose.
 
 ```js
@@ -235,7 +242,7 @@ Rules:
 const firm = useFirmContext();
 firm.name                  // 'Example Wealth Advisors Private Limited', or null
 firm.short_name            // 'Example Wealth', or null
-firm.display_name          // short name, else name, else null (the rail shows it)
+firm.display_name          // short name, else name, else null (the sidebar shows it)
 firm.base_currency         // 'INR'
 firm.processing_date       // 'YYYY-MM-DD': the date the books are processed up to, or null
 firm.allow_self_approval   // true when a checker may approve their own change (default false)
@@ -261,7 +268,7 @@ Numbers and dates never reach the screen unformatted.
 | `formatPct(v, { fraction: true })` | `'0.125'` | `12.50%` |
 | `formatDate(v)` | `'2026-03-12'` | `12 Mar 2026` |
 | `formatDateTime(v)` | ISO timestamp | `12 Mar 2026, 14:05` |
-| `signClass(v)` | `'-3.2'` | `'num-neg'` (`'num-pos'`, or `''` for zero) |
+| `signClass(v)` | `'-3.2'` | `'num-neg'` (`'num-pos'`, or `''` for zero): the classes that colour a figure |
 | `humanize(v)` | `'awaiting_approval'` | `Awaiting approval` |
 | `today()` | | `'2026-03-12'` |
 
@@ -272,27 +279,446 @@ Numbers and dates never reach the screen unformatted.
 - Indian digit grouping everywhere. Money has 2 decimals unless you pass `decimals`.
 - Every figure is right-aligned with tabular numerals: use `format` on a table column,
   `<Money>` / `<Num>`, or the `num` class.
-- Green and brick are for the sign of gains, losses and flows (`signed`). Balances and
-  quantities stay ink.
+- Green and red (`--positive`, `--negative`) are for the sign of gains, losses and flows
+  (`signed`). Balances and quantities stay the text colour.
+- Headline metric cards show whole rupees (`decimals: 0`) with the exact figure in a
+  `title`; tables always show two decimals.
 
 ## Design rules
 
-- Colours, sizes and spacing come from `ui/tokens.css` (`var(--wc-green)`,
-  `var(--wc-4)`, ...). Do not write hex values or new font sizes in module CSS.
-- Ochre means pending or awaiting approval and nothing else. Brick means negative,
-  error or destructive. Green means primary action, active, or positive.
-- One typeface (Archivo). Sentence case for every label, heading and button. No
-  all-caps, no monospace, no icons or arrows appended to button text.
-- Pages are left-aligned: `PageHeader`, optional `Toolbar` or `Tabs`, then content.
-  Tables and panels are square with a 1px rule; only controls have the 4px radius.
-  No cards, shadows or gradients. Use the `panel` class for a ruled box and the
-  `stack` / `stack-lg` classes for vertical spacing between blocks.
-- One primary button per view. Buttons say what they do: "Save fee template",
-  "Run report", "Approve". The toast repeats the verb: "Fee template saved".
+The reference is `docs/design.md`. The living version is the page at **`/styleguide`**
+(user menu, administrators): every component in every state, in both themes, with its
+import line and a snippet. Open it beside your editor.
+
+- **Tokens only.** Colours, sizes and spacing come from `ui/tokens.css`. Module CSS never
+  contains a hex, `rgb()`, a named colour, or a font size that is not a `--fs-*` token.
+- **Light and dark are equals.** Every screen is checked in both. See "Dark theme rules".
+- **Colour means something.** The accent is for focus, links and selection. Green
+  (`--positive`) is for gains and success, red (`--negative`) for losses, errors and
+  destructive actions, amber (`--warning`) for pending and needs-attention, blue (`--info`)
+  for things in motion. Everything else is neutral grey.
+- **One typeface** (Geist) and Geist Mono for codes, ids, ISINs and key hints. Sentence
+  case for every label, heading and button. No all-caps.
+- **Containers show structure.** Related content sits in a `Card`, a table frame or a
+  `FormSection`: 1px border, 8px radius, no shadow. Shadows are only for things that float.
+- **Icons** come from `lucide-react`, 16px (14px in small controls), stroke 1.75, always
+  `aria-hidden` beside a text label. An icon-only control is an `IconButton` with a `label`.
+- **One primary button per view**, and it goes last (rightmost). Buttons say what they do:
+  "Save fee template", "Run report", "Approve". The toast repeats the verb: "Fee template
+  saved".
 - Empty states say what to do next. Errors say what went wrong and how to fix it.
+  Loading shows skeletons shaped like the content, not a spinner in the middle of a page.
 - Animate only in response to an action. Keyboard focus must stay visible.
 - Module CSS goes in a `.css` file beside the component, with class names prefixed by
-  the module name (`.fees-schedule`). The `wc-` prefix belongs to `ui/` and `shell/`.
+  the module name (`.fees-schedule`). The `wc-` prefix belongs to `ui/` and `shell/`: do
+  not write `wc-` class names in module JSX or style them from module CSS. If a shared
+  component is missing something, add a prop to it in `ui/`.
+
+### Which token for what
+
+| Need | Token |
+|---|---|
+| Page background | `--bg` |
+| Sidebar, table header, hover fill, quiet strip | `--bg-subtle` |
+| Pressed, selected row, skeleton, neutral badge | `--bg-muted` |
+| Card, input, table body | `--surface` |
+| Menu, popover, dialog | `--surface-raised` |
+| Hairline between rows and around cards | `--border` |
+| Input border, hovered border | `--border-strong` |
+| Text | `--text` |
+| Labels, descriptions, table headers | `--text-secondary` |
+| Placeholders, decorative icons, axis ticks (never body copy: it is below AA on white) | `--text-tertiary` |
+| Links, focus ring, selected marker | `--accent`, tinted background `--accent-subtle` |
+| Gain / success | `--positive`, `--positive-subtle` |
+| Loss / error / destructive | `--negative`, `--negative-subtle` |
+| Pending / needs attention | `--warning`, `--warning-subtle` |
+| Informational / running | `--info`, `--info-subtle` |
+| Data series in a chart or bar | `seriesColor(i)` / `--chart-1` … `--chart-7` |
+| Font sizes | `--fs-11`, `--fs-12`, `--fs-13` (base), `--fs-14`, `--fs-16`, `--fs-20`, `--fs-28` |
+| Spacing | `--space-1` (4px) … `--space-12` (48px) |
+| Radius | `--radius-sm` 4, `--radius-md` 6, `--radius-lg` 8, `--radius-xl` 12 |
+| Control and row heights | `--control-h` 32, `--control-h-sm` 28, `--row-h` 36, `--row-h-compact` 30 |
+| Form and reading width | `--content-max` (960px) |
+| Motion | `transition: … var(--ease)` (120ms), `var(--ease-float)` (160ms) for menus and dialogs |
+
+### Legacy names (remove as you restyle)
+
+The first version used `--wc-*` tokens and a cream and green palette. Those names still
+resolve (they are aliases at the foot of `ui/tokens.css`), which is why screens that have
+not been restyled yet still render in both themes. **Do not use them in new code**, and
+replace them in your module's CSS when you restyle it:
+
+| Old | New |
+|---|---|
+| `--wc-paper`, `--wc-hover` | `--bg-subtle` |
+| `--wc-surface` | `--surface` |
+| `--wc-ink` | `--text` (as a rule colour use `--border` or `--border-strong`: ink rules are gone) |
+| `--wc-green`, `--wc-green-strong`, `--wc-green-tint` | `--accent`, `--accent-hover`, `--accent-subtle`; for gains use `--positive` |
+| `--wc-ochre`, `--wc-ochre-tint` | `--warning`, `--warning-subtle` |
+| `--wc-brick`, `--wc-brick-strong`, `--wc-brick-tint` | `--negative`, `--negative`, `--negative-subtle` |
+| `--wc-rule`, `--wc-rule-strong` | `--border`, `--border-strong` |
+| `--wc-muted` | `--text-secondary` |
+| `--wc-on-ink`, `--wc-on-ink-muted`, `--wc-ink-raised` | no replacement: there are no ink bars. Use a `Card` or `Banner` |
+| `--wc-text-xs` / `-sm` / `-md` / `-lg` / `-xl` / `-2xl` | `--fs-12` / `--fs-13` / `--fs-13` / `--fs-14` / `--fs-20` / `--fs-20` (note md, lg and 2xl got smaller) |
+| `--wc-1` … `--wc-10` | `--space-1` … `--space-10` |
+| `--wc-radius` | `--radius-md` (controls), `--radius-lg` (boxes) |
+| `--wc-control-h`, `--wc-control-h-sm`, `--wc-row-h` | `--control-h`, `--control-h-sm`, `--row-h` |
+| `--wc-gutter`, `--wc-rail-w`, `--wc-bar-h` | `--page-pad`, `--sidebar-w`, `--topbar-h` |
+| `--wc-focus`, `--wc-ease`, `--wc-font`, `--wc-leading` | `--focus`, `--ease`, `--font-sans`, `--leading` |
+| `--wc-title-stretch` | delete the declaration |
+
+Legacy class names that still work but should disappear from modules:
+
+| Old | Use instead |
+|---|---|
+| `.panel` | `<Card padded>` or `<Card title=…>` |
+| `.wc-table-wrap` + `.wc-table` written by hand (LedgerTable, batch entry) | fine inside those shared components; elsewhere use `DataTable` |
+| `.wc-input`, `.wc-select`, `.wc-input--num`, `.wc-input--date` on raw elements | `TextInput`, `Select`, `NumberInput`, `DateInput` |
+| `.wc-ref*` (SearchPicker) | keep until SearchPicker is restyled; new pickers use `RefPicker` |
+| `.wc-field`, `.wc-btn`, `.wc-toolbar` selectors in module CSS | give the component a `className` and style your own class |
+| `.wc-crud__notice` | `<Banner>` |
+| `.wc-stat`, `.wc-statrow`, `.wc-status` (and `--pending` / `--good` / `--bad`) | emitted by `MetricCard`, `MetricRow`, `StatusBadge` for old tests; do not target them |
+| `<Stat>`, `<StatRow>` | `<MetricCard>`, `<MetricRow>` (same props) |
+| `variant="quiet"` | `variant="ghost"` |
+| `tone="pending" \| "good" \| "bad"` on `StatusBadge` | `tone="warning" \| "positive" \| "negative"`, or better, no tone at all |
+| `PageHeader back={…}` | still fine for a form page; elsewhere the top bar's breadcrumbs do the job |
+
+## Restyling a module screen: patterns
+
+Every recipe below is a real composition you can copy. Before and after show the usual
+change; the after is what a finished screen looks like.
+
+### 1. List page
+
+`PageHeader` + `FilterBar` + framed `DataTable` with the `Pagination` in its footer.
+`crud/ResourceList.jsx` is the worked example.
+
+Before:
+
+```jsx
+<PageHeader title="Fee templates" actions={<LinkButton to="new" variant="primary">New fee template</LinkButton>} />
+<Toolbar>
+  <TextInput type="search" placeholder="Search" value={q} onChange={setQ} />
+  <Select placeholder="Status: any" value={status} onChange={setStatus} options={statuses} />
+</Toolbar>
+<DataTable columns={columns} rows={rows} loading={isFetching} />
+<Pagination page={page} total={total} onPageChange={setPage} />
+```
+
+After:
+
+```jsx
+<PageHeader
+  title="Fee templates"
+  description="Rules used to bill each account."
+  actions={<LinkButton to="/fees/templates/new" variant="primary" icon={Plus}>New fee template</LinkButton>}
+/>
+<FilterBar aria-label="Filters" onClear={status ? () => setStatus('') : undefined}
+           actions={<Button icon={Download} onClick={exportCsv}>Export</Button>}>
+  <SearchInput value={q} onChange={setQ} placeholder="Search fee templates" aria-label="Search fee templates" />
+  <FilterChip label="Status" value={status} onChange={setStatus} options={statuses} />
+  <FilterChip label="Basis" value={basis} onChange={setBasis} options={bases} />
+</FilterBar>
+<DataTable
+  caption="Fee templates"
+  columns={[
+    { key: 'code', label: 'Code', mono: true, sortable: true, width: 120 },
+    { key: 'name', label: 'Name', sortable: true },
+    { key: 'rate', label: 'Rate', format: 'pct' },
+    { key: 'status', label: 'Status', format: 'status' },
+  ]}
+  rows={data?.rows} loading={isFetching} error={error} onRetry={refetch}
+  sort={sort} onSort={(key, dir) => setSort({ key, dir })}
+  onRowClick={(row) => navigate(`/fees/templates/${row.id}`)}
+  rowActions={(row) => (
+    <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label={`Actions for ${row.name}`} size="sm" tooltip={false} />}>
+      <MenuItem icon={Pencil} to={`/fees/templates/${row.id}`}>Edit</MenuItem>
+      <MenuItem icon={Copy} onSelect={() => duplicate(row)}>Duplicate</MenuItem>
+      <MenuSeparator />
+      <MenuItem icon={Trash2} danger onSelect={() => setDeleting(row)}>Delete</MenuItem>
+    </DropdownMenu>
+  )}
+  empty={filtered
+    ? { icon: SearchX, title: 'No fee templates match these filters', description: 'Clear the search box or remove a filter.' }
+    : { icon: FileStack, title: 'No fee templates yet', description: 'Create one, then assign it to accounts.', action: newButton }}
+  footer={<Pagination page={page} pageSize={pageSize} total={data?.total} onPageChange={setPage} onPageSizeChange={setPageSize} />}
+/>
+```
+
+- Search goes first, then chips, then right-aligned actions. No labels above filters.
+- Selects that were filters become `FilterChip`s. A filter that is not a list (a record
+  picker, a date range) is a `FilterChip` with children; see its doc comment.
+- Row actions are icon buttons or a `…` menu in `rowActions`, not a column of text buttons.
+- Codes, ids and ISINs: `mono: true`. Money and quantities: `format`, never hand-aligned.
+- Bulk actions: `selectable` + `bulkActions`; the bar appears while rows are selected.
+
+### 2. Detail page
+
+`PageHeader` with a status badge and actions, a `MetricRow`, `Tabs`, then cards.
+
+```jsx
+<PageHeader
+  title={account.name}
+  description={`${account.code} · ${account.strategy_name}`}
+  status={<StatusBadge status={account.status} />}
+  actions={<>
+    <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
+      <MenuItem icon={FileText} onSelect={statement}>Download statement</MenuItem>
+      <MenuItem icon={Lock} danger onSelect={askClose}>Close account</MenuItem>
+    </DropdownMenu>
+    <LinkButton to={`/r/accounts/${account.id}?return_to=…`} icon={Pencil}>Edit</LinkButton>
+    <LinkButton to={`/transactions/new?account_id=${account.id}`} variant="primary" icon={Plus}>New transaction</LinkButton>
+  </>}
+/>
+<MetricRow>
+  <MetricCard label="Net value" icon={Wallet} value={formatMoney(s.net_value, { currency, decimals: 0 })} delta={<Delta value={s.change_pct} />} hint={`since ${formatDate(s.previous_month_end)}`} />
+  <MetricCard label="Unrealized gain" value={formatMoney(s.gain, { sign: true, decimals: 0 })} signValue={s.gain} delta={<Delta value={s.gain_pct} />} hint="on cost" />
+  <MetricCard label="Cash" value={formatMoney(s.cash, { decimals: 0 })} hint={`${formatPct(s.cash_pct)} of net value`} />
+  <MetricCard label="XIRR since inception" value={formatPct(s.xirr, { sign: true })} signValue={s.xirr} />
+</MetricRow>
+<Tabs value={tab} onChange={setTab} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'holdings', label: 'Holdings', count: 42 }, { id: 'documents', label: 'Documents', count: 3 }]} />
+{tab === 'overview' ? (
+  <div className="clients-detailgrid">      {/* your own 2-column grid, gap var(--space-4) */}
+    <KeyValue card title="Account" columns={2} items={[…]} />
+    <Card title="Bank details" actions={<Button size="sm" icon={Pencil}>Edit</Button>}>…</Card>
+    <Card title="Recent transactions" flush footer={<Link to="…">All transactions</Link>}>
+      <DataTable frame={false} density="compact" maxHeight="none" columns={…} rows={…} />
+    </Card>
+  </div>
+) : null}
+```
+
+- The page says where it is through the top bar's breadcrumbs (group › nav link › the
+  `PageHeader` title). Do not add "Back to …" links on detail pages.
+- Metric cards show whole rupees with the rupee sign; the table below shows two decimals.
+- A table inside a card: `<Card flush>` + `<DataTable frame={false} density="compact">`.
+- Old `StatRow`/`Stat` render as metric cards already; rename them when you touch the file.
+
+### 3. Form page
+
+`FormSection` cards, then `FormActions`. `crud/ResourceForm.jsx` is the worked example.
+
+Before: one `FormGrid` in a `.panel`, with Save, a Cancel link and Delete in a row under it.
+
+After:
+
+```jsx
+<PageHeader title={isNew ? 'New fee template' : template.name} back={{ to: '/fees/templates', label: 'fee templates' }}
+            status={approval.badge} />
+{approval.notices}
+{error ? <Banner tone="error" title="The fee template was not saved.">{error}</Banner> : null}
+<form id="fee-template" onSubmit={submit} noValidate>
+  <FormSection title="Identity" description="How the template appears in pickers and on invoices.">
+    <Field label="Code" required error={errors.code}><TextInput value={v.code} onChange={set('code')} /></Field>
+    <Field label="Name" required error={errors.name}><TextInput value={v.name} onChange={set('name')} /></Field>
+  </FormSection>
+  <FormSection title="Charge" description="What is billed and how often." columns={3}>
+    <Field label="Basis"><Select value={v.basis} onChange={set('basis')} options={bases} /></Field>
+    <Field label="Rate" help="Percent per year"><NumberInput value={v.rate} onChange={set('rate')} /></Field>
+    <Field label="Frequency"><SegmentedControl value={v.frequency} onChange={set('frequency')} options={frequencies} /></Field>
+    <Field label="Notes" span="full" optional><Textarea value={v.notes} onChange={set('notes')} /></Field>
+  </FormSection>
+  {!isNew ? (
+    <FormSection tone="danger" title="Delete this fee template" description="Removes it for everyone. This cannot be undone."
+                 actions={<Button variant="danger" onClick={ask}>Delete fee template</Button>} />
+  ) : null}
+</form>
+<FormActions>
+  <LinkButton to="/fees/templates" variant="ghost">Cancel</LinkButton>
+  <Button type="submit" form="fee-template" variant="primary" busy={save.isPending}>Save fee template</Button>
+</FormActions>
+```
+
+- Sections are capped at `--content-max` (960px) and stack with 16px between them.
+- `FormActions` sticks to the bottom of the page; Cancel is a ghost button, Save is primary
+  and last. Put a short status ("Unsaved changes") in its `start` slot if you track one.
+- Destructive actions live in a danger section at the foot, or in a `…` menu in the header.
+- Server validation: `setErrors(fieldErrors(error))` on the fields, plus one `Banner`.
+- Two to five exclusive choices: `SegmentedControl`, not a `Select`. A boolean that is saved
+  with the form: `Checkbox`. A setting that applies at once: `Switch`.
+
+### 4. Dashboard-style page
+
+`MetricRow` on top, then a grid of cards holding charts, compact tables and lists.
+`modules/overview/Home.jsx` and `home.css` are the worked example.
+
+```jsx
+<PageHeader title="Performance" description={`${coverage.scope_label} as of ${formatDate(asOf)}`} />
+<MetricRow>…</MetricRow>
+<div className="performance-grid">
+  <Card title="Value over time" description="Net value at month end"
+        actions={<SegmentedControl size="sm" aria-label="Range" value={range} onChange={setRange} options={ranges} />}>
+    <ChartFrame height={248} label="…">…</ChartFrame>
+  </Card>
+  <Card title="Allocation" description="Share of net value by asset class">
+    <StackedBar label="Allocation" legend segments={rows.map((r) => ({ key: r.code, label: r.label, value: r.weight_pct }))} />
+  </Card>
+  <Card title="Top holdings" flush actions={<LinkButton to="/portfolio/holdings" size="sm" variant="ghost" iconRight={ChevronRight}>All holdings</LinkButton>}>
+    <DataTable frame={false} density="compact" maxHeight="none" … />
+  </Card>
+</div>
+```
+
+```css
+.performance-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--space-4); }
+.performance-grid > * { grid-column: span 12; }
+@media (min-width: 1100px) {
+  .performance-chart { grid-column: span 8; }
+  .performance-allocation { grid-column: span 4; }
+}
+```
+
+- 12 columns from 1100px, one column below. Cards in a row stretch to the same height.
+- Card titles are 14/600 with an optional one-line description; a card's one action is a
+  small ghost button or a segmented control in the header.
+
+### 5. Wizard or step flow
+
+`Stepper` on top, one `FormSection` (or a card) per step, `FormActions` with Back and Next.
+
+```jsx
+<PageHeader title="Import data" description="Custodian holdings, bank balances and transactions." />
+<Stepper current={step} onStepClick={setStep} steps={[
+  { id: 'upload', label: 'Upload file' },
+  { id: 'map', label: 'Map columns', description: `${matched} of ${columns.length} matched` },
+  { id: 'review', label: 'Review', error: rowErrors > 0 },
+  { id: 'post', label: 'Post' },
+]} />
+{step === 'upload' ? <FormSection title="Choose a file" …>…</FormSection> : null}
+…
+<FormActions start={`Step ${index + 1} of 4`}>
+  <Button variant="ghost" onClick={back} disabled={index === 0}>Back</Button>
+  <Button variant="primary" onClick={next} busy={busy}>{isLast ? 'Post batch' : 'Continue'}</Button>
+</FormActions>
+```
+
+- Completed steps show a tick and can be revisited; later steps cannot be jumped to.
+- The primary button names the last step's action ("Post batch"), not "Finish".
+
+### 6. Dialogs
+
+```jsx
+<Dialog open={open} onClose={close} title="Post accruals" description="Interest and fees up to the posting date." size="md"
+        footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button type="submit" form="accruals" variant="primary" busy={busy}>Post accruals</Button></>}>
+  <form id="accruals" onSubmit={submit} className="stack">
+    {error ? <Banner tone="error">{error}</Banner> : null}
+    <Field label="Posting date" required><DateInput value={date} onChange={setDate} /></Field>
+  </form>
+</Dialog>
+
+<ConfirmDialog open={asking} title="Reverse this transaction?" destructive
+  message="A linked reversing entry is posted. The original stays in the ledger."
+  confirmLabel="Reverse transaction" cancelLabel="Keep transaction" busy={busy} onConfirm={reverse} onCancel={close} />
+```
+
+- Sizes: `sm` 400, `md` 480, `lg` 640, `xl` 880 (only for a table or a two-pane picker).
+  Note `lg` used to be 820px: a dialog that holds a wide table now wants `xl`.
+- Footer: Cancel is `ghost`, the action is `primary` and last. A destructive confirm states
+  the consequence in `message` and gets the solid red button from `ConfirmDialog`.
+- A few controls anchored to a button are a `Popover`, not a dialog. A list of actions is a
+  `DropdownMenu`.
+
+### 7. Charts
+
+All charts are recharts, themed by `chartTheme()` and wrapped in `ChartFrame` inside a `Card`.
+
+```jsx
+import { Area, AreaChart, CartesianGrid, Line, Tooltip, XAxis, YAxis } from 'recharts';
+import { Card, ChartFrame, ChartTooltip, chartTheme, compactNumber } from '../../ui';
+
+const t = chartTheme();
+<Card title="Portfolio against benchmark">
+  <ChartFrame height={260} label={`Portfolio against ${benchmark.name}, ${formatDate(from)} to ${formatDate(to)}`}
+              loading={query.isPending} empty={!rows.length && 'No returns on these dates.'}
+              legend={[{ label: 'Portfolio', color: t.series(0) }, { label: benchmark.name, color: t.neutral, dashed: true }]}>
+    <AreaChart data={rows} margin={t.margin}>
+      <CartesianGrid {...t.grid} />
+      <XAxis dataKey="date" {...t.xAxis} tickFormatter={monthLabel} />
+      <YAxis {...t.yAxis} tickFormatter={compactNumber} domain={['auto', 'auto']} />
+      <Tooltip {...t.tooltip} content={<ChartTooltip labelFormatter={formatDate} valueFormatter={(v, key, item) => formatMoney(item.payload[`${key}_exact`])} />} />
+      <Area dataKey="portfolio" name="Portfolio" {...t.area(0)} />
+      <Line dataKey="benchmark" name={benchmark.name} {...t.benchmark} />
+    </AreaChart>
+  </ChartFrame>
+</Card>
+```
+
+- Never pass a hex or a `var(--wc-…)` to a chart: use `t.series(i)`, `t.positive`,
+  `t.negative`, `t.neutral`. They are CSS variables, so the chart follows the theme by itself.
+- The benchmark is always the grey dashed line (`t.benchmark`). Series order is the token order.
+- Bars: `<Tooltip {...t.barTooltip} />` and `<Bar {...t.bar(i)} />`.
+- Plot from `Number()` for geometry only; show the exact decimal string in the tooltip.
+- recharts also exports a `Tooltip`. If a file needs both, import one under another name.
+
+### 8. Numbers and money
+
+| Where | How |
+|---|---|
+| Table cell | column `format: 'money' \| 'qty' \| 'pct'` (right-aligned, tabular); `signed: true` for gains and flows |
+| Inline figure | `<Money value />`, `<Num value format="pct" />`; add `signed`, `showPlus`, `arrow` |
+| Headline metric | `formatMoney(v, { currency: firm.base_currency, decimals: 0 })` in a `MetricCard`; exact figure in a `title` |
+| A change | `<Delta value="2.39" />` (chip), or `delta` on a `MetricCard` |
+| A share of a whole | `StackedBar`, or `ProgressBar` for one part |
+
+Indian digit grouping everywhere; two decimals in tables; the rupee sign on headline
+figures only; never `Number()` money for display. Colour by sign only where the sign is
+the message (gains, losses, net flows): balances and quantities stay `--text`.
+
+### 9. Badges
+
+`<StatusBadge status={row.status} />` and nothing more: the status picks the tone.
+
+| Tone | Statuses |
+|---|---|
+| positive | active, approved, posted, done, published, completed, settled, matched, applied, paid, filled, resolved, open |
+| warning | pending, draft, awaiting, awaiting_approval, pending_approval, submitted, part_filled, partial, paused, due |
+| negative | rejected, failed, error, overdue, unmatched, breached |
+| neutral | closed, cancelled, reversed, superseded, skipped, inactive, suspended, archived, locked, and anything unknown |
+| info | running, sent, verified, queued, processing, in_progress, validated, acknowledged |
+
+A status your module needs that is missing: add it to `TONES` in `ui/feedback.jsx`, do not
+pass `tone` at every call site. `label` changes the text ("Pending approval"). For a label
+that is not a record's status (Beta, Read only, a count) use `<Badge tone>`.
+
+### 10. Empty, loading and error states
+
+| State | A table | A card or a page |
+|---|---|---|
+| Loading | `DataTable loading` draws skeleton rows | `Skeleton`, `SkeletonText`, `SkeletonTable`, `MetricCard loading`, `ChartFrame loading` |
+| Empty | `empty={{ icon, title, description, action }}` | `<EmptyState icon title description action />` (`compact` inside a card) |
+| Error | `error={query.error} onRetry={query.refetch}` | `<ErrorState error onRetry />`; a failed save is a `<Banner tone="error">` plus field errors |
+
+A page never shows a lone spinner while it loads. `Spinner` is for a button (`busy`), a
+search box, or the half second before the shell knows who is signed in.
+
+### 11. Dark theme rules
+
+1. Never hard-code a colour: no hex, `rgb()`, `white`, `black` in module CSS or JSX
+   (including inline styles and chart props). Use the tokens in the table above.
+2. Do not build your own tints with opacity on black or white. For a tint use the
+   `-subtle` token of the meaning, or `color-mix(in srgb, var(--accent) 12%, var(--surface))`.
+3. No `box-shadow` on resting surfaces. Floating things use `--shadow-menu` /
+   `--shadow-dialog` (the shared components already do).
+4. Borders are `--border`; a strong 1px ink rule does not exist any more. Totals rows get
+   weight 600 on `--bg-subtle`, not a double rule.
+5. Images and SVG you draw yourself take `currentColor` or a token for stroke and fill.
+6. Check the screen with the theme switch in the top bar (or `useTheme().setTheme`), and at
+   a phone width. `data-theme="dark"` on any wrapper renders that subtree dark, which is
+   how the style guide shows both at once.
+
+### 12. A screen is done when…
+
+- [ ] It starts with a `PageHeader` (title, one-line description, at most one primary action, placed last).
+- [ ] Its content sits in the shared containers: `DataTable` frame, `Card`, `FormSection`. No `.panel`, no hand-drawn boxes.
+- [ ] Filters are a `FilterBar` with `SearchInput` and `FilterChip`s; row actions are in `rowActions`.
+- [ ] The module CSS has no `--wc-` token, no hex or rgb, no font size outside `--fs-*`, and no `.wc-` selector.
+      (`grep -nE "wc-|#[0-9a-fA-F]{3,6}\b|rgb\(" src/modules/<name>` comes back empty, tests aside.)
+- [ ] No `Stat`, `StatRow`, `variant="quiet"`, or old `tone` names are left.
+- [ ] Loading shows skeletons, empty shows an icon, a sentence and one action, errors offer a retry.
+- [ ] Numbers are formatted by the shared formatters, right-aligned, with sign colour only where the sign is the message.
+- [ ] Every icon-only control is an `IconButton` with a `label`; everything is reachable by keyboard and focus is visible.
+- [ ] It looks right in light and dark, at 1440px and at 375px, with no horizontal page scroll.
+- [ ] The module's tests pass without having been weakened, and `npm run build -w web` passes.
 
 ## Components: `ui/`
 
@@ -300,58 +726,85 @@ Numbers and dates never reach the screen unformatted.
 import { Button, DataTable, Field, PageHeader, TextInput, useToast } from '../../ui';
 ```
 
-All form controls are controlled and call `onChange` with the **value**, not the event.
+Each component has a doc comment above it in `ui/*.jsx` with every prop; `/styleguide`
+shows it live. All form controls are controlled and call `onChange` with the **value**,
+not the event.
+
+| Group | Components |
+|---|---|
+| Actions | `Button`, `LinkButton`, `IconButton`, `DropdownMenu` + `MenuItem` / `MenuSeparator` / `MenuLabel` |
+| Forms | `Field`, `TextInput`, `NumberInput`, `DateInput`, `Select`, `Textarea`, `Checkbox`, `Switch`, `SearchInput`, `SegmentedControl`, `RefPicker`, `FormGrid`, `FormSection`, `FormActions` |
+| Tables | `DataTable`, `Pagination` |
+| Page structure | `PageHeader`, `FilterBar`, `FilterChip`, `Toolbar`, `ToolbarSpacer`, `Tabs`, `MetricRow`, `MetricCard`, `Card`, `CardHeader`, `CardBody`, `CardFooter`, `Section`, `KeyValue`, `Stepper` |
+| Things that float | `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `useToast` |
+| Status and feedback | `StatusBadge`, `Badge`, `Banner`, `EmptyState`, `ErrorState`, `Spinner`, `Skeleton`, `SkeletonText`, `SkeletonTable`, `Avatar`, `Kbd`, `ProgressBar`, `StackedBar`, `Swatch` |
+| Numbers | `Money`, `Num`, `Delta` |
+| Charts | `ChartFrame`, `ChartTooltip`, `chartTheme()`, `compactNumber()`, `seriesColor()` |
+| Helpers | `cx()`, `statusTone()`, `useFieldProps()`, `useLookup()`, `Highlight` |
 
 ### Page structure
 
-**PageHeader** is the title row; it also sets the browser tab title.
+**PageHeader** is the title row; it also sets the browser tab title and the last breadcrumb.
 
 ```jsx
 <PageHeader
   title="Fee templates"
   description="Rules used to bill each account."
-  back={{ to: '/fees', label: 'fees' }}                 // renders "Back to fees"
   status={<StatusBadge status="pending" />}
-  actions={<Button variant="primary">New fee template</Button>}
-/>
+  actions={<Button variant="primary" icon={Plus}>New fee template</Button>}
+  back={{ to: '/fees', label: 'fees' }}                 // optional: renders "Back to fees"
+  meta={<span>Updated 12 Mar 2026</span>}               // optional quiet line
+>
+  <Tabs … />                                            {/* optional: tabs attached to the header */}
+</PageHeader>
 ```
 
-**Toolbar**, **ToolbarSpacer**: a row of filters and actions above a table.
-
-```jsx
-<Toolbar>
-  <TextInput type="search" aria-label="Search trades" placeholder="Search trades" value={q} onChange={setQ} />
-  <Select aria-label="Filter by status" placeholder="Status: any" value={status} onChange={setStatus} options={statuses} />
-  <ToolbarSpacer />
-  <Button onClick={exportCsv}>Export CSV</Button>
-</Toolbar>
-```
+**FilterBar**, **FilterChip**: see recipe 1. **Toolbar** / **ToolbarSpacer** remain for a
+row of controls that are not filters (a layout switch, a "combine" checkbox).
 
 **Tabs**: you render the panel for the selected id.
 
 ```jsx
-<Tabs value={tab} onChange={setTab} tabs={[{ id: 'lots', label: 'Tax lots' }, { id: 'income', label: 'Income', count: 4 }]} />
+<Tabs value={tab} onChange={setTab} tabs={[{ id: 'lots', label: 'Tax lots' }, { id: 'income', label: 'Income', count: 4, icon: Coins }]} />
 {tab === 'lots' ? <Lots /> : <Income />}
+```
+
+**MetricRow**, **MetricCard**: headline figures (`Stat` / `StatRow` are the old names).
+
+```jsx
+<MetricRow>
+  <MetricCard label="Market value" icon={Wallet} value={formatMoney(s.market_value, { decimals: 0 })} delta="+1.45%" hint="since 31 Oct 2026" />
+  <MetricCard label="Unrealized gain" value={formatMoney(s.gain, { sign: true })} signValue={s.gain} hint="Since inception" />
+  <MetricCard label="Open breaks" value="6" delta="-2" deltaTone="positive" to="/reconciliation" />
+</MetricRow>
+```
+
+`delta` is a short figure ("+1.45%") drawn as a chip with an arrow, or a node (`<Delta />`);
+`deltaTone` overrides the tone the sign implies; `signValue` colours the value itself;
+`to` makes the card a link; `loading` shows a skeleton; `size="lg"` is the 28px headline.
+
+**Card**, **Section**
+
+```jsx
+<Card title="Bank details" description="Used for redemptions" actions={<Button size="sm">Edit</Button>}>…</Card>
+<Card title="Top holdings" flush footer="Showing 10 of 62"><DataTable frame={false} density="compact" … /></Card>
+<Card padded>A plain padded box.</Card>
+<Card><CardHeader title="…" divided /><CardBody>…</CardBody><CardFooter>…</CardFooter></Card>
+<Section title="Joint holders" actions={<Button size="sm" icon={Plus}>Add holder</Button>}><DataTable … /></Section>
 ```
 
 **KeyValue**: label and value pairs for a detail view.
 
 ```jsx
 <KeyValue columns={3} items={[
-  { label: 'Account code', value: account.code },
+  { label: 'Account code', value: account.code, mono: true },
   { label: 'Opened', value: formatDate(account.opened_on) },
   { label: 'Closed', value: formatDate(account.closed_on), hidden: !account.closed_on },
 ]} />
+<KeyValue card title="Record history" layout="rows" items={…} />     // label left, value right, in a card
 ```
 
-**Stat**, **StatRow**: summary figures as plain label and figure pairs.
-
-```jsx
-<StatRow>
-  <Stat label="Market value" value={formatMoney(s.market_value)} />
-  <Stat label="Unrealized gain" value={formatMoney(s.gain, { sign: true })} signValue={s.gain} hint="Since inception" />
-</StatRow>
-```
+**Stepper**: see recipe 5.
 
 ### Tables
 
@@ -362,11 +815,11 @@ All form controls are controlled and call `onChange` with the **value**, not the
   columns={[
     { key: 'trade_date', label: 'Trade date', format: 'date', sortable: true, width: 120 },
     { key: 'security_name', label: 'Security', sortable: true },
+    { key: 'isin', label: 'ISIN', mono: true },
     { key: 'quantity', label: 'Quantity', format: 'qty' },
     { key: 'amount', label: 'Amount', format: 'money' },
     { key: 'gain', label: 'Gain', format: 'money', signed: true },
     { key: 'status', label: 'Status', format: 'status' },
-    { key: 'actions', label: '', align: 'right', render: (row) => <Button size="sm" onClick={() => reverse(row)}>Reverse</Button> },
   ]}
   rows={data?.rows}
   rowKey="id"
@@ -374,25 +827,35 @@ All form controls are controlled and call `onChange` with the **value**, not the
   sort={{ key: 'trade_date', dir: 'desc' }}
   onSort={(key, dir) => setSort({ key, dir })}
   onRowClick={(row) => navigate(`/transactions/${row.id}`)}
+  rowActions={(row) => <IconButton icon={Undo2} label="Reverse" size="sm" onClick={() => reverse(row)} />}
   totals={{ security_name: 'Total', amount: data?.total_amount }}
   selectable selected={selected} onSelectedChange={setSelected}
-  empty={{ title: 'No trades in this period', description: 'Widen the dates or change the coverage.' }}
+  bulkActions={(keys) => <Button size="sm" onClick={() => exportRows(keys)}>Export selected</Button>}
+  groupBy="asset_class"
+  footer={<Pagination page={page} pageSize={pageSize} total={data?.total} onPageChange={setPage} onPageSizeChange={setPageSize} />}
+  empty={{ icon: ArrowLeftRight, title: 'No trades in this period', description: 'Widen the dates or change the coverage.' }}
 />
 ```
 
-- Column keys: `key`, `label`, `align`, `width`, `format`, `render`, `sortable`, `signed`.
+- Column keys: `key`, `label`, `align`, `width`, `format`, `render`, `sortable`, `signed`,
+  `mono`, `wrap`, `className`.
 - `format`: `'money'`, `'qty'`, `'pct'`, `'date'`, `'datetime'`, `'boolean'`, `'status'`,
   or `(value, row) => node`. The numeric ones right-align by themselves. `render(row)`
   replaces the cell entirely.
 - Sorting is the server's job: `onSort` hands you the next `(key, dir)`; send them as
   `sort` and `dir`. Only columns marked `sortable` get a sort button.
+- `rowActions(row)` renders at the right edge, visible on hover and keyboard focus.
 - `totals` is keyed by column key and goes through that column's format.
-- `selected` is an array of row keys.
+- `selected` is an array of row keys; `bulkActions` shows in a bar while any are selected.
+- `groupBy` (a key or a function) adds group heading rows; `groupLabel(key, rows)` customises them.
+- `footer` sits inside the frame (pagination, a note). `density="compact"` gives 30px rows;
+  `frame={false}` drops the border for a table inside a `Card flush`.
 - The table scrolls inside its own frame so the header stays in view. `maxHeight`
   changes the cap (`maxHeight="none"` lets a short table grow with the page).
 - Links and buttons inside a row do not trigger `onRowClick`.
 
-**Pagination**
+**Pagination**: pass it as the table's `footer` (or place it straight after the table; it
+joins the frame either way).
 
 ```jsx
 <Pagination page={page} pageSize={pageSize} total={data?.total} onPageChange={setPage} onPageSizeChange={setPageSize} />
@@ -418,22 +881,31 @@ picks up the id and the error state by itself.
   </Field>
   <Field label="Broker"><RefPicker resource="brokers" value={v.broker_id} onChange={(id) => ...} /></Field>
   <Field><Checkbox checked={v.active} onChange={...} label="Active" /></Field>
-  <Field label="Notes" span="full"><Textarea value={v.notes} onChange={...} rows={4} /></Field>
+  <Field label="Notes" span="full" optional><Textarea value={v.notes} onChange={...} rows={4} /></Field>
 </FormGrid>
 ```
 
 | Component | Value | Notes |
 |---|---|---|
-| `TextInput` | string | `type` passes through (`search`, `password`, `email`) |
+| `TextInput` | string | `type` passes through (`password`, `email`) |
 | `NumberInput` | decimal **string** | `integer` for whole numbers, `allowNegative={false}`; strips pasted commas |
 | `DateInput` | `'YYYY-MM-DD'` or `''` | `min`, `max` pass through |
 | `Select` | the option's `value` | `placeholder` adds an empty first option that yields `''` |
-| `Checkbox` | boolean | `label` renders beside the box |
+| `Checkbox` | boolean | `label` beside the box, optional `description` under it |
+| `Switch` | boolean | for a setting that applies at once; `label`, `description` |
 | `Textarea` | string | `rows` |
+| `SearchInput` | string | leading icon, clear button, Escape clears; `className` sets the width; `shortcut` shows a key hint |
+| `SegmentedControl` | the option's `value` | 2 to 5 options `{ value, label, icon? }`; `size="sm"` |
 | `RefPicker` | id or `null` | see below |
-| `FormGrid` | | `columns` 2 or 3; `span="full"` or `span={2}` on a `Field` |
+| `FormGrid` | | `columns` 1 to 4; `span="full"` or `span={2}` on a `Field` |
+| `FormSection` | | a card of fields: `title`, `description`, `columns`, `actions`, `tone="danger"` |
+| `FormActions` | | the sticky footer: children right-aligned, `start` at the left, `sticky={false}` inside a card |
 
-**RefPicker** searches `GET /api/<resource>?lookup=1&q=` as the user types.
+A required field shows a red asterisk; screen readers hear "(required)". `optional` adds a
+quiet "Optional".
+
+**RefPicker** searches `GET /api/<resource>?lookup=1&q=` as the user types. The list is a
+popover and the typed letters are highlighted in each match.
 
 ```jsx
 <RefPicker
@@ -457,74 +929,114 @@ const toast = useToast();
 const save = useMutation({
   mutationFn: (body) => api.post('/fee-templates', body),
   onSuccess: () => { toast.success('Fee template saved'); navigate('/fees/templates'); },
-  onError: (error) => { setErrors(fieldErrors(error)); toast.error(errorMessage(error)); },
+  onError: (error) => { setErrors(fieldErrors(error)); setFormError(errorMessage(error)); },
 });
 <Button type="submit" variant="primary" busy={save.isPending}>Save fee template</Button>
 ```
 
 ### Actions
 
-**Button**, **LinkButton**
+**Button**, **LinkButton**, **IconButton**
 
 ```jsx
 <Button variant="primary" onClick={run} busy={running}>Run report</Button>
 <Button onClick={cancel}>Cancel</Button>                      // secondary is the default
-<Button variant="quiet" size="sm">Clear filters</Button>
-<Button variant="danger" onClick={ask}>Delete template</Button>
-<LinkButton to="/fees/templates/new" variant="primary">New fee template</LinkButton>
+<Button variant="ghost" size="sm">Clear filters</Button>
+<Button variant="danger" icon={Trash2} onClick={ask}>Delete template</Button>
+<LinkButton to="/fees/templates/new" variant="primary" icon={Plus}>New fee template</LinkButton>
+<IconButton icon={Pencil} label="Edit template" onClick={edit} />        // label = name and tooltip
+<IconButton icon={Bell} label="Alerts" to="/alerts" />                   // a link
 ```
 
+Variants: `primary` (near-black; near-white in dark), `secondary`, `ghost`, `danger`.
+Sizes: `md` (32px), `sm` (28px). `icon` / `iconRight` take a lucide icon component.
 `type` defaults to `"button"`; pass `type="submit"` in a form.
 
-**Dialog**: a modal on the native `<dialog>`. Escape and a click outside close it.
+**DropdownMenu**
 
 ```jsx
-<Dialog open={open} onClose={() => setOpen(false)} title="Post accruals" size="md"
-        footer={<><Button onClick={close}>Cancel</Button><Button variant="primary" onClick={post}>Post accruals</Button></>}>
-  <Field label="Posting date"><DateInput value={date} onChange={setDate} /></Field>
-</Dialog>
+<DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" />}>
+  <MenuLabel>Fee run 11</MenuLabel>
+  <MenuItem icon={Pencil} onSelect={edit} shortcut="E">Edit</MenuItem>
+  <MenuItem icon={FileText} to="/fees/runs/11/invoices">Open invoices</MenuItem>
+  <MenuItem icon={Sun} checked={theme === 'light'} onSelect={() => setTheme('light')} keepOpen>Light</MenuItem>
+  <MenuSeparator />
+  <MenuItem icon={Trash2} danger onSelect={ask}>Delete</MenuItem>
+</DropdownMenu>
 ```
 
-**ConfirmDialog**: before anything hard to undo. Children appear under the message.
+**Dialog**, **ConfirmDialog**: see recipe 6. **Popover**:
 
 ```jsx
-<ConfirmDialog
-  open={asking}
-  title="Reverse this transaction?"
-  message="A linked reversing entry is posted. The original stays in the ledger."
-  confirmLabel="Reverse transaction" cancelLabel="Keep transaction" destructive
-  busy={reversing} onConfirm={reverse} onCancel={() => setAsking(false)}
-/>
+<Popover trigger={<Button icon={Columns3}>Columns</Button>} label="Choose columns" align="end" width={260}>
+  {({ close }) => <ColumnChooser onDone={close} />}
+</Popover>
 ```
 
-**useToast**: `toast.success(text)`, `toast.error(text)`, `toast.info(text)`. Errors
-stay until dismissed. `ToastProvider` is already mounted in `App.jsx`.
+**Tooltip**: `<Tooltip content="Recalculate" shortcut="R"><Button …/></Tooltip>`. It describes;
+it is never the only name of a control.
+
+**useToast**: `toast.success(text)`, `toast.error(text)`, `toast.info(text)`, each with
+optional `{ description, action: { label, onClick } }`. Errors stay until dismissed.
+`ToastProvider` is already mounted in `App.jsx`.
 
 ### Status and feedback
 
 ```jsx
-<StatusBadge status={row.approval_status} />     // pending (ochre), approved, rejected ...
-<StatusBadge status="queued" tone="pending" label="Queued for tonight" />
-<Spinner label="Loading holdings" />
-<EmptyState title="No fee templates yet" description="Create one, then link it to accounts."
+<StatusBadge status={row.approval_status} />                 // pill with a dot; tone from the status
+<StatusBadge status="queued" label="Queued for tonight" />
+<Badge tone="info">Beta</Badge>   <Badge tone="positive" dot>Live</Badge>   <Badge icon={Lock}>Read only</Badge>
+<Banner tone="warning" title="Waiting for your decision" actions={<Button size="sm" variant="primary">Approve</Button>}>…</Banner>
+<EmptyState icon={FileStack} title="No fee templates yet" description="Create one, then link it to accounts."
             action={<LinkButton to="/fees/templates/new" variant="primary">New fee template</LinkButton>} />
 <ErrorState error={query.error} onRetry={query.refetch} />
+<Skeleton width={160} height={20} />   <SkeletonText lines={3} />   <SkeletonTable rows={6} columns={4} />
+<Spinner label="Checking your session" />
+<Avatar name="Asha Menon" size={24} />   <Avatar name={firm.name} square />
+<Kbd>⌘K</Kbd>
+<ProgressBar value={7} max={12} label="Steps complete" showValue />
+<StackedBar label="Allocation" legend segments={[{ key: 'EQ', label: 'Equity', value: '62.5' }, …]} />
 ```
 
-`StatusBadge` knows: pending, awaiting_approval, submitted (ochre); approved, active,
-posted, completed, settled, matched, open (green); rejected, error, failed, unmatched
-(brick); closed, reversed, inactive, suspended, cancelled, draft (grey). Anything else
-is grey unless you pass `tone` (`'pending' | 'good' | 'bad' | 'neutral'`).
+`Banner` tones: `info`, `warning`, `error`, `success`, `neutral`; `onDismiss` adds a close
+button; errors are announced.
 
 ### Numbers
 
 ```jsx
 <Money value={row.market_value} />
 <Money value={row.gain} signed showPlus />
+<Money value={row.gain} signed showPlus arrow />   // leading arrow by sign
 <Money value={total} currency="INR" />
 <Num value={row.quantity} />                       // quantity
-<Num value={row.return_pct} format="pct" signed />
+<Num value={row.return_pct} format="pct" signed showPlus />
+<Delta value={row.change_pct} />                   // chip: arrow + figure, coloured by sign
+<Delta value="-2" format="qty" invert label="breaks" />
 ```
+
+### Charts
+
+`chartTheme()`, `ChartFrame`, `ChartTooltip`, `compactNumber`: see recipe 7.
+
+## The shell: `shell/`
+
+Routes render inside `AppShell`: the sidebar, the 48px top bar, and the page in `<main>`,
+which is the scrolling element (so `position: sticky; bottom: 0` works for `FormActions`).
+
+- **Sidebar** (`Sidebar.jsx`): the firm, a Search button, the nav groups with an icon per
+  link, and the user menu (Change password, Theme, Style guide for administrators, Sign
+  out). Groups collapse and remember it; Reference and Administration start collapsed. `[`
+  collapses the sidebar to a 52px icon rail. Under 900px it is a drawer.
+- **Icons** (`navIcons.js`): one lucide icon per link path, with the group's icon as the
+  fallback. **When you add a page, add its path there.**
+- **Top bar** (`TopBar.jsx`): breadcrumbs (group › link › the `PageHeader` title), the
+  coverage and as-of pills, approvals and alerts with their counts, the theme switch.
+- **Command menu** (`CommandMenu.jsx`): Cmd/Ctrl+K or `/`. Pages (every nav link),
+  actions, clients and securities. New nav links appear in it by themselves.
+- **Theme** (`lib/theme.jsx`): `const { theme, resolved, setTheme, toggle } = useTheme()`.
+  `theme` is `'system' | 'light' | 'dark'`; `resolved` is what is on screen. Components
+  rarely need it: write CSS with tokens and the theme takes care of itself.
+- `Rail` and `ContextBar` are the old names of `Sidebar` and `TopBar` and still export.
 
 ## Pieces shared by modules
 

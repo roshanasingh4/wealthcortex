@@ -1,4 +1,5 @@
 import { createContext, useContext, useId } from 'react';
+import { cx } from './cx.js';
 import './fields.css';
 
 const FieldContext = createContext(null);
@@ -11,22 +12,28 @@ const FieldContext = createContext(null);
  *   <TextInput value={code} onChange={setCode} />
  * </Field>
  *
- * In a FormGrid, `span="full"` (or 2) makes the field wider than one column.
+ * In a FormGrid or FormSection, `span="full"` (or 2) makes the field wider than one column.
+ * `optional` adds a quiet "Optional" beside the label; `action` puts a node at the right
+ * end of the label line (a link such as "Forgot?").
  */
-export function Field({ label, help, error, required = false, span, className, children }) {
+export function Field({ label, help, error, required = false, optional = false, action, span, className, children }) {
   const id = useId();
   const helpId = help ? `${id}-help` : undefined;
   const errorId = error ? `${id}-error` : undefined;
   const describedBy = [errorId, helpId].filter(Boolean).join(' ') || undefined;
-  const cls = ['wc-field', span && `wc-field--span-${span}`, error && 'has-error', className].filter(Boolean).join(' ');
   return (
     <FieldContext.Provider value={{ id, describedBy, invalid: Boolean(error), required }}>
-      <div className={cls}>
+      <div className={cx('wc-field', span && `wc-field--span-${span}`, error && 'has-error', className)}>
         {label ? (
-          <label className="wc-field__label" htmlFor={id}>
-            {label}
-            {required ? <span className="wc-field__req"> (required)</span> : null}
-          </label>
+          <div className="wc-field__labelrow">
+            <label className="wc-field__label" htmlFor={id}>
+              {label}
+              {/* Read as "(required)"; drawn as a red asterisk (see fields.css). */}
+              {required ? <span className="wc-field__req"> (required)</span> : null}
+            </label>
+            {optional && !required ? <span className="wc-field__optional">Optional</span> : null}
+            {action ? <span className="wc-field__action">{action}</span> : null}
+          </div>
         ) : null}
         {children}
         {error ? (

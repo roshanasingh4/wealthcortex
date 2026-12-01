@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
-import { Button, Field, TextInput } from '../ui';
+import { Banner, Button, Field, TextInput } from '../ui';
+import { Logo } from './Logo.jsx';
 import './login.css';
 
-const RULED_ROWS = Array.from({ length: 16 }, (_, i) => i);
-
+/** The sign-in page: one centred card on a quiet dotted ground. */
 export function Login() {
   const { status, login } = useAuth();
   const location = useLocation();
@@ -38,33 +38,26 @@ export function Login() {
 
   return (
     <div className="wc-login">
-      <main className="wc-login__form">
-        <h1 className="wc-login__mark">WealthCortex</h1>
-        <p className="wc-login__lede">Portfolio accounting for managers, advisors and family offices.</p>
-        <form onSubmit={submit} noValidate>
+      <main className="wc-login__card">
+        <div className="wc-login__brand">
+          <Logo size={36} />
+          <h1>Sign in to WealthCortex</h1>
+          <p>Portfolio accounting for managers, advisors and family offices.</p>
+        </div>
+        <form onSubmit={submit} noValidate className="wc-login__form">
+          {error ? <Banner tone="error">{error}</Banner> : null}
           <Field label="Login">
             <TextInput value={name} onChange={setName} autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus />
           </Field>
           <Field label="Password">
             <TextInput type="password" value={password} onChange={setPassword} autoComplete="current-password" />
           </Field>
-          {error ? (
-            <p className="wc-login__error" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <Button type="submit" variant="primary" busy={busy}>
+          <Button type="submit" variant="primary" busy={busy} className="wc-login__submit">
             Sign in
           </Button>
         </form>
         <p className="wc-login__help">Forgotten your password? An administrator can reset it for you.</p>
       </main>
-      {/* An empty ledger page: ruled rows, a margin column, and the closing double rule. */}
-      <div className="wc-login__ledger" aria-hidden="true">
-        {RULED_ROWS.map((row) => (
-          <span key={row} />
-        ))}
-      </div>
     </div>
   );
 }

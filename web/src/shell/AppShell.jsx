@@ -2,11 +2,15 @@ import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
 import { CoverageProvider } from '../lib/coverage.jsx';
-import { ContextBar } from './ContextBar.jsx';
-import { Rail } from './Rail.jsx';
+import { CommandMenuProvider } from './CommandMenu.jsx';
+import { Sidebar } from './Sidebar.jsx';
+import { TopBar } from './TopBar.jsx';
 import './shell.css';
 
-/** Rail, context bar and the routed page. Everything inside can call useCoverage(). */
+/**
+ * Sidebar, top bar, command menu and the routed page. Everything inside can call
+ * useCoverage(). The page scrolls inside <main>; the sidebar and top bar stay put.
+ */
 export function AppShell() {
   const { user } = useAuth();
   const location = useLocation();
@@ -14,6 +18,12 @@ export function AppShell() {
 
   useEffect(() => {
     setDrawer(false);
+  }, [location.pathname]);
+
+  // A new page starts at the top.
+  useEffect(() => {
+    const main = document.getElementById('wc-main');
+    if (main && typeof main.scrollTo === 'function') main.scrollTo(0, 0);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -25,19 +35,21 @@ export function AppShell() {
 
   return (
     <CoverageProvider storageKey={`wc_coverage:${user ? user.id : 'anon'}`}>
-      <div className="wc-shell">
-        <a className="wc-skip" href="#wc-main">
-          Skip to content
-        </a>
-        <Rail open={drawer} onNavigate={() => setDrawer(false)} />
-        {drawer ? <div className="wc-shell__scrim" onClick={() => setDrawer(false)} /> : null}
-        <div className="wc-shell__body">
-          <ContextBar onMenu={() => setDrawer((v) => !v)} menuOpen={drawer} />
-          <main id="wc-main" className="wc-shell__main" tabIndex={-1}>
-            <Outlet />
-          </main>
+      <CommandMenuProvider>
+        <div className="wc-shell">
+          <a className="wc-skip" href="#wc-main">
+            Skip to content
+          </a>
+          <Sidebar open={drawer} onNavigate={() => setDrawer(false)} />
+          {drawer ? <div className="wc-shell__scrim" onClick={() => setDrawer(false)} /> : null}
+          <div className="wc-shell__body">
+            <TopBar onMenu={() => setDrawer((v) => !v)} menuOpen={drawer} />
+            <main id="wc-main" className="wc-shell__main" tabIndex={-1}>
+              <Outlet />
+            </main>
+          </div>
         </div>
-      </div>
+      </CommandMenuProvider>
     </CoverageProvider>
   );
 }

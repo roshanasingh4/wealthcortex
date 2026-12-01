@@ -1,121 +1,79 @@
+/* Sign-in: a single card, centred, on a very quiet dotted ground. */
 .wc-login {
-  min-height: 100dvh;
   display: grid;
-  grid-template-columns: minmax(320px, 440px) 1fr;
-  background: var(--wc-surface);
+  place-items: center;
+  min-height: 100dvh;
+  padding: var(--space-6) var(--space-4);
+  background-color: var(--bg-subtle);
+  background-image: radial-gradient(circle at 1px 1px, var(--border-strong) 1px, transparent 0);
+  background-size: 24px 24px;
+  background-position: center;
+}
+
+/* Fade the dots out towards the edges so the card is the only thing in focus. */
+.wc-login::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 0, var(--bg-subtle) 72%);
+  pointer-events: none;
+}
+
+.wc-login__card {
+  position: relative;
+  width: min(380px, 100%);
+  padding: var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+
+.wc-login__brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: var(--space-6);
+  text-align: center;
+}
+
+.wc-login__brand h1 {
+  margin-top: var(--space-4);
+  font-size: var(--fs-20);
+}
+
+.wc-login__brand p {
+  margin-top: var(--space-1);
+  max-width: 30ch;
+  color: var(--text-secondary);
+  text-wrap: balance;
 }
 
 .wc-login__form {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  padding: var(--wc-10) clamp(24px, 5vw, 56px);
+  gap: var(--space-4);
 }
 
-/* The wordmark closes with the double rule an accountant draws under a final total. */
-.wc-login__mark {
-  align-self: flex-start;
-  padding-bottom: 6px;
-  border-bottom: 4px double var(--wc-ink);
-  font-size: 2rem;
-  font-weight: 660;
-  font-stretch: 118%;
-  letter-spacing: -0.015em;
+.wc-login__form .wc-input {
+  height: 36px;
 }
 
-.wc-login__lede {
-  margin-top: var(--wc-3);
-  color: var(--wc-muted);
-  max-width: 34ch;
-}
-
-.wc-login__form form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--wc-4);
-  margin-top: var(--wc-8);
-  max-width: 320px;
-}
-
-.wc-login__form form .wc-input {
-  height: 38px;
-  font-size: var(--wc-text-md);
-}
-
-.wc-login__form form .wc-btn {
-  align-self: flex-start;
-  height: 38px;
-  padding: 0 var(--wc-5);
-  font-size: var(--wc-text-md);
-}
-
-.wc-login__error {
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-  font-size: var(--wc-text-sm);
-  font-weight: 560;
+.wc-login__submit {
+  width: 100%;
+  height: 36px;
+  margin-top: var(--space-1);
 }
 
 .wc-login__help {
-  margin-top: var(--wc-6);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+  margin-top: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  text-align: center;
 }
 
-.wc-login__ledger {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 0 0 0 0;
-  background: var(--wc-paper);
-  border-left: 1px solid var(--wc-rule);
-  overflow: hidden;
-}
-
-/* Two margin rules, where the amount columns of a ledger page begin. */
-.wc-login__ledger::before,
-.wc-login__ledger::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--wc-rule);
-}
-
-.wc-login__ledger::before {
-  right: 28%;
-}
-
-.wc-login__ledger::after {
-  right: 14%;
-}
-
-.wc-login__ledger span {
-  display: block;
-  height: var(--wc-row-h);
-  border-bottom: 1px solid var(--wc-rule);
-}
-
-.wc-login__ledger span:first-child {
-  border-top: 1px solid var(--wc-ink);
-}
-
-.wc-login__ledger span:last-child {
-  margin-left: 72%;
-  border-top: 1px solid var(--wc-ink);
-  border-bottom: 3px double var(--wc-ink);
-}
-
-@media (max-width: 760px) {
-  .wc-login {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .wc-login__ledger {
-    display: none;
+@media (max-width: 480px) {
+  .wc-login__card {
+    padding: var(--space-6) var(--space-5);
   }
 }

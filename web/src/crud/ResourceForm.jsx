@@ -1,26 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { SearchX } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { useFirmContext } from '../lib/firm.jsx';
 import { formatDateTime } from '../lib/format.js';
 import {
+  Banner,
   Button,
+  Card,
   Checkbox,
   ConfirmDialog,
   DateInput,
   EmptyState,
   ErrorState,
   Field,
-  FormGrid,
+  FormActions,
+  FormSection,
   KeyValue,
   LinkButton,
   NumberInput,
   PageHeader,
   RefPicker,
   Select,
-  Spinner,
+  Skeleton,
   StatusBadge,
   Textarea,
   TextInput,
@@ -139,8 +143,10 @@ export function returnPath(searchParams, fallback) {
 }
 
 /**
- * Create / edit screen for any CRUD resource, at /r/:resource/new and /r/:resource/:id.
- * Handles validation details from the server, delete, and maker-checker approval.
+ * Create / edit screen for any CRUD resource, at /r/:resource/new and /r/:resource/:id:
+ * the fields in form sections, a sticky footer with Cancel and Save, the record history
+ * beside the form, an approval banner for maker-checker records, and delete in a danger
+ * zone at the foot. Handles validation details from the server.
  * A new row can be prefilled from the query string (see `queryDefaults`), and
  * `return_to` names the page to go back to instead of the resource's list.
  */
@@ -242,13 +248,13 @@ export function ResourceForm() {
     },
   });
 
-  if (metaLoading) return <Spinner label="Loading page" />;
+  if (metaLoading) return <FormSkeleton label="Loading page" />;
   if (metaError) return <ErrorState error={metaError} onRetry={refetchMeta} />;
   if (!resource) {
     return (
       <>
         <PageHeader title="Page not found" />
-        <EmptyState title={`There is no master called "${name}"`} description="Pick a page from the navigation on the left." action={<LinkButton to="/">Go to home</LinkButton>} />
+        <EmptyState icon={SearchX} title={`There is no master called "${name}"`} description="Pick a page from the navigation on the left." action={<LinkButton to="/">Go to home</LinkButton>} />
       </>
     );
   }
@@ -261,7 +267,7 @@ export function ResourceForm() {
     return (
       <>
         <PageHeader title={label} back={back} />
-        <Spinner label={`Loading ${lower}`} />
+        <FormSkeleton label={`Loading ${lower}`} />
       </>
     );
   }
@@ -305,91 +311,121 @@ export function ResourceForm() {
     if (errors[fieldName]) setErrors((current) => ({ ...current, [fieldName]: undefined }));
   };
 
+  const renderField = (field) => {
+    const wide = field.type === 'textarea' || field.type === 'json';
+    const disabled = !canWrite || Boolean(field.readOnly) || save.isPending;
+    const base = field.name.replace(/_id$/, '');
+    const refLabel = field.type === 'ref' && row && String(row[field.name]) === String(values[field.name]) ? row[`${field.name}_label`] ?? row[`${base}_label`] ?? row[`${base}_name`] : undefined;
+    return (
+      <Field key={field.name} label={field.type === 'boolean' ? null : field.label || field.name} required={Boolean(field.required) && field.type !== 'boolean' && !disabled} help={field.help} error={errors[field.name]} span={wide ? 'full' : undefined}>
+        <ResourceControl field={field} value={values[field.name]} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} />
+      </Field>
+    );
+  };
+
+  // Short fields first, then the long free-text ones in a section of their own.
+  const isLong = (field) => field.type === 'textarea' || field.type === 'json';
+  const mainFields = shown.filter((field) => !isLong(field));
+  const longFields = shown.filter(isLong);
+  const formId = `wc-resource-${name}`;
+
   return (
     <>
-      <PageHeader
-        title={title}
-        back={back}
-        status={status ? <StatusBadge status={status} label={status === 'pending' ? 'Pending approval' : undefined} /> : null}
-        actions={
-          canDecide ? (
-            <>
-              <Button onClick={() => setAsking('reject')} disabled={decide.isPending}>
-                Reject
-              </Button>
-              <Button variant="primary" onClick={() => decide.mutate({ action: 'approve' })} busy={decide.isPending && !asking}>
-                Approve
-              </Button>
-            </>
-          ) : null
-        }
-      />
+      <PageHeader title={title} back={back} status={status ? <StatusBadge status={status} label={status === 'pending' ? 'Pending approval' : undefined} /> : null} />
 
-      {status === 'pending' && isChecker && isMaker ? <p className="wc-crud__notice wc-crud__notice--pending">You made the latest change to this {lower}, so a different checker has to approve it.</p> : null}
-      {status === 'pending' && !isChecker ? <p className="wc-crud__notice wc-crud__notice--pending">This {lower} is waiting for a checker. It is not used in processing until it is approved.</p> : null}
-      {status === 'rejected' ? (
-        <p className="wc-crud__notice wc-crud__notice--error">
-          Rejected{row.rejection_reason ? `: ${row.rejection_reason}` : '.'} {canWrite ? 'Correct it and save to send it for approval again.' : ''}
-        </p>
-      ) : null}
+      <div className={row ? 'wc-crud__notices wc-crud__notices--wide' : 'wc-crud__notices'}>
+        {canDecide ? (
+          <Banner
+            tone="warning"
+            title="Waiting for your decision"
+            actions={
+              <>
+                <Button size="sm" onClick={() => setAsking('reject')} disabled={decide.isPending}>
+                  Reject
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => decide.mutate({ action: 'approve' })} busy={decide.isPending && !asking}>
+                  Approve
+                </Button>
+              </>
+            }
+          >
+            This {lower} is not used in processing until it is approved. Check the details below, then approve it or reject it with a reason.
+          </Banner>
+        ) : null}
+        {status === 'pending' && isChecker && isMaker ? <Banner tone="warning">You made the latest change to this {lower}, so a different checker has to approve it.</Banner> : null}
+        {status === 'pending' && !isChecker ? <Banner tone="warning">This {lower} is waiting for a checker. It is not used in processing until it is approved.</Banner> : null}
+        {status === 'rejected' ? (
+          <Banner tone="error" role="note">
+            Rejected{row.rejection_reason ? `: ${row.rejection_reason}` : '.'} {canWrite ? 'Correct it and save to send it for approval again.' : ''}
+          </Banner>
+        ) : null}
+        {!canWrite ? <Banner tone="neutral">Your role can view {plural.toLowerCase()} but not change them.</Banner> : null}
+        {formError ? (
+          <Banner tone="error" title={`${formError.title}.`}>
+            {formError.message}
+            {formError.loose.length ? (
+              <ul>
+                {formError.loose.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            ) : null}
+          </Banner>
+        ) : null}
+      </div>
 
-      {formError ? (
-        <div className="wc-crud__notice wc-crud__notice--error" role="alert">
-          <strong>{formError.title}.</strong> {formError.message}
-          {formError.loose.length ? (
-            <ul>
-              {formError.loose.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
+      <div className={row ? 'wc-crud__layout wc-crud__layout--aside' : 'wc-crud__layout'}>
+        <form id={formId} onSubmit={submit} noValidate className="wc-crud__form">
+          <FormSection title="Details" description={resource.description || `What identifies this ${lower} and how it behaves.`}>
+            {mainFields.map(renderField)}
+          </FormSection>
+          {longFields.length ? (
+            <FormSection title="Notes and extra data" description="Free text and structured values kept with the record.">
+              {longFields.map(renderField)}
+            </FormSection>
           ) : null}
-        </div>
-      ) : null}
-
-      <form onSubmit={submit} noValidate className="wc-crud__form">
-        <FormGrid columns={2}>
-          {shown.map((field) => {
-            const wide = field.type === 'textarea' || field.type === 'json';
-            const disabled = !canWrite || Boolean(field.readOnly) || save.isPending;
-            const base = field.name.replace(/_id$/, '');
-            const refLabel = field.type === 'ref' && row && String(row[field.name]) === String(values[field.name]) ? row[`${field.name}_label`] ?? row[`${base}_label`] ?? row[`${base}_name`] : undefined;
-            return (
-              <Field key={field.name} label={field.type === 'boolean' ? null : field.label || field.name} required={Boolean(field.required) && field.type !== 'boolean' && !disabled} help={field.help} error={errors[field.name]} span={wide ? 'full' : undefined}>
-                <ResourceControl field={field} value={values[field.name]} onChange={set(field.name)} disabled={disabled} refLabel={refLabel} />
-              </Field>
-            );
-          })}
-        </FormGrid>
-
-        <div className="wc-crud__actions">
-          {canWrite ? (
-            <Button type="submit" variant="primary" busy={save.isPending}>
-              Save {lower}
-            </Button>
-          ) : null}
-          <Link to={listPath}>{canWrite ? 'Cancel' : returning ? 'Back' : `Back to ${plural.toLowerCase()}`}</Link>
           {canWrite && !isNew ? (
-            <Button variant="danger" className="wc-crud__delete" onClick={() => setAsking('delete')} disabled={save.isPending}>
-              Delete {lower}
-            </Button>
+            <FormSection
+              tone="danger"
+              title={`Delete this ${lower}`}
+              description="Removes it for everyone. This cannot be undone, and records that still refer to it will block the delete."
+              actions={
+                <Button variant="danger" onClick={() => setAsking('delete')} disabled={save.isPending}>
+                  Delete {lower}
+                </Button>
+              }
+            />
           ) : null}
-        </div>
-        {!canWrite ? <p className="muted wc-crud__readonly">Your role can view {plural.toLowerCase()} but not change them.</p> : null}
-      </form>
+        </form>
 
-      {row ? (
-        <section className="wc-crud__audit" aria-label="Record history">
-          <h2>Record history</h2>
-          <KeyValue
-            columns={2}
-            items={[
-              { label: 'Created', value: row.created_at ? formatDateTime(row.created_at) : null },
-              { label: 'Last changed', value: row.updated_at ? formatDateTime(row.updated_at) : null },
-              { label: 'Approved', value: row.approved_at ? formatDateTime(row.approved_at) : null, hidden: !resource.approval || !row.approved_at },
-            ]}
-          />
-        </section>
-      ) : null}
+        {row ? (
+          <aside className="wc-crud__aside" aria-label="Record history">
+            <Card title="Record history">
+              <KeyValue
+                layout="rows"
+                items={[
+                  { label: 'Approval', value: status ? <StatusBadge status={status} /> : null, hidden: !status },
+                  { label: 'Created', value: row.created_at ? formatDateTime(row.created_at) : null },
+                  { label: 'Last changed', value: row.updated_at ? formatDateTime(row.updated_at) : null },
+                  { label: 'Approved', value: row.approved_at ? formatDateTime(row.approved_at) : null, hidden: !resource.approval || !row.approved_at },
+                  { label: 'Record id', value: row.id, mono: true },
+                ]}
+              />
+            </Card>
+          </aside>
+        ) : null}
+      </div>
+
+      <FormActions wide>
+        <LinkButton to={listPath} variant="ghost">
+          {canWrite ? 'Cancel' : returning ? 'Back' : `Back to ${plural.toLowerCase()}`}
+        </LinkButton>
+        {canWrite ? (
+          <Button type="submit" form={formId} variant="primary" busy={save.isPending}>
+            Save {lower}
+          </Button>
+        ) : null}
+      </FormActions>
 
       <ConfirmDialog
         open={asking === 'delete'}
@@ -405,6 +441,7 @@ export function ResourceForm() {
       <ConfirmDialog
         open={asking === 'reject'}
         title={`Reject ${title}?`}
+        message="The maker sees your reason and can correct the record and send it again."
         confirmLabel={`Reject ${lower}`}
         cancelLabel="Cancel"
         destructive
@@ -413,10 +450,31 @@ export function ResourceForm() {
         onConfirm={() => decide.mutate({ action: 'reject', body: { reason: reason.trim() } })}
         onCancel={() => setAsking(null)}
       >
-        <Field label="Reason" required help="The maker sees this and uses it to correct the record.">
+        <Field label="Reason" required>
           <Textarea value={reason} onChange={setReason} rows={3} />
         </Field>
       </ConfirmDialog>
     </>
+  );
+}
+
+/** The shape of a form page while it loads: a card of label and input blocks. */
+function FormSkeleton({ label }) {
+  return (
+    <div className="wc-crud__form" role="status" aria-label={label}>
+      <span className="visually-hidden">{label}</span>
+      <div className="wc-formsection">
+        <div className="wc-formsection__body">
+          <div className="wc-formgrid">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="wc-field">
+                <Skeleton width={90} height={12} />
+                <Skeleton width="100%" height={32} radius="var(--radius-md)" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

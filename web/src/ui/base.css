@@ -1,4 +1,4 @@
-/* Reset and element defaults. Loaded once from main.jsx, after tokens.css. */
+/* Reset, element defaults and the few global utility classes. Loaded once from main.jsx, after tokens.css. */
 *,
 *::before,
 *::after {
@@ -7,19 +7,19 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  color-scheme: light;
+  background: var(--bg);
 }
 
 body {
   margin: 0;
-  background: var(--wc-paper);
-  color: var(--wc-ink);
-  font-family: var(--wc-font);
-  font-size: var(--wc-text-md);
-  line-height: var(--wc-leading);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-optical-sizing: auto;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-13);
+  line-height: var(--leading);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
@@ -32,7 +32,8 @@ dl,
 dd,
 ul,
 ol,
-figure {
+figure,
+fieldset {
   margin: 0;
 }
 
@@ -42,34 +43,42 @@ ol {
   list-style: none;
 }
 
+fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
 h1 {
-  font-size: var(--wc-text-xl);
-  font-weight: 620;
-  font-stretch: var(--wc-title-stretch);
-  line-height: 1.2;
-  letter-spacing: -0.005em;
+  font-size: var(--fs-20);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: var(--tracking-tight);
 }
 
 h2 {
-  font-size: var(--wc-text-lg);
-  font-weight: 620;
-  line-height: 1.3;
+  font-size: var(--fs-14);
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 h3 {
-  font-size: var(--wc-text-md);
-  font-weight: 620;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 a {
-  color: var(--wc-green);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
+  color: var(--accent);
+  text-decoration: none;
+  border-radius: 2px;
+  transition: color var(--ease);
 }
 
 a:hover {
-  color: var(--wc-green-strong);
+  color: var(--accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 button,
@@ -78,6 +87,7 @@ select,
 textarea {
   font: inherit;
   font-variant-numeric: inherit;
+  letter-spacing: inherit;
   color: inherit;
 }
 
@@ -89,59 +99,141 @@ button:disabled {
   cursor: not-allowed;
 }
 
+img,
+svg {
+  flex: none;
+}
+
 :focus-visible {
-  outline: var(--wc-focus);
+  outline: var(--focus);
   outline-offset: 2px;
 }
 
 ::selection {
-  background: var(--wc-green);
-  color: #fff;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
 }
 
 hr {
   border: 0;
-  border-top: 1px solid var(--wc-rule);
+  border-top: 1px solid var(--border);
   margin: 0;
+}
+
+strong,
+b {
+  font-weight: 600;
+}
+
+code,
+kbd,
+samp,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  font-feature-settings: normal;
+}
+
+kbd,
+.wc-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Thin, quiet scrollbars that follow the theme. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Utilities shared by components and pages */
 .num {
-  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
 
 .num-pos {
-  color: var(--wc-green);
+  color: var(--positive);
 }
 
 .num-neg {
-  color: var(--wc-brick);
+  color: var(--negative);
 }
 
 .muted {
-  color: var(--wc-muted);
+  color: var(--text-secondary);
+}
+
+.subtle {
+  color: var(--text-tertiary);
 }
 
 .prose {
   max-width: 68ch;
 }
 
-/* A square, ruled container for content that is not a table. */
+.truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Legacy: a plain bordered box. Use <Card> in new code. */
 .panel {
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  padding: var(--wc-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
 }
 
 /* Vertical rhythm between the blocks of a page. */
 .stack > * + * {
-  margin-top: var(--wc-4);
+  margin-top: var(--space-4);
 }
 
 .stack-lg > * + * {
-  margin-top: var(--wc-8);
+  margin-top: var(--space-6);
 }
 
 .visually-hidden {
@@ -154,6 +246,34 @@ hr {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+@keyframes wc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wc-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes wc-float-in {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+
+@keyframes wc-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

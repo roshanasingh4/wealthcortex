@@ -1,29 +1,68 @@
-/* Square, ruled, dense. The wrapper scrolls in both directions so the header row
-   stays in view; rows are separated by hairlines only. */
+/*
+ * Tables sit in a bordered, rounded frame. The header is sticky on a subtle fill; rows
+ * are 36px with a bottom hairline and a hover fill. `.wc-table-wrap` is the scrolling
+ * box: DataTable puts it inside `.wc-table-frame` (with the bulk bar and footer); used
+ * on its own (LedgerTable, batch entry) it is its own frame.
+ */
+.wc-table-frame,
 .wc-table-wrap {
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.wc-table-frame {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wc-table-wrap {
   overflow: auto;
   max-height: var(--wc-table-max-h, calc(100dvh - 15rem));
   min-height: 0;
+}
+
+.wc-table-frame > .wc-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.wc-table-frame--bare {
+  border: 0;
+  border-radius: 0;
+  background: none;
 }
 
 .wc-table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: var(--wc-text-sm);
-  font-variant-numeric: tabular-nums lining-nums;
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
 }
 
 .wc-table th,
 .wc-table td {
-  height: var(--wc-row-h);
-  padding: 0 var(--wc-3);
+  height: var(--row-h);
+  padding: 0 var(--space-3);
   text-align: left;
   vertical-align: middle;
   white-space: nowrap;
-  border-bottom: 1px solid var(--wc-rule);
+  border-bottom: 1px solid var(--border);
+}
+
+.wc-table th:first-child,
+.wc-table td:first-child {
+  padding-left: var(--space-4);
+}
+
+.wc-table th:last-child,
+.wc-table td:last-child {
+  padding-right: var(--space-4);
 }
 
 .wc-table td {
@@ -32,19 +71,30 @@
   text-overflow: ellipsis;
 }
 
-.wc-table tbody tr:last-child td {
+.wc-table td.is-wrap {
+  white-space: normal;
+  padding-block: 8px;
+}
+
+.wc-table td.is-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.wc-table tbody tr:last-child > td,
+.wc-table tbody tr:last-child > th {
   border-bottom: 0;
 }
 
-.wc-table th {
+.wc-table thead th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--wc-surface);
-  color: var(--wc-muted);
-  font-size: var(--wc-text-xs);
-  font-weight: 560;
-  border-bottom: 1px solid var(--wc-ink);
+  height: 34px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
 }
 
 .wc-table .is-right {
@@ -55,130 +105,276 @@
   text-align: center;
 }
 
+/* Links in a table are quiet until hovered: the data is the content. */
+.wc-table td a {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.wc-table td a:hover {
+  color: var(--accent);
+}
+
+/* Sortable header */
 .wc-table__sort {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin: 0 -4px;
-  padding: 3px 4px;
+  gap: 4px;
+  height: 24px;
+  margin: 0 -6px;
+  padding: 0 6px;
   border: 0;
-  border-radius: var(--wc-radius);
+  border-radius: var(--radius-sm);
   background: none;
   color: inherit;
   font-weight: inherit;
+  transition:
+    background-color var(--ease),
+    color var(--ease);
 }
 
 .wc-table th.is-right .wc-table__sort {
   flex-direction: row-reverse;
 }
 
-.wc-table__sort:hover,
+.wc-table__sort:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+
 .wc-table__sort.is-sorted {
-  color: var(--wc-ink);
+  color: var(--text);
 }
 
 .wc-table__sort svg {
+  color: var(--text-tertiary);
   opacity: 0;
-  transition: transform var(--wc-ease);
 }
 
-.wc-table__sort:hover svg {
-  opacity: 0.45;
+.wc-table__sort:hover svg,
+.wc-table__sort:focus-visible svg {
+  opacity: 1;
 }
 
 .wc-table__sort.is-sorted svg {
   opacity: 1;
-  color: var(--wc-green);
+  color: var(--text);
 }
 
-.wc-table__sort svg.is-desc {
-  transform: rotate(180deg);
+/* Rows */
+.wc-table tbody tr:not(.wc-table__state):not(.wc-table__group):not(.wc-table__skeleton):hover > td {
+  background: var(--bg-subtle);
 }
 
 .wc-table tbody tr.is-clickable {
   cursor: pointer;
 }
 
-.wc-table tbody tr.is-clickable:hover td {
-  background: var(--wc-hover);
-}
-
-.wc-table tbody tr.is-selected td {
-  background: var(--wc-green-tint);
+.wc-table tbody tr.is-selected > td,
+.wc-table tbody tr.is-selected:hover > td {
+  background: var(--accent-subtle);
 }
 
 .wc-table tbody tr:focus-visible {
-  outline: var(--wc-focus);
+  outline: var(--focus);
   outline-offset: -2px;
 }
 
 .wc-table__check {
-  width: 36px;
+  width: 40px;
   padding-right: 0 !important;
+  overflow: visible !important;
 }
 
-.wc-table__check input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  vertical-align: middle;
-  accent-color: var(--wc-green);
+/* Row actions: at the right edge, shown on hover or when focus is inside the row */
+.wc-table td.wc-table__actions,
+.wc-table th.wc-table__actions {
+  position: sticky;
+  right: 0;
+  width: 1px;
+  padding: 0 var(--space-2) 0 0;
+  overflow: visible;
+  text-align: right;
+}
+
+.wc-table td.wc-table__actions {
+  background: var(--surface);
+}
+
+.wc-table__actionsinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--ease);
+}
+
+.wc-table tbody tr:hover .wc-table__actionsinner,
+.wc-table tbody tr:focus-within .wc-table__actionsinner,
+.wc-table__actionsinner:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .wc-table__actionsinner {
+    opacity: 1;
+  }
+}
+
+/* Group heading rows */
+.wc-table__group > th {
+  height: 32px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.wc-table__groupcount {
+  margin-left: var(--space-2);
+  color: var(--text-tertiary);
+  font-weight: 400;
 }
 
 .wc-table.is-refreshing tbody {
   opacity: 0.55;
+  transition: opacity var(--ease);
 }
 
-.wc-table__state td {
+/* Loading, empty and error rows */
+.wc-table__state > td {
   height: auto;
   max-width: none;
-  padding: var(--wc-2);
+  padding: var(--space-2);
   white-space: normal;
 }
 
-.wc-table__loading {
-  padding: var(--wc-6) var(--wc-4);
+.wc-table__state--hidden > td {
+  height: 0;
+  padding: 0;
+  border: 0;
 }
 
-/* Totals: a single ink rule above and the accountant's double rule beneath. */
+.wc-table__loading {
+  padding: var(--space-6) var(--space-4);
+}
+
+/* Totals */
 .wc-table tfoot td {
   position: sticky;
   bottom: 0;
   z-index: 1;
-  background: var(--wc-surface);
-  font-weight: 620;
-  border-top: 1px solid var(--wc-ink);
-  border-bottom: 3px double var(--wc-ink);
+  background: var(--bg-subtle);
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
 }
 
-/* Pagination */
+/* Compact density */
+.wc-table-frame--compact .wc-table th,
+.wc-table-frame--compact .wc-table td {
+  height: var(--row-h-compact);
+}
+
+.wc-table-frame--compact .wc-table thead th {
+  height: 30px;
+}
+
+/* Bulk bar, shown while rows are selected */
+.wc-table__bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  padding: 0 var(--space-3) 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-subtle);
+  font-size: var(--fs-13);
+}
+
+.wc-table__bulkcount {
+  font-weight: 500;
+}
+
+.wc-table__bulkclear {
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.wc-table__bulkclear:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* In-frame footer */
+.wc-table__footer {
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Pagination: the footer of a table frame */
 .wc-pagination {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--wc-2) var(--wc-4);
-  padding-top: var(--wc-2);
-  font-size: var(--wc-text-sm);
-  color: var(--wc-muted);
+  gap: var(--space-2) var(--space-5);
+  min-height: 44px;
+  padding: 6px var(--space-3) 6px var(--space-4);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
 }
 
 .wc-pagination__range {
   margin-right: auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .wc-pagination__size {
   display: inline-flex;
   align-items: center;
-  gap: var(--wc-2);
+  gap: var(--space-2);
 }
 
 .wc-pagination__size .wc-input {
   width: auto;
-  height: var(--wc-control-h-sm);
+  height: var(--control-h-sm);
+  padding-left: 8px;
+  font-size: var(--fs-12);
 }
 
 .wc-pagination__nav {
   display: inline-flex;
   align-items: center;
-  gap: var(--wc-2);
+  gap: var(--space-1);
+}
+
+.wc-pagination__page {
+  margin-right: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Placed straight after a table instead of in its footer slot, it still joins the frame. */
+:is(.wc-table-frame, .wc-table-wrap):has(+ .wc-pagination) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+:is(.wc-table-frame, .wc-table-wrap) + .wc-pagination {
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background: var(--surface);
+}
+
+@media (max-width: 560px) {
+  .wc-pagination__size label {
+    display: none;
+  }
 }

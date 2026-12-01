@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, lookup } from '../lib/api.js';
+import { MoreHorizontal, Pencil, Plus, SearchX, Trash2 } from 'lucide-react';
+import { api, errorMessage, lookup } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
-import { DataTable, EmptyState, ErrorState, LinkButton, PageHeader, Pagination, RefPicker, Select, Spinner, TextInput, Toolbar } from '../ui';
+import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, RefPicker, SearchInput, Skeleton, SkeletonTable, useToast } from '../ui';
+import { navIcon } from '../shell/navIcons.js';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
 
@@ -42,8 +44,11 @@ function useRefLabels(fields) {
   return maps;
 }
 
+// Short identifiers read better in the monospace face.
+const MONO_FIELDS = /^(code|isin|symbol|ticker|tax_id|pan|ifsc|swift|lei)$/;
+
 function columnFor(field, refLabels) {
-  const column = { key: field.name, label: field.label || field.name, sortable: true };
+  const column = { key: field.name, label: field.label || field.name, sortable: true, mono: field.type === 'text' && MONO_FIELDS.test(field.name) };
   switch (field.type) {
     case 'integer':
       return { ...column, align: 'right', format: (v) => formatQty(v, { maxDecimals: 0 }) };
@@ -77,18 +82,26 @@ function columnFor(field, refLabels) {
   }
 }
 
-/** List screen for any CRUD resource, at /r/:resource. Filters, sort and page live in the URL. */
+/**
+ * List screen for any CRUD resource, at /r/:resource: a page header, a filter bar, the
+ * framed table with a pagination footer, and Edit / Delete in each row's menu.
+ * Filters, sort and page live in the URL.
+ */
 export function ResourceList() {
   const { resource: name } = useParams();
   const { resource, isLoading: metaLoading, error: metaError, refetch: refetchMeta } = useResourceMeta(name);
   const { user } = useAuth();
+  const toast = useToast();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
+  const [deleting, setDeleting] = useState(null);
 
   const fields = useMemo(() => (resource ? resource.fields || [] : []), [resource]);
   const listFields = useMemo(() => fields.filter((f) => f.list !== false && !HIDDEN_IN_LIST.has(f.type)), [fields]);
   const filterFields = useMemo(() => fields.filter((f) => FILTERABLE.has(f.type)), [fields]);
-  const refLabels = useRefLabels(listFields);
+  const refFields = useMemo(() => [...listFields, ...filterFields.filter((f) => !listFields.includes(f))], [listFields, filterFields]);
+  const refLabels = useRefLabels(refFields);
 
   const page = Math.max(1, Number(search.get('page')) || 1);
   const pageSize = Number(search.get('pageSize')) || 50;
@@ -134,6 +147,19 @@ export function ResourceList() {
     placeholderData: keepPreviousData,
   });
 
+  const remove = useMutation({
+    mutationFn: (row) => api.del(`/${name}/${row.id}`),
+    onSuccess: () => {
+      setDeleting(null);
+      queryClient.invalidateQueries({ queryKey: ['resource', name] });
+      toast.success(`${resource.label || name} deleted`);
+    },
+    onError: (error) => {
+      setDeleting(null);
+      toast.error(errorMessage(error));
+    },
+  });
+
   const columns = useMemo(() => {
     const out = listFields.map((field) => columnFor(field, refLabels));
     if (resource && resource.approval) out.push({ key: 'approval_status', label: 'Approval', format: 'status', sortable: true, width: 130 });
@@ -141,13 +167,24 @@ export function ResourceList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listFields, resource, JSON.stringify(Object.fromEntries(Object.entries(refLabels).map(([k, v]) => [k, v.size])))]);
 
-  if (metaLoading) return <Spinner label="Loading page" />;
+  if (metaLoading) {
+    return (
+      <div role="status" aria-label="Loading page">
+        <div className="wc-crud__headskeleton">
+          <Skeleton width={180} height={24} />
+          <Skeleton width={110} height={32} radius="var(--radius-md)" />
+        </div>
+        <Skeleton width={240} height={32} radius="var(--radius-md)" style={{ marginBottom: 12 }} />
+        <SkeletonTable rows={10} columns={5} label="Loading page" />
+      </div>
+    );
+  }
   if (metaError) return <ErrorState error={metaError} onRetry={refetchMeta} />;
   if (!resource) {
     return (
       <>
         <PageHeader title="Page not found" />
-        <EmptyState title={`There is no master called "${name}"`} description="Pick a page from the navigation on the left." action={<LinkButton to="/">Go to home</LinkButton>} />
+        <EmptyState icon={SearchX} title={`There is no master called "${name}"`} description="Pick a page from the navigation on the left." action={<LinkButton to="/">Go to home</LinkButton>} />
       </>
     );
   }
@@ -155,44 +192,50 @@ export function ResourceList() {
   const plural = resource.labelPlural || resource.label || name;
   const singular = (resource.label || name).toLowerCase();
   const canWrite = hasRole(user, resource.writeRoles || []);
-  const filtered = Object.keys(params).some((key) => !['page', 'pageSize', 'sort', 'dir'].includes(key) && params[key] !== '');
+  const filterKeys = Object.keys(params).filter((key) => !['page', 'pageSize', 'sort', 'dir'].includes(key) && params[key] !== '');
+  const filtered = filterKeys.length > 0;
+  const chipsSet = filterKeys.some((key) => key !== 'q');
   const total = (list.data && list.data.total) || 0;
+  const nameOf = (row) => String(row[resource.labelField] ?? row.name ?? row.code ?? `#${row.id}`);
+  const newButton = canWrite ? (
+    <LinkButton to={`/r/${name}/new`} variant="primary" icon={Plus}>
+      New {singular}
+    </LinkButton>
+  ) : null;
 
   return (
     <>
-      <PageHeader
-        title={plural}
-        actions={
-          canWrite ? (
-            <LinkButton to={`/r/${name}/new`} variant="primary">
-              New {singular}
-            </LinkButton>
-          ) : null
-        }
-      />
-      <Toolbar aria-label="Filters">
-        <TextInput type="search" className="wc-crud__search" aria-label={`Search ${plural.toLowerCase()}`} placeholder={`Search ${plural.toLowerCase()}`} value={typed} onChange={setTyped} />
+      <PageHeader title={plural} description={resource.description} actions={newButton} />
+      <FilterBar aria-label="Filters" onClear={chipsSet ? () => patch(Object.fromEntries(filterKeys.filter((key) => key !== 'q').map((key) => [key, null]))) : undefined}>
+        <SearchInput className="wc-crud__search" aria-label={`Search ${plural.toLowerCase()}`} placeholder={`Search ${plural.toLowerCase()}`} value={typed} onChange={setTyped} />
         {filterFields.map((field) => {
           const label = field.label || field.name;
           const value = search.get(field.name) || '';
           if (field.type === 'ref') {
-            return <RefPicker key={field.name} resource={field.resource} value={value || null} onChange={(id) => patch({ [field.name]: id })} placeholder={`${label}: any`} aria-label={`Filter by ${label.toLowerCase()}`} />;
+            const known = value && refLabels[field.resource] ? refLabels[field.resource].get(String(value)) : null;
+            return (
+              <FilterChip key={field.name} label={label} valueLabel={value ? known || `#${value}` : null} onClear={() => patch({ [field.name]: null })}>
+                {({ close }) => (
+                  <RefPicker
+                    resource={field.resource}
+                    value={value || null}
+                    label={known || undefined}
+                    data-autofocus=""
+                    aria-label={`Filter by ${label.toLowerCase()}`}
+                    placeholder={`Search ${label.toLowerCase()}`}
+                    onChange={(id) => {
+                      patch({ [field.name]: id });
+                      close();
+                    }}
+                  />
+                )}
+              </FilterChip>
+            );
           }
-          return (
-            <Select
-              key={field.name}
-              aria-label={`Filter by ${label.toLowerCase()}`}
-              placeholder={`${label}: any`}
-              value={value}
-              options={field.type === 'boolean' ? YES_NO : field.options || []}
-              onChange={(v) => patch({ [field.name]: v })}
-            />
-          );
+          return <FilterChip key={field.name} label={label} value={value} options={field.type === 'boolean' ? YES_NO : field.options || []} onChange={(v) => patch({ [field.name]: v })} />;
         })}
-        {resource.approval ? (
-          <Select aria-label="Filter by approval" placeholder="Approval: any" value={search.get('approval_status') || ''} options={APPROVAL_OPTIONS} onChange={(v) => patch({ approval_status: v })} />
-        ) : null}
-      </Toolbar>
+        {resource.approval ? <FilterChip label="Approval" value={search.get('approval_status') || ''} options={APPROVAL_OPTIONS} onChange={(v) => patch({ approval_status: v })} /> : null}
+      </FilterBar>
       <DataTable
         caption={plural}
         columns={columns}
@@ -203,21 +246,44 @@ export function ResourceList() {
         sort={sort ? { key: sort, dir } : null}
         onSort={(key, nextDir) => patch({ sort: key, dir: nextDir })}
         onRowClick={(row) => navigate(`/r/${name}/${row.id}`)}
+        rowActions={(row) => (
+          <DropdownMenu align="end" label={`Actions for ${nameOf(row)}`} trigger={<IconButton icon={MoreHorizontal} label={`Actions for ${nameOf(row)}`} size="sm" tooltip={false} />}>
+            <MenuItem icon={Pencil} to={`/r/${name}/${row.id}`}>
+              {canWrite ? 'Edit' : 'Open'}
+            </MenuItem>
+            {canWrite ? (
+              <>
+                <MenuSeparator />
+                <MenuItem icon={Trash2} danger onSelect={() => setDeleting(row)}>
+                  Delete
+                </MenuItem>
+              </>
+            ) : null}
+          </DropdownMenu>
+        )}
         empty={
           filtered
-            ? { title: `No ${plural.toLowerCase()} match these filters`, description: 'Clear the search box or set the filters back to "any".' }
+            ? { icon: SearchX, title: `No ${plural.toLowerCase()} match these filters`, description: 'Clear the search box or remove a filter.' }
             : {
+                icon: navIcon(`/r/${name}`, resource.group),
                 title: `No ${plural.toLowerCase()} yet`,
                 description: canWrite ? `Add the first ${singular} to start using it elsewhere.` : `Nobody has added a ${singular} yet. Ask someone in operations to create one.`,
-                action: canWrite ? (
-                  <LinkButton to={`/r/${name}/new`} variant="primary">
-                    New {singular}
-                  </LinkButton>
-                ) : null,
+                action: newButton,
               }
         }
+        footer={<Pagination page={page} pageSize={pageSize} total={total} onPageChange={(next) => patch({ page: next === 1 ? null : next }, { keepPage: true })} onPageSizeChange={(size) => patch({ pageSize: size === 50 ? null : size })} />}
       />
-      <Pagination page={page} pageSize={pageSize} total={total} onPageChange={(next) => patch({ page: next === 1 ? null : next }, { keepPage: true })} onPageSizeChange={(size) => patch({ pageSize: size === 50 ? null : size })} />
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title={deleting ? `Delete ${nameOf(deleting)}?` : ''}
+        message={`This removes the ${singular} for everyone and cannot be undone. Records that still refer to it will block the delete.`}
+        confirmLabel={`Delete ${singular}`}
+        cancelLabel={`Keep ${singular}`}
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => remove.mutate(deleting)}
+        onCancel={() => setDeleting(null)}
+      />
     </>
   );
 }

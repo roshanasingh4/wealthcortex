@@ -38,8 +38,9 @@ describe('firm context in the shell', () => {
 
 describe('change password', () => {
   const open = async () => {
+    // The user row at the foot of the sidebar opens a menu.
     await userEvent.click(screen.getByRole('button', { name: /Test operator/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Change password' }));
     return screen.getByRole('dialog', { name: 'Change password' });
   };
 

@@ -1,14 +1,13 @@
+import { useId, useRef } from 'react';
+import { Search, X } from 'lucide-react';
+import { cx } from './cx.js';
 import { useFieldProps } from './Field.jsx';
 import './fields.css';
 
 // Every control here is controlled and calls onChange with the VALUE, not the event:
 //   <TextInput value={name} onChange={setName} />
 
-function cx(...parts) {
-  return parts.filter(Boolean).join(' ');
-}
-
-/** <TextInput value={name} onChange={setName} placeholder="Search brokers" /> */
+/** <TextInput value={name} onChange={setName} placeholder="Northfield Broking" /> */
 export function TextInput({ value, onChange, className, type = 'text', ...rest }) {
   const props = useFieldProps(rest);
   return <input type={type} className={cx('wc-input', className)} value={value ?? ''} onChange={(e) => onChange && onChange(e.target.value, e)} {...props} />;
@@ -67,7 +66,7 @@ export function Select({ value, onChange, options = [], placeholder, className, 
     onChange(hit ? hit.value : '', e);
   };
   return (
-    <select className={cx('wc-input wc-select', className)} value={current} onChange={handle} {...props}>
+    <select className={cx('wc-input wc-select', current === '' && placeholder !== undefined && 'is-placeholder', className)} value={current} onChange={handle} {...props}>
       {placeholder !== undefined ? <option value="">{placeholder}</option> : null}
       {options.map((option) => (
         <option key={String(option.value)} value={String(option.value)} disabled={option.disabled}>
@@ -78,16 +77,53 @@ export function Select({ value, onChange, options = [], placeholder, className, 
   );
 }
 
-/** <Checkbox checked={active} onChange={setActive} label="Active" /> */
-export function Checkbox({ checked, onChange, label, className, disabled, ...rest }) {
+/** <Checkbox checked={active} onChange={setActive} label="Active" description="Shown in pickers" /> */
+export function Checkbox({ checked, onChange, label, description, className, disabled, ...rest }) {
   const props = useFieldProps(rest);
   const input = <input type="checkbox" className="wc-checkbox__box" checked={Boolean(checked)} disabled={disabled} onChange={(e) => onChange && onChange(e.target.checked, e)} {...props} />;
   if (!label) return input;
   return (
     <label className={cx('wc-checkbox', disabled && 'is-disabled', className)}>
       {input}
-      <span>{label}</span>
+      <span className="wc-checkbox__text">
+        <span>{label}</span>
+        {description ? <span className="wc-checkbox__desc">{description}</span> : null}
+      </span>
     </label>
+  );
+}
+
+/**
+ * An on/off setting that takes effect as a state, not as an action.
+ * <Switch checked={enabled} onChange={setEnabled} label="Send a daily summary" />
+ * Use Checkbox inside forms that are saved; use Switch for a setting that applies at once.
+ */
+export function Switch({ checked, onChange, label, description, disabled = false, className, ...rest }) {
+  const props = useFieldProps(rest);
+  const labelId = useId();
+  const control = (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      aria-labelledby={label ? labelId : undefined}
+      disabled={disabled}
+      className={cx('wc-switch', checked && 'is-on')}
+      onClick={(e) => onChange && onChange(!checked, e)}
+      {...props}
+    >
+      <span className="wc-switch__thumb" aria-hidden="true" />
+    </button>
+  );
+  if (!label) return control;
+  return (
+    <span className={cx('wc-switchrow', disabled && 'is-disabled', className)}>
+      {control}
+      <span className="wc-checkbox__text" onClick={() => !disabled && onChange && onChange(!checked)}>
+        <span id={labelId}>{label}</span>
+        {description ? <span className="wc-checkbox__desc">{description}</span> : null}
+      </span>
+    </span>
   );
 }
 
@@ -95,4 +131,111 @@ export function Checkbox({ checked, onChange, label, className, disabled, ...res
 export function Textarea({ value, onChange, rows = 3, className, ...rest }) {
   const props = useFieldProps(rest);
   return <textarea className={cx('wc-input wc-textarea', className)} rows={rows} value={value ?? ''} onChange={(e) => onChange && onChange(e.target.value, e)} {...props} />;
+}
+
+/**
+ * A search box with a leading icon and a clear button.
+ * <SearchInput value={q} onChange={setQ} placeholder="Search brokers" aria-label="Search brokers" />
+ * `className` goes on the wrapper (set a width there); `shortcut` shows a key hint while empty.
+ * Escape clears the text.
+ */
+export function SearchInput({ value, onChange, placeholder = 'Search', className, size = 'md', shortcut, inputRef, onKeyDown, ...rest }) {
+  const props = useFieldProps(rest);
+  const own = useRef(null);
+  const ref = inputRef || own;
+  const text = value ?? '';
+  return (
+    <span className={cx('wc-search', size === 'sm' && 'wc-search--sm', className)}>
+      <Search className="wc-search__icon" size={14} strokeWidth={1.75} aria-hidden="true" />
+      <input
+        ref={ref}
+        type="text"
+        role="searchbox"
+        autoComplete="off"
+        spellCheck={false}
+        className="wc-input wc-search__input"
+        placeholder={placeholder}
+        value={text}
+        onChange={(e) => onChange && onChange(e.target.value, e)}
+        onKeyDown={(e) => {
+          if (onKeyDown) onKeyDown(e);
+          if (e.key === 'Escape' && text && !e.defaultPrevented) {
+            e.stopPropagation();
+            e.preventDefault();
+            if (onChange) onChange('', e);
+          }
+        }}
+        {...props}
+      />
+      {text ? (
+        <button
+          type="button"
+          className="wc-search__clear"
+          aria-label="Clear search"
+          onClick={() => {
+            if (onChange) onChange('');
+            if (ref.current) ref.current.focus();
+          }}
+        >
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      ) : shortcut ? (
+        <kbd className="wc-search__kbd">{shortcut}</kbd>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Two to five exclusive choices shown side by side.
+ * <SegmentedControl aria-label="Range" value={range} onChange={setRange}
+ *   options={[{ value: '6m', label: '6M' }, { value: '1y', label: '1Y' }, { value: 'all', label: 'All' }]} />
+ * Options may carry a lucide `icon`. Left/Right arrows move the choice. size: 'md' | 'sm'.
+ */
+export function SegmentedControl({ value, onChange, options = [], size = 'md', className, ...rest }) {
+  const { id, ...props } = useFieldProps(rest);
+  const refs = useRef({});
+  const move = (e, index) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    let i = index;
+    for (let n = 0; n < options.length; n += 1) {
+      i = (i + step + options.length) % options.length;
+      if (!options[i].disabled) break;
+    }
+    const next = options[i];
+    if (onChange) onChange(next.value);
+    const el = refs.current[String(next.value)];
+    if (el) el.focus();
+  };
+  const hasValue = options.some((option) => option.value === value);
+  return (
+    <div id={id} role="radiogroup" className={cx('wc-segmented', size === 'sm' && 'wc-segmented--sm', className)} {...props}>
+      {options.map((option, index) => {
+        const selected = option.value === value;
+        const Icon = option.icon;
+        return (
+          <button
+            key={String(option.value)}
+            ref={(el) => {
+              refs.current[String(option.value)] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={option.ariaLabel}
+            tabIndex={selected || (!hasValue && index === 0) ? 0 : -1}
+            disabled={option.disabled}
+            className={cx('wc-segmented__item', selected && 'is-selected')}
+            onClick={() => onChange && onChange(option.value)}
+            onKeyDown={(e) => move(e, index)}
+          >
+            {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : null}
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }

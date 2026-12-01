@@ -1,32 +1,79 @@
+import { forwardRef } from 'react';
 import { Link } from 'react-router-dom';
+import { cx } from './cx.js';
+import { Tooltip } from './overlay.jsx';
 import './button.css';
 
-function classes(variant, size, busy, className) {
-  return ['wc-btn', `wc-btn--${variant}`, size === 'sm' && 'wc-btn--sm', busy && 'is-busy', className]
-    .filter(Boolean)
-    .join(' ');
+// 'quiet' is the old name for 'ghost'. Both are accepted; both render the ghost style.
+const VARIANT = { quiet: 'ghost' };
+
+function classes(variant, size, busy, iconOnly, className) {
+  const v = VARIANT[variant] || variant;
+  return cx('wc-btn', `wc-btn--${v}`, variant === 'quiet' && 'wc-btn--quiet', size === 'sm' && 'wc-btn--sm', iconOnly && 'wc-btn--icon', busy && 'is-busy', className);
+}
+
+function Glyph({ icon: Icon, size }) {
+  if (!Icon) return null;
+  return <Icon className="wc-btn__icon" size={size === 'sm' ? 14 : 16} strokeWidth={1.75} aria-hidden="true" />;
 }
 
 /**
  * <Button variant="primary" onClick={save} busy={saving}>Save broker</Button>
+ * <Button icon={Download} onClick={exportCsv}>Export</Button>
  *
- * variant: 'primary' (one per view) | 'secondary' (default) | 'quiet' | 'danger'
- * size: 'md' | 'sm'. `busy` disables the button and shows progress.
- * type defaults to "button"; pass type="submit" inside a form.
+ * variant: 'primary' (one per view) | 'secondary' (default) | 'ghost' | 'danger' | 'danger-solid'
+ *          ('quiet' is the old name for 'ghost' and still works)
+ * size: 'md' (32px) | 'sm' (28px). `icon` is a lucide icon component shown before the label.
+ * `busy` disables the button and shows a spinner. type defaults to "button".
  */
-export function Button({ variant = 'secondary', size = 'md', busy = false, disabled = false, type = 'button', className, children, ...rest }) {
+export const Button = forwardRef(function Button({ variant = 'secondary', size = 'md', busy = false, disabled = false, type = 'button', icon, iconRight, className, children, ...rest }, ref) {
   return (
-    <button type={type} className={classes(variant, size, busy, className)} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+    <button ref={ref} type={type} className={classes(variant, size, busy, false, className)} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+      {busy ? <span className="wc-btn__spinner" aria-hidden="true" /> : <Glyph icon={icon} size={size} />}
       {children}
+      <Glyph icon={iconRight} size={size} />
     </button>
   );
-}
+});
 
-/** A router link that looks like a button: <LinkButton to="/r/brokers/new" variant="primary">New broker</LinkButton> */
-export function LinkButton({ variant = 'secondary', size = 'md', className, children, ...rest }) {
+/** A router link that looks like a button: <LinkButton to="/r/brokers/new" variant="primary" icon={Plus}>New broker</LinkButton> */
+export const LinkButton = forwardRef(function LinkButton({ variant = 'secondary', size = 'md', icon, iconRight, className, children, ...rest }, ref) {
   return (
-    <Link className={classes(variant, size, false, className)} {...rest}>
+    <Link ref={ref} className={classes(variant, size, false, false, className)} {...rest}>
+      <Glyph icon={icon} size={size} />
       {children}
+      <Glyph icon={iconRight} size={size} />
     </Link>
   );
-}
+});
+
+/**
+ * A square, icon-only button. `label` is required: it is the accessible name and the tooltip.
+ * <IconButton icon={Trash2} label="Delete broker" onClick={ask} />
+ * <IconButton icon={Bell} label="Alerts" to="/alerts" />      renders a link
+ * variant defaults to 'ghost'. `tooltip={false}` keeps the name but hides the tooltip.
+ */
+export const IconButton = forwardRef(function IconButton({ icon: Icon, label, variant = 'ghost', size = 'md', tooltip = true, tooltipSide = 'bottom', shortcut, to, type = 'button', className, children, ...rest }, ref) {
+  const content = (
+    <>
+      {Icon ? <Icon size={size === 'sm' ? 14 : 16} strokeWidth={1.75} aria-hidden="true" /> : null}
+      {children}
+    </>
+  );
+  const cls = classes(variant, size, false, true, className);
+  const node = to ? (
+    <Link ref={ref} to={to} className={cls} aria-label={label} {...rest}>
+      {content}
+    </Link>
+  ) : (
+    <button ref={ref} type={type} className={cls} aria-label={label} {...rest}>
+      {content}
+    </button>
+  );
+  if (!tooltip) return node;
+  return (
+    <Tooltip content={label} side={tooltipSide} shortcut={shortcut}>
+      {node}
+    </Tooltip>
+  );
+});

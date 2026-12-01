@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import { Button } from './Button.jsx';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { IconButton } from './Button.jsx';
 import './datatable.css';
 
 const grouped = new Intl.NumberFormat('en-IN');
@@ -8,6 +9,8 @@ const grouped = new Intl.NumberFormat('en-IN');
  * <Pagination page={page} pageSize={50} total={data?.total} onPageChange={setPage}
  *             onPageSizeChange={setPageSize} />
  * Pages start at 1. Leave out onPageSizeChange to hide the rows-per-page choice.
+ * Pass it as a DataTable's `footer`, or place it straight after the table: either way
+ * it reads as the footer of the table's frame.
  */
 export function Pagination({ page = 1, pageSize = 50, total = 0, onPageChange, onPageSizeChange, pageSizes = [25, 50, 100, 200] }) {
   const sizeId = useId();
@@ -17,7 +20,7 @@ export function Pagination({ page = 1, pageSize = 50, total = 0, onPageChange, o
   const last = Math.min(count, page * pageSize);
   return (
     <nav className="wc-pagination" aria-label="Pages">
-      <span className="wc-pagination__range">{count === 0 ? 'No rows' : `${grouped.format(first)} to ${grouped.format(last)} of ${grouped.format(count)}`}</span>
+      <span className="wc-pagination__range">{count === 0 ? 'No rows' : `${grouped.format(first)}–${grouped.format(last)} of ${grouped.format(count)}`}</span>
       {onPageSizeChange ? (
         <span className="wc-pagination__size">
           <label htmlFor={sizeId}>Rows per page</label>
@@ -31,15 +34,11 @@ export function Pagination({ page = 1, pageSize = 50, total = 0, onPageChange, o
         </span>
       ) : null}
       <span className="wc-pagination__nav">
-        <Button size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
-          Previous
-        </Button>
-        <span>
+        <span className="wc-pagination__page">
           Page {grouped.format(page)} of {grouped.format(pages)}
         </span>
-        <Button size="sm" disabled={page >= pages} onClick={() => onPageChange(page + 1)}>
-          Next
-        </Button>
+        <IconButton icon={ChevronLeft} label="Previous" variant="secondary" size="sm" tooltip={false} disabled={page <= 1} onClick={() => onPageChange(page - 1)} />
+        <IconButton icon={ChevronRight} label="Next" variant="secondary" size="sm" tooltip={false} disabled={page >= pages} onClick={() => onPageChange(page + 1)} />
       </span>
     </nav>
   );

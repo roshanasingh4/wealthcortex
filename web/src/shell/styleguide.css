@@ -1,0 +1,265 @@
+/* The style guide page. Only layout for the demos lives here; everything shown is the real component. */
+.sg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.sg-demo {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.sg-demo--wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1100px) {
+  .sg-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sg-demo__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.sg-demo__head h3 {
+  font-size: var(--fs-14);
+}
+
+.sg-demo__head code {
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+  overflow-wrap: anywhere;
+}
+
+.sg-demo__note {
+  max-width: 96ch;
+  padding: 2px var(--space-4) 0;
+  color: var(--text-secondary);
+}
+
+.sg-demo__stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4);
+}
+
+.sg-demo__stage:empty {
+  display: none;
+}
+
+/* Two stages side by side, each rendering in its own theme. */
+.sg-demo__themes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.sg-demo:not(.sg-demo--wide) .sg-demo__themes {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sg-demo__themes > .sg-demo__stage {
+  padding-top: var(--space-8);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.sg-demo__themes > .sg-demo__stage--plain {
+  background: var(--bg);
+}
+
+.sg-demo__theme {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-3);
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+  font-weight: 500;
+}
+
+@media (max-width: 900px) {
+  .sg-demo__themes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sg-demo__code {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.sg-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.sg-row__label {
+  flex: none;
+  width: 84px;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.sg-row__items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+.sg-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.sg-three {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.sg-narrow {
+  max-width: 320px;
+}
+
+.sg-pagehead {
+  padding: var(--space-2) 0;
+}
+
+/* Foundations */
+.sg-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+.sg-swatches li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--space-2);
+  align-items: center;
+}
+
+.sg-swatches__chip {
+  grid-row: span 2;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.sg-swatches__name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.sg-swatches__use {
+  min-height: 1em;
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+  line-height: 1.3;
+}
+
+.sg-series {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.sg-series > span {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+}
+
+.sg-type {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.sg-type td {
+  padding: var(--space-2) var(--space-4) var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.sg-type tr:last-child td {
+  border-bottom: 0;
+}
+
+.sg-space {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+}
+
+.sg-space > span {
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.sg-radius,
+.sg-depth {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 44px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+}
+
+.sg-depth {
+  width: 88px;
+  border-color: var(--float-border);
+  border-radius: var(--radius-lg);
+}
+
+.sg-numbers {
+  width: min(100%, 360px);
+  border-collapse: collapse;
+}
+
+.sg-numbers td {
+  height: var(--row-h);
+  border-bottom: 1px solid var(--border);
+}
+
+.sg-numbers td:first-child {
+  color: var(--text-secondary);
+}

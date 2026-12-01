@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
+import { X } from 'lucide-react';
 import { Button } from './Button.jsx';
+import { cx } from './cx.js';
 import './dialog.css';
 
 /**
@@ -11,10 +13,12 @@ import './dialog.css';
  *   ...
  * </Dialog>
  *
- * size: 'sm' | 'md' | 'lg'. Children are mounted only while open. Focus starts on the
- * first control in the body; put `data-autofocus` on another element to start there.
+ * size: 'sm' (400px) | 'md' (480px) | 'lg' (640px) | 'xl' (880px, for a table or a two-pane picker).
+ * `description` is a quiet line under the title. `flush` removes the body padding (lists
+ * and tables that run edge to edge). Children are mounted only while open. Focus starts
+ * on the first control in the body; put `data-autofocus` on another element to start there.
  */
-export function Dialog({ open, onClose, title, children, footer, size = 'md', dismissable = true }) {
+export function Dialog({ open, onClose, title, description, children, footer, size = 'md', dismissable = true, flush = false, className }) {
   const ref = useRef(null);
   const titleId = useId();
 
@@ -42,7 +46,7 @@ export function Dialog({ open, onClose, title, children, footer, size = 'md', di
   return (
     <dialog
       ref={ref}
-      className={`wc-dialog wc-dialog--${size}`}
+      className={cx('wc-dialog', `wc-dialog--${size}`, className)}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
@@ -54,16 +58,17 @@ export function Dialog({ open, onClose, title, children, footer, size = 'md', di
     >
       <div className="wc-dialog__frame">
         <header className="wc-dialog__head">
-          <h2 id={titleId}>{title}</h2>
+          <div className="wc-dialog__titles">
+            <h2 id={titleId}>{title}</h2>
+            {description ? <p className="wc-dialog__desc">{description}</p> : null}
+          </div>
           {dismissable ? (
             <button type="button" className="wc-dialog__close" onClick={onClose} aria-label="Close">
-              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="1.5" fill="none" />
-              </svg>
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
             </button>
           ) : null}
         </header>
-        <div className="wc-dialog__body">{children}</div>
+        <div className={cx('wc-dialog__body', flush && 'wc-dialog__body--flush')}>{children}</div>
         {footer ? <footer className="wc-dialog__foot">{footer}</footer> : null}
       </div>
     </dialog>
@@ -80,6 +85,7 @@ export function Dialog({ open, onClose, title, children, footer, size = 'md', di
  *
  * Children render under the message (for example a reason field);
  * `confirmDisabled` holds the confirm button until they are filled in.
+ * `destructive` makes the confirm button solid red: the message must state the consequence.
  */
 export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', destructive = false, busy = false, confirmDisabled = false, onConfirm, onCancel, children }) {
   return (
@@ -91,16 +97,16 @@ export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirm', 
       size="sm"
       footer={
         <>
-          <Button onClick={onCancel} disabled={busy}>
+          <Button variant="ghost" onClick={onCancel} disabled={busy}>
             {cancelLabel}
           </Button>
-          <Button variant={destructive ? 'danger' : 'primary'} onClick={onConfirm} busy={busy} disabled={confirmDisabled}>
+          <Button variant={destructive ? 'danger' : 'primary'} className={destructive ? 'wc-btn--danger-solid' : undefined} onClick={onConfirm} busy={busy} disabled={confirmDisabled}>
             {confirmLabel}
           </Button>
         </>
       }
     >
-      {message ? <p>{message}</p> : null}
+      {message ? <p className="wc-dialog__message">{message}</p> : null}
       {children}
     </Dialog>
   );

@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
-import { Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, useToast } from '../ui';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Banner, Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, useToast } from '../ui';
 import { initialValues, ResourceControl, toPayload } from './ResourceForm.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
@@ -141,33 +142,21 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
     save.mutate(body);
   };
 
-  const columns = [
-    ...fields.map(columnFor),
-    ...(canWrite || rowActions
-      ? [
-          {
-            key: '__actions',
-            label: '',
-            align: 'right',
-            render: (row) => (
-              <span className="wc-crud__rowactions">
-                {rowActions ? rowActions(row) : null}
-                {canWrite ? (
-                  <>
-                    <Button size="sm" variant="quiet" onClick={() => open(row)} aria-label={`Edit ${label} ${describe(row, fields)}`}>
-                      Edit
-                    </Button>
-                    <Button size="sm" variant="quiet" onClick={() => setDeleting(row)} aria-label={`Delete ${label} ${describe(row, fields)}`}>
-                      Delete
-                    </Button>
-                  </>
-                ) : null}
-              </span>
-            ),
-          },
-        ]
-      : []),
-  ];
+  const columns = fields.map(columnFor);
+  const actionsFor =
+    canWrite || rowActions
+      ? (row) => (
+          <span className="wc-crud__rowactions">
+            {rowActions ? rowActions(row) : null}
+            {canWrite ? (
+              <>
+                <IconButton icon={Pencil} size="sm" tooltip={false} onClick={() => open(row)} label={`Edit ${label} ${describe(row, fields)}`} />
+                <IconButton icon={Trash2} size="sm" tooltip={false} onClick={() => setDeleting(row)} label={`Delete ${label} ${describe(row, fields)}`} />
+              </>
+            ) : null}
+          </span>
+        )
+      : undefined;
 
   const formId = `wc-child-${name}`;
   return (
@@ -175,7 +164,7 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
       <div className="wc-crud__childhead">
         <h2>{title || resource?.labelPlural || name}</h2>
         {canWrite ? (
-          <Button size="sm" onClick={() => open(null)}>
+          <Button size="sm" icon={Plus} onClick={() => open(null)}>
             Add {label}
           </Button>
         ) : null}
@@ -183,6 +172,8 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
       <DataTable
         columns={columns}
         rows={rows}
+        rowActions={actionsFor}
+        skeletonRows={3}
         loading={metaLoading || (givenRows === undefined && own.isPending)}
         error={metaError || own.error}
         onRetry={own.refetch}
@@ -197,7 +188,7 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
         title={editing?.row ? `Edit ${label}` : `Add ${label}`}
         footer={
           <>
-            <Button onClick={() => setEditing(null)} disabled={save.isPending}>
+            <Button variant="ghost" onClick={() => setEditing(null)} disabled={save.isPending}>
               Cancel
             </Button>
             <Button type="submit" form={formId} variant="primary" busy={save.isPending}>
@@ -208,9 +199,9 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
       >
         <form id={formId} onSubmit={submit} noValidate>
           {formError ? (
-            <p className="wc-crud__notice wc-crud__notice--error" role="alert">
+            <Banner tone="error" className="wc-crud__dialogerror">
               {formError}
-            </p>
+            </Banner>
           ) : null}
           <FormGrid columns={2}>
             {fields

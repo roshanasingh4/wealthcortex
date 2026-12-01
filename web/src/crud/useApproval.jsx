@@ -3,7 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { api, errorMessage } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { useFirmContext } from '../lib/firm.jsx';
-import { Button, ConfirmDialog, Field, StatusBadge, Textarea, useToast } from '../ui';
+import { Banner, Button, ConfirmDialog, Field, StatusBadge, Textarea, useToast } from '../ui';
 import './crud.css';
 
 /**
@@ -62,16 +62,20 @@ export function useApproval({ resource, row, label, onDone }) {
   ) : null;
 
   const notices = (
-    <>
-      {status === 'pending' && isChecker && isMaker ? <p className="wc-crud__notice wc-crud__notice--pending">You made the latest change to this {lower}, so a different checker has to approve it.</p> : null}
-      {status === 'pending' && !isChecker ? <p className="wc-crud__notice wc-crud__notice--pending">This {lower} is waiting for a checker. It is not used in processing until it is approved.</p> : null}
-      {status === 'rejected' ? <p className="wc-crud__notice wc-crud__notice--error">Rejected{row.rejection_reason ? `: ${row.rejection_reason}` : '.'} Correct it and save to send it for approval again.</p> : null}
-      {failure ? (
-        <p className="wc-crud__notice wc-crud__notice--error" role="alert">
-          <strong>{failure.title}.</strong> {failure.message}
-        </p>
+    <div className="wc-crud__notices">
+      {status === 'pending' && isChecker && isMaker ? <Banner tone="warning">You made the latest change to this {lower}, so a different checker has to approve it.</Banner> : null}
+      {status === 'pending' && !isChecker ? <Banner tone="warning">This {lower} is waiting for a checker. It is not used in processing until it is approved.</Banner> : null}
+      {status === 'rejected' ? (
+        <Banner tone="error" role="note">
+          Rejected{row.rejection_reason ? `: ${row.rejection_reason}` : '.'} Correct it and save to send it for approval again.
+        </Banner>
       ) : null}
-    </>
+      {failure ? (
+        <Banner tone="error" title={`${failure.title}.`}>
+          {failure.message}
+        </Banner>
+      ) : null}
+    </div>
   );
 
   const dialog = (

@@ -1,0 +1,82 @@
+.wc-chart {
+  min-width: 0;
+}
+
+.wc-chart__plot {
+  width: 100%;
+  min-width: 0;
+}
+
+/* recharts draws focus outlines on the svg surface; the frame is the focus target. */
+.wc-chart__plot :focus {
+  outline: none;
+}
+
+.wc-chart__empty {
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.wc-chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px var(--space-4);
+  margin-bottom: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.wc-chart__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wc-chart__key {
+  width: 12px;
+  height: 0;
+  border-top: 2px solid var(--key);
+  border-radius: 1px;
+}
+
+.wc-chart__key.is-dashed {
+  border-top-style: dashed;
+}
+
+/* Tooltip: a small raised card */
+.wc-charttip {
+  min-width: 140px;
+  padding: 8px 10px;
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  box-shadow: var(--shadow-menu);
+}
+
+.wc-charttip__label {
+  margin-bottom: 4px;
+  color: var(--text-secondary);
+}
+
+.wc-charttip__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wc-charttip__name {
+  color: var(--text-secondary);
+}
+
+.wc-charttip__value {
+  margin-left: auto;
+  padding-left: var(--space-4);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}

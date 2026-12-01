@@ -1,61 +1,336 @@
-/* Design tokens. Every colour, size and space in the product comes from here. */
-:root {
-  /* Palette */
-  --wc-paper: #f3f5f2; /* page */
-  --wc-surface: #ffffff; /* tables, panels, inputs */
-  --wc-ink: #16241d; /* text, context bar */
-  --wc-green: #0f5b46; /* primary actions, active nav, positive numbers */
-  --wc-green-strong: #0b4534; /* pressed / hover on green */
-  --wc-green-tint: #e3eee9; /* selected rows, active nav background */
-  --wc-ochre: #b7791f; /* pending / awaiting approval only */
-  --wc-ochre-tint: #f6ecd8;
-  --wc-brick: #b3261e; /* negative numbers, errors, destructive */
-  --wc-brick-strong: #8f1d17;
-  --wc-brick-tint: #f8e4e2;
-  --wc-rule: #d5dbd6; /* hairlines */
-  --wc-rule-strong: #a9b4ad; /* control borders */
-  --wc-muted: #5c6b63; /* secondary text */
-  --wc-hover: #ecf0ec; /* row and quiet-button hover */
-  --wc-on-ink: #f3f5f2; /* text on the ink bar */
-  --wc-on-ink-muted: #a9b9b0;
-  --wc-ink-raised: #24362d; /* controls on the ink bar */
+/*
+ * Design tokens. Every colour, size and space in the product comes from here.
+ * The reference is docs/design.md; web/README.md says which token to use for what.
+ *
+ * Light values sit on :root. Dark values are repeated twice on purpose: once for an
+ * explicit choice ([data-theme="dark"]) and once for "follow the system" before the
+ * theme script has run (prefers-color-scheme, unless light was chosen explicitly).
+ * Keep the two dark blocks identical.
+ *
+ * data-theme also works on any element, not only <html>: a subtree marked
+ * data-theme="dark" (or "light") renders in that theme. The style guide uses this to show
+ * both themes side by side; give such a wrapper `background: var(--bg); color: var(--text)`.
+ */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
 
-  /* Type: one family. Width axis is used for titles only. */
-  --wc-font: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --wc-text-xs: 0.75rem; /* 12px: help text, table headers */
-  --wc-text-sm: 0.8125rem; /* 13px: tables, controls */
-  --wc-text-md: 0.875rem; /* 14px: body */
-  --wc-text-lg: 1rem; /* 16px: section headings */
-  --wc-text-xl: 1.375rem; /* 22px: page titles */
-  --wc-text-2xl: 1.75rem; /* 28px: summary figures */
-  --wc-title-stretch: 112%;
-  --wc-leading: 1.45;
+  /* Surfaces */
+  --bg: #ffffff; /* page */
+  --bg-subtle: #fafafa; /* sidebar, table header, hover */
+  --bg-muted: #f2f2f2; /* pressed, selected row, skeleton, neutral badge */
+  --surface: #ffffff; /* cards, inputs */
+  --surface-raised: #ffffff; /* menus, popovers, dialogs */
+
+  /* Lines */
+  --border: #eaeaea; /* default hairline */
+  --border-strong: #d4d4d4; /* inputs, hovered borders */
+
+  /* Text */
+  --text: #171717; /* primary */
+  --text-secondary: #666666; /* labels, descriptions */
+  --text-tertiary: #8f8f8f; /* placeholders, meta, decorative icons (not body copy) */
+
+  /* Accent: focus, links, active and selected things */
+  --accent: #5b5bd6;
+  --accent-hover: #4a4ac4;
+  --accent-subtle: #eeeeff;
+  --accent-ring: rgb(91 91 214 / 0.2);
+  --on-accent: #ffffff; /* text and marks on a solid accent fill */
+
+  /* Primary button */
+  --primary: #171717;
+  --primary-hover: #383838;
+  --primary-text: #ffffff;
+
+  /* Meaning */
+  --positive: #18794e; /* gains, success */
+  --positive-subtle: #e9f6ee;
+  --negative: #cd2b31; /* losses, errors, destructive */
+  --negative-subtle: #fdecec;
+  --negative-solid: #cd2b31; /* solid destructive button (confirm dialogs only) */
+  --negative-solid-hover: #b3222a;
+  --negative-solid-text: #ffffff;
+  --negative-ring: rgb(205 43 49 / 0.2);
+  --warning: #ad5700; /* pending, needs attention */
+  --warning-subtle: #fff4d5;
+  --info: #0b68cb; /* informational */
+  --info-subtle: #e6f4fe;
+
+  /* Inverted surface: toasts and tooltips */
+  --inverse: #171717;
+  --inverse-text: #f5f5f5;
+  --inverse-text-secondary: #a1a1a1;
+  --inverse-border: #171717;
+  --inverse-positive: #3dd68c; /* status icons on the inverted surface use the other theme's values */
+  --inverse-negative: #ff6369;
+  --inverse-info: #52a9ff;
+
+  /* Chart series, in order. The grey one is always the benchmark, dashed. */
+  --chart-1: var(--accent);
+  --chart-2: #12a594;
+  --chart-3: #e5484d;
+  --chart-4: #f5a524;
+  --chart-5: #8e4ec6;
+  --chart-6: #3e9bec;
+  --chart-7: #8f8f8f;
+
+  /* Depth: only for things that float */
+  --overlay: rgb(0 0 0 / 0.4);
+  --shadow-menu: 0 4px 16px rgb(0 0 0 / 0.08), 0 0 0 1px rgb(0 0 0 / 0.06);
+  --shadow-dialog: 0 16px 48px rgb(0 0 0 / 0.16), 0 0 0 1px rgb(0 0 0 / 0.06);
+  --shadow-toast: 0 8px 24px rgb(0 0 0 / 0.16);
+  --float-border: transparent; /* dark theme swaps the shadow ring for a real border */
+
+  /* Type */
+  --font-sans: 'Geist Variable', 'Geist', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --fs-11: 0.6875rem; /* meta, kbd */
+  --fs-12: 0.75rem; /* table header, badge, help */
+  --fs-13: 0.8125rem; /* base */
+  --fs-14: 0.875rem; /* emphasis, dialog body, card title */
+  --fs-16: 1rem; /* section title, dialog title */
+  --fs-20: 1.25rem; /* page title, metric */
+  --fs-28: 1.75rem; /* headline metric */
+  --leading: 1.5;
+  --leading-tight: 1.25;
+  --tracking-tight: -0.01em; /* 16px and above */
 
   /* Space, on a 4px step */
-  --wc-1: 4px;
-  --wc-2: 8px;
-  --wc-3: 12px;
-  --wc-4: 16px;
-  --wc-5: 20px;
-  --wc-6: 24px;
-  --wc-8: 32px;
-  --wc-10: 40px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Shape */
+  --radius-sm: 4px; /* badges, checkboxes */
+  --radius-md: 6px; /* controls */
+  --radius-lg: 8px; /* cards, table frames, menus */
+  --radius-xl: 12px; /* dialogs */
+  --radius-full: 999px;
 
   /* Sizes */
-  --wc-radius: 4px; /* controls only; tables and panels are square */
-  --wc-control-h: 32px;
-  --wc-control-h-sm: 26px;
-  --wc-row-h: 33px;
-  --wc-rail-w: 232px;
-  --wc-bar-h: 44px;
-  --wc-gutter: 24px;
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --row-h: 36px;
+  --row-h-compact: 30px;
+  --sidebar-w: 240px;
+  --sidebar-rail-w: 52px;
+  --topbar-h: 48px;
+  --page-pad: 24px;
+  --content-max: 960px; /* forms and reading pages */
 
-  --wc-focus: 2px solid var(--wc-green);
-  --wc-ease: 140ms ease-out;
+  /* Motion */
+  --ease: 120ms ease-out; /* hover and focus */
+  --ease-float: 160ms ease-out; /* menus and dialogs */
+
+  /* Focus */
+  --focus: 2px solid var(--accent);
+
+  /* Layers */
+  --z-sticky: 5;
+  --z-topbar: 20;
+  --z-sidebar: 30;
+  --z-popover: 50;
+  --z-toast: 80;
+  --z-tooltip: 90;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #0a0a0a;
+  --bg-subtle: #111111;
+  --bg-muted: #1a1a1a;
+  --surface: #111111;
+  --surface-raised: #1a1a1a;
+
+  --border: #262626;
+  --border-strong: #3a3a3a;
+
+  --text: #ededed;
+  --text-secondary: #a1a1a1;
+  --text-tertiary: #7a7a7a;
+
+  --accent: #7c7cff;
+  --accent-hover: #9a9aff;
+  --accent-subtle: #1e1e3a;
+  --accent-ring: rgb(124 124 255 / 0.28);
+  --on-accent: #0a0a0a;
+
+  --primary: #ededed;
+  --primary-hover: #ffffff;
+  --primary-text: #0a0a0a;
+
+  --positive: #3dd68c;
+  --positive-subtle: #10291d;
+  --negative: #ff6369;
+  --negative-subtle: #3b1219;
+  --negative-solid: #e5484d;
+  --negative-solid-hover: #f2555a;
+  --negative-solid-text: #ffffff;
+  --negative-ring: rgb(255 99 105 / 0.28);
+  --warning: #ffb224;
+  --warning-subtle: #341c00;
+  --info: #52a9ff;
+  --info-subtle: #0f2b46;
+
+  --inverse: #ededed;
+  --inverse-text: #171717;
+  --inverse-text-secondary: #666666;
+  --inverse-border: #ededed;
+  --inverse-positive: #18794e;
+  --inverse-negative: #cd2b31;
+  --inverse-info: #0b68cb;
+
+  --chart-1: var(--accent);
+  --chart-2: #0ac5b3;
+  --chart-3: #ff6369;
+  --chart-4: #ffb224;
+  --chart-5: #bf7af0;
+  --chart-6: #52a9ff;
+  --chart-7: #7a7a7a;
+
+  --overlay: rgb(0 0 0 / 0.6);
+  --shadow-menu: 0 4px 16px rgb(0 0 0 / 0.5);
+  --shadow-dialog: 0 16px 48px rgb(0 0 0 / 0.6);
+  --shadow-toast: 0 8px 24px rgb(0 0 0 / 0.5);
+  --float-border: var(--border-strong);
+  --focus: 2px solid var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --bg: #0a0a0a;
+    --bg-subtle: #111111;
+    --bg-muted: #1a1a1a;
+    --surface: #111111;
+    --surface-raised: #1a1a1a;
+
+    --border: #262626;
+    --border-strong: #3a3a3a;
+
+    --text: #ededed;
+    --text-secondary: #a1a1a1;
+    --text-tertiary: #7a7a7a;
+
+    --accent: #7c7cff;
+    --accent-hover: #9a9aff;
+    --accent-subtle: #1e1e3a;
+    --accent-ring: rgb(124 124 255 / 0.28);
+    --on-accent: #0a0a0a;
+
+    --primary: #ededed;
+    --primary-hover: #ffffff;
+    --primary-text: #0a0a0a;
+
+    --positive: #3dd68c;
+    --positive-subtle: #10291d;
+    --negative: #ff6369;
+    --negative-subtle: #3b1219;
+    --negative-solid: #e5484d;
+    --negative-solid-hover: #f2555a;
+    --negative-solid-text: #ffffff;
+    --negative-ring: rgb(255 99 105 / 0.28);
+    --warning: #ffb224;
+    --warning-subtle: #341c00;
+    --info: #52a9ff;
+    --info-subtle: #0f2b46;
+
+    --inverse: #ededed;
+    --inverse-text: #171717;
+    --inverse-text-secondary: #666666;
+    --inverse-border: #ededed;
+    --inverse-positive: #18794e;
+    --inverse-negative: #cd2b31;
+    --inverse-info: #0b68cb;
+  --inverse-positive: #18794e;
+  --inverse-negative: #cd2b31;
+  --inverse-info: #0b68cb;
+
+    --chart-1: var(--accent);
+  --chart-2: #0ac5b3;
+    --chart-3: #ff6369;
+    --chart-4: #ffb224;
+    --chart-5: #bf7af0;
+    --chart-6: #52a9ff;
+    --chart-7: #7a7a7a;
+
+    --overlay: rgb(0 0 0 / 0.6);
+    --shadow-menu: 0 4px 16px rgb(0 0 0 / 0.5);
+    --shadow-dialog: 0 16px 48px rgb(0 0 0 / 0.6);
+    --shadow-toast: 0 8px 24px rgb(0 0 0 / 0.5);
+    --float-border: var(--border-strong);
+    --focus: 2px solid var(--accent);
+  }
 }
 
 @media (max-width: 720px) {
   :root {
-    --wc-gutter: 16px;
+    --page-pad: 16px;
   }
+}
+
+/*
+ * Legacy aliases. The first version of the product used --wc-* names with a cream and
+ * green palette. Module CSS written against those names keeps working through this
+ * block, in both themes. Do not use these in new code; when a module is restyled,
+ * replace each with the token on its right, then this block can be deleted.
+ */
+:root {
+  --wc-paper: var(--bg-subtle);
+  --wc-surface: var(--surface);
+  --wc-ink: var(--text);
+  --wc-green: var(--accent);
+  --wc-green-strong: var(--accent-hover);
+  --wc-green-tint: var(--accent-subtle);
+  --wc-ochre: var(--warning);
+  --wc-ochre-tint: var(--warning-subtle);
+  --wc-brick: var(--negative);
+  --wc-brick-strong: var(--negative);
+  --wc-brick-tint: var(--negative-subtle);
+  --wc-rule: var(--border);
+  --wc-rule-strong: var(--border-strong);
+  --wc-muted: var(--text-secondary);
+  --wc-hover: var(--bg-subtle);
+  --wc-on-ink: var(--primary-text);
+  --wc-on-ink-muted: color-mix(in srgb, var(--primary-text) 65%, var(--primary));
+  --wc-ink-raised: color-mix(in srgb, var(--primary) 88%, var(--primary-text));
+
+  --wc-font: var(--font-sans);
+  --wc-text-xs: var(--fs-12);
+  --wc-text-sm: var(--fs-13);
+  --wc-text-md: var(--fs-13); /* was 14px body; the base is 13px now */
+  --wc-text-lg: var(--fs-14); /* was 16px section headings; card and section titles are 14px now */
+  --wc-text-xl: var(--fs-20);
+  --wc-text-2xl: var(--fs-20); /* was 28px summary figures; metric values are 20px now */
+  --wc-title-stretch: 100%;
+  --wc-leading: var(--leading);
+
+  --wc-1: var(--space-1);
+  --wc-2: var(--space-2);
+  --wc-3: var(--space-3);
+  --wc-4: var(--space-4);
+  --wc-5: var(--space-5);
+  --wc-6: var(--space-6);
+  --wc-8: var(--space-8);
+  --wc-10: var(--space-10);
+
+  --wc-radius: var(--radius-md);
+  --wc-control-h: var(--control-h);
+  --wc-control-h-sm: var(--control-h-sm);
+  --wc-row-h: var(--row-h);
+  --wc-rail-w: var(--sidebar-w);
+  --wc-bar-h: var(--topbar-h);
+  --wc-gutter: var(--page-pad);
+
+  --wc-focus: var(--focus);
+  --wc-ease: var(--ease);
 }

@@ -1,83 +1,117 @@
-.wc-toolbar > .wc-crud__search {
+/* Generic CRUD screens: /r/:resource and /r/:resource/:id, and ChildTable. */
+.wc-crud__search {
   width: 260px;
 }
 
-.wc-crud__form {
-  padding: var(--wc-5);
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-rule);
-  max-width: 760px;
-}
-
-.wc-crud__actions {
+.wc-crud__headskeleton {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--wc-4);
-  margin-top: var(--wc-6);
-  padding-top: var(--wc-4);
-  border-top: 1px solid var(--wc-rule);
+  justify-content: space-between;
+  height: var(--control-h);
+  margin-bottom: var(--space-5);
 }
 
-.wc-crud__delete {
-  margin-left: auto;
+.wc-crud__notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: var(--content-max);
 }
 
-.wc-crud__readonly {
-  margin-top: var(--wc-3);
-  font-size: var(--wc-text-sm);
+.wc-crud__notices .wc-banner {
+  max-width: none;
 }
 
+.wc-crud__notices--wide {
+  max-width: calc(var(--content-max) + 280px + var(--space-5));
+}
+
+.wc-crud__notices:not(:empty) {
+  margin-bottom: var(--space-4);
+}
+
+.wc-crud__notices .wc-banner + .wc-banner {
+  margin-top: 0;
+}
+
+/* The form, with the record history beside it on wide screens */
+.wc-crud__layout {
+  max-width: var(--content-max);
+}
+
+.wc-crud__layout--aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  align-items: start;
+  gap: var(--space-5);
+  max-width: calc(var(--content-max) + 280px + var(--space-5));
+}
+
+.wc-crud__form {
+  min-width: 0;
+}
+
+.wc-crud__aside {
+  position: sticky;
+  top: 0;
+}
+
+.wc-crud__aside .wc-card__body {
+  padding-top: 0;
+  padding-bottom: var(--space-2);
+}
+
+@media (max-width: 1100px) {
+  .wc-crud__layout--aside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wc-crud__aside {
+    position: static;
+  }
+}
+
+/* Legacy notice strip. New code uses <Banner>. */
 .wc-crud__notice {
-  max-width: 760px;
-  margin-bottom: var(--wc-3);
-  padding: var(--wc-2) var(--wc-3);
-  border-left: 3px solid var(--wc-rule-strong);
-  background: var(--wc-surface);
-  font-size: var(--wc-text-sm);
+  max-width: var(--content-max);
+  margin-bottom: var(--space-3);
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  font-size: var(--fs-13);
 }
 
 .wc-crud__notice--pending {
-  border-left-color: var(--wc-ochre);
-  background: var(--wc-ochre-tint);
+  border-color: color-mix(in srgb, var(--warning) 22%, transparent);
+  background: var(--warning-subtle);
 }
 
 .wc-crud__notice--error {
-  border-left-color: var(--wc-brick);
-  background: var(--wc-brick-tint);
-  color: var(--wc-brick-strong);
-}
-
-.wc-crud__notice ul {
-  margin-top: var(--wc-1);
-  padding-left: var(--wc-4);
-  list-style: disc;
-}
-
-.wc-crud__audit {
-  max-width: 760px;
-  margin-top: var(--wc-8);
-}
-
-.wc-crud__audit h2 {
-  margin-bottom: var(--wc-2);
+  border-color: color-mix(in srgb, var(--negative) 22%, transparent);
+  background: var(--negative-subtle);
 }
 
 /* ChildTable: a child resource's rows on its parent's page. */
+.wc-crud__child + .wc-crud__child {
+  margin-top: var(--space-6);
+}
+
 .wc-crud__childhead {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wc-3);
-  margin-bottom: var(--wc-2);
+  gap: var(--space-3);
+  min-height: var(--control-h-sm);
+  margin-bottom: var(--space-2);
 }
 
 .wc-crud__rowactions {
   display: inline-flex;
   align-items: center;
-  gap: var(--wc-1);
+  gap: 2px;
 }
 
-.wc-dialog .wc-crud__notice {
-  margin-bottom: var(--wc-4);
+.wc-crud__dialogerror {
+  margin-bottom: var(--space-4);
 }

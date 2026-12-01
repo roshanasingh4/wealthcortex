@@ -3,9 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#16241D" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Cpath d='M7 11l4.5 11L16 13l4.5 9L25 11' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
     <title>WealthCortex</title>
+    <script>
+      // Apply the saved theme before first paint so the page never flashes the wrong one.
+      // Keep in step with src/lib/theme.jsx (same key, same values).
+      (function () {
+        try {
+          var saved = localStorage.getItem('wc_theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'system';
+          var dark = theme === 'dark' || (theme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        } catch (e) {
+          // Storage is unavailable; the stylesheet falls back to the system preference.
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

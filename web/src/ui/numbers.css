@@ -1,0 +1,51 @@
+.wc-num--arrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wc-num__arrow {
+  flex: none;
+}
+
+/* Delta chip */
+.wc-delta {
+  --delta-fg: var(--text-secondary);
+  --delta-bg: var(--bg-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--delta-bg);
+  color: var(--delta-fg);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.wc-delta--positive {
+  --delta-fg: var(--positive);
+  --delta-bg: var(--positive-subtle);
+}
+
+.wc-delta--negative {
+  --delta-fg: var(--negative);
+  --delta-bg: var(--negative-subtle);
+}
+
+.wc-delta--plain {
+  height: auto;
+  padding: 0;
+  background: none;
+}
+
+.wc-delta__label {
+  margin-left: 4px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}

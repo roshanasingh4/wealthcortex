@@ -1,84 +1,152 @@
+/* Modal dialog on the native <dialog>: centred, 12px radius, dimmed backdrop. */
 .wc-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(calc(100dvh - 64px), 760px);
+  margin: auto;
   padding: 0;
-  border: 1px solid var(--wc-ink);
-  border-radius: 0;
-  background: var(--wc-surface);
-  color: var(--wc-ink);
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(720px, calc(100dvh - 32px));
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-xl);
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-dialog);
   overflow: visible;
 }
 
+.wc-dialog[open] {
+  display: flex;
+  animation: wc-dialog-in var(--ease-float);
+}
+
 .wc-dialog--sm {
-  width: min(420px, calc(100vw - 32px));
+  width: min(400px, calc(100vw - 32px));
 }
 
 .wc-dialog--lg {
-  width: min(820px, calc(100vw - 32px));
+  width: min(640px, calc(100vw - 32px));
+}
+
+.wc-dialog--xl {
+  width: min(880px, calc(100vw - 32px));
 }
 
 .wc-dialog::backdrop {
-  background: rgb(22 36 29 / 0.45);
-}
-
-.wc-dialog[open] {
-  animation: wc-dialog-in 140ms ease-out;
+  background: var(--overlay);
+  animation: wc-fade-in var(--ease-float);
 }
 
 @keyframes wc-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    scale: 0.98;
   }
 }
 
 .wc-dialog__frame {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   max-height: inherit;
 }
 
 .wc-dialog__head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: var(--wc-4);
-  padding: var(--wc-3) var(--wc-4);
-  border-bottom: 1px solid var(--wc-rule);
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-5) var(--space-3) var(--space-6);
+}
+
+.wc-dialog__head h2 {
+  font-size: var(--fs-16);
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: var(--tracking-tight);
+}
+
+.wc-dialog__desc {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
 }
 
 .wc-dialog__close {
-  width: 28px;
-  height: 28px;
   display: grid;
   place-items: center;
   flex: none;
+  width: 28px;
+  height: 28px;
+  margin: -2px -4px 0 0;
+  padding: 0;
   border: 0;
-  border-radius: var(--wc-radius);
-  background: none;
-  color: var(--wc-muted);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--ease),
+    color var(--ease);
 }
 
 .wc-dialog__close:hover {
-  background: var(--wc-hover);
-  color: var(--wc-ink);
+  background: var(--bg-muted);
+  color: var(--text);
 }
 
 .wc-dialog__body {
-  padding: var(--wc-4);
-  overflow-y: auto;
+  flex: 1;
   min-height: 0;
+  padding: var(--space-1) var(--space-6) var(--space-5);
+  overflow-y: auto;
+  font-size: var(--fs-14);
+  line-height: 1.5;
+}
+
+.wc-dialog__body--flush {
+  padding: 0;
 }
 
 .wc-dialog__body > * + * {
-  margin-top: var(--wc-3);
+  margin-top: var(--space-4);
+}
+
+.wc-dialog__message {
+  color: var(--text-secondary);
 }
 
 .wc-dialog__foot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: var(--wc-2);
-  padding: var(--wc-3) var(--wc-4);
-  border-top: 1px solid var(--wc-rule);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: var(--bg-subtle);
+}
+
+[data-theme='dark'] .wc-dialog__foot {
+  background: none;
+}
+
+@media (max-width: 560px) {
+  .wc-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 32px);
+    margin-bottom: 8px;
+  }
+
+  .wc-dialog__head {
+    padding: var(--space-4) var(--space-4) var(--space-3);
+  }
+
+  .wc-dialog__body {
+    padding: var(--space-1) var(--space-4) var(--space-4);
+  }
+
+  .wc-dialog__foot {
+    padding: var(--space-3) var(--space-4);
+  }
 }

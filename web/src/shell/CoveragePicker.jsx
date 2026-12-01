@@ -1,37 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { FIRM_LABEL, SCOPE_KINDS, scopeKind, useCoverage } from '../lib/coverage.jsx';
-import { Button, Dialog, Spinner, TextInput, useLookup } from '../ui';
+import { Button, Dialog, Highlight, SearchInput, Spinner, cx, useLookup } from '../ui';
 
-/** The dialog behind the context bar's coverage button: pick a kind, then search. */
-export function CoveragePicker({ open, onClose }) {
+/**
+ * The body of the coverage picker: choose what to cover by on the left, then search
+ * for the record on the right. `onDone` is called after a choice.
+ */
+export function CoveragePanel({ onDone, active = true }) {
   const coverage = useCoverage();
   const [kind, setKind] = useState(coverage.scope_kind);
   const [q, setQ] = useState('');
   const searchRef = useRef(null);
 
   useEffect(() => {
-    if (open) {
+    if (active) {
       setKind(coverage.scope_kind);
       setQ('');
     }
-  }, [open, coverage.scope_kind]);
+  }, [active, coverage.scope_kind]);
 
   const current = scopeKind(kind) || SCOPE_KINDS[0];
-  const { options, loading, error } = useLookup(current.resource, q, { enabled: open && Boolean(current.resource) });
+  const { options, loading, error } = useLookup(current.resource, q, { enabled: active && Boolean(current.resource) });
 
   const choose = (option) => {
     coverage.setScope(current.kind, option.id, option.label);
-    onClose();
+    onDone();
   };
 
   const chooseFirm = () => {
     coverage.setScope('firm');
-    onClose();
-  };
-
-  const selectKind = (next) => {
-    setKind(next);
-    setQ('');
+    onDone();
   };
 
   // After a kind is picked, move to the search box so kind-then-type is one motion.
@@ -44,19 +43,27 @@ export function CoveragePicker({ open, onClose }) {
   const noun = current.label.toLowerCase();
 
   return (
-    <Dialog open={open} onClose={onClose} title="Change coverage" size="lg">
+    <>
       <div className="wc-cov">
         <fieldset className="wc-cov__kinds">
           <legend>Cover by</legend>
           {SCOPE_KINDS.map((item) => (
-            <label key={item.kind} className={['wc-cov__kind', item.kind === kind && 'is-selected'].filter(Boolean).join(' ')}>
-              <input type="radio" name="wc-scope-kind" value={item.kind} checked={item.kind === kind} onChange={() => {
+            <label key={item.kind} className={cx('wc-cov__kind', item.kind === kind && 'is-selected')}>
+              <input
+                type="radio"
+                name="wc-scope-kind"
+                className="visually-hidden"
+                value={item.kind}
+                checked={item.kind === kind}
+                onChange={() => {
                   pickedKind.current = true;
-                  selectKind(item.kind);
+                  setKind(item.kind);
+                  setQ('');
                 }}
                 data-autofocus={item.kind === kind && item.kind === 'firm' ? '' : undefined}
               />
               <span>{item.label}</span>
+              {coverage.scope_kind === item.kind ? <Check size={14} strokeWidth={2} aria-hidden="true" /> : null}
             </label>
           ))}
         </fieldset>
@@ -70,15 +77,11 @@ export function CoveragePicker({ open, onClose }) {
             </div>
           ) : (
             <>
-              <label className="visually-hidden" htmlFor="wc-cov-search">
-                Search for a {noun}
-              </label>
-              <TextInput
-                id="wc-cov-search"
-                ref={searchRef}
+              <SearchInput
+                inputRef={searchRef}
                 data-autofocus=""
-                type="search"
-                autoComplete="off"
+                className="wc-cov__search"
+                aria-label={`Search for a ${noun}`}
                 placeholder={`Search for a ${noun} by name or code`}
                 value={q}
                 onChange={setQ}
@@ -94,9 +97,11 @@ export function CoveragePicker({ open, onClose }) {
                   const isCurrent = coverage.scope_kind === current.kind && String(coverage.scope_id) === String(option.id);
                   return (
                     <li key={option.id}>
-                      <button type="button" className={['wc-cov__result', isCurrent && 'is-current'].filter(Boolean).join(' ')} onClick={() => choose(option)}>
-                        <span>{option.label}</span>
-                        {isCurrent ? <span className="muted">Current</span> : null}
+                      <button type="button" className={cx('wc-cov__result', isCurrent && 'is-current')} onClick={() => choose(option)}>
+                        <span className="truncate">
+                          <Highlight text={option.label} query={q} />
+                        </span>
+                        {isCurrent ? <span className="wc-cov__current">Current</span> : null}
                       </button>
                     </li>
                   );
@@ -119,6 +124,15 @@ export function CoveragePicker({ open, onClose }) {
           </button>
         </p>
       ) : null}
+    </>
+  );
+}
+
+/** The coverage picker as a dialog, for callers outside the top bar: <CoveragePicker open onClose /> */
+export function CoveragePicker({ open, onClose }) {
+  return (
+    <Dialog open={open} onClose={onClose} title="Change coverage" size="lg">
+      <CoveragePanel onDone={onClose} active={open} />
     </Dialog>
   );
 }

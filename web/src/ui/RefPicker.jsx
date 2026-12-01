@@ -1,7 +1,28 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { api, lookup } from '../lib/api.js';
+import { Check, ChevronsUpDown, X } from 'lucide-react';
+import { cx } from './cx.js';
 import { useFieldProps } from './Field.jsx';
 import './refpicker.css';
+
+/**
+ * Wraps the part of `label` that matches `query` in <mark>, for picker and search lists.
+ * <Highlight text="Northfield Broking" query="north" />
+ */
+export function Highlight({ text, query }) {
+  const label = text === null || text === undefined ? '' : String(text);
+  const q = (query || '').trim();
+  if (!q) return label;
+  const at = label.toLowerCase().indexOf(q.toLowerCase());
+  if (at === -1) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <mark className="wc-mark">{label.slice(at, at + q.length)}</mark>
+      {label.slice(at + q.length)}
+    </>
+  );
+}
 
 /**
  * Debounced lookup against `GET /api/<resource>?lookup=1&q=`.
@@ -47,11 +68,13 @@ export function useLookup(resource, q, { enabled = true, params, delay = 200 } =
  * params    extra query values sent with each lookup, e.g. { active: true }
  *
  * Keys: type to search, Up/Down to move, Enter to choose, Escape to close.
+ * The list is a popover under the field; the typed letters are highlighted in each match.
  */
 export function RefPicker({ resource, value, onChange, label, labelField = 'name', params, placeholder = 'Type to search', disabled = false, clearable = true, className, ...rest }) {
   const props = useFieldProps(rest);
   const listId = useId();
   const inputRef = useRef(null);
+  const listRef = useRef(null);
   const hasValue = value !== null && value !== undefined && value !== '';
 
   const [open, setOpen] = useState(false);
@@ -85,6 +108,30 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
   useEffect(() => {
     setActive(0);
   }, [options]);
+
+  // Colour the typed letters inside each option. The CSS Custom Highlight API paints
+  // ranges without splitting the label's text node, so the option's text stays whole
+  // for assistive technology and for tests that look it up. Where the API is missing
+  // the list simply has no highlight.
+  useEffect(() => {
+    const registry = typeof CSS !== 'undefined' ? CSS.highlights : null;
+    if (!open || !registry || typeof window.Highlight !== 'function' || !listRef.current) return undefined;
+    const q = text.trim().toLowerCase();
+    if (!q) return undefined;
+    const ranges = [];
+    listRef.current.querySelectorAll('.wc-ref__optionlabel').forEach((el) => {
+      const node = el.firstChild;
+      if (!node || node.nodeType !== 3) return;
+      const at = node.data.toLowerCase().indexOf(q);
+      if (at === -1) return;
+      const range = new Range();
+      range.setStart(node, at);
+      range.setEnd(node, at + q.length);
+      ranges.push(range);
+    });
+    registry.set('wc-match', new window.Highlight(...ranges));
+    return () => registry.delete('wc-match');
+  }, [open, text, options]);
 
   const selectedLabel = !hasValue ? '' : label || (known && String(known.id) === String(value) ? known.label : '');
 
@@ -130,14 +177,14 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
   const activeId = open && options[active] ? `${listId}-${active}` : undefined;
 
   return (
-    <div className={['wc-ref', className].filter(Boolean).join(' ')}>
+    <div className={cx('wc-ref', open && 'is-open', className)}>
       <input
         ref={inputRef}
         type="text"
         role="combobox"
         autoComplete="off"
         spellCheck={false}
-        className={['wc-input wc-ref__input', hasValue && clearable && !disabled && 'has-clear'].filter(Boolean).join(' ')}
+        className={cx('wc-input wc-ref__input', 'has-clear')}
         aria-expanded={open}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -160,25 +207,26 @@ export function RefPicker({ resource, value, onChange, label, labelField = 'name
       />
       {hasValue && clearable && !disabled ? (
         <button type="button" className="wc-ref__clear" onClick={clear} aria-label="Clear selection">
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" strokeWidth="1.5" fill="none" />
-          </svg>
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
-      ) : null}
+      ) : (
+        <ChevronsUpDown className="wc-ref__chevron" size={14} strokeWidth={1.75} aria-hidden="true" />
+      )}
       {open ? (
         // preventDefault on mousedown keeps focus in the input so a click can land.
-        <ul className="wc-ref__list" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <ul ref={listRef} className="wc-ref__list" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
           {options.map((option, index) => (
             <li
               key={option.id}
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === active}
-              className={['wc-ref__option', index === active && 'is-active', hasValue && String(option.id) === String(value) && 'is-current'].filter(Boolean).join(' ')}
+              className={cx('wc-ref__option', index === active && 'is-active', hasValue && String(option.id) === String(value) && 'is-current')}
               onMouseEnter={() => setActive(index)}
               onClick={() => choose(option)}
             >
-              {option.label}
+              <span className="wc-ref__optionlabel">{option.label}</span>
+              {hasValue && String(option.id) === String(value) ? <Check className="wc-ref__tick" size={14} strokeWidth={2} aria-hidden="true" /> : null}
             </li>
           ))}
           {!options.length ? (

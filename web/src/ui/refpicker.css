@@ -1,3 +1,4 @@
+/* Combobox: an input with a popover list. SearchPicker in the transactions module shares these classes. */
 .wc-ref {
   position: relative;
   width: 100%;
@@ -5,65 +6,109 @@
 }
 
 .wc-ref__input.has-clear {
-  padding-right: 28px;
+  padding-right: 30px;
+  text-overflow: ellipsis;
+}
+
+.wc-ref__clear,
+.wc-ref__chevron {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  translate: 0 -50%;
+}
+
+.wc-ref__chevron {
+  right: 9px;
+  color: var(--text-tertiary);
+  pointer-events: none;
 }
 
 .wc-ref__clear {
-  position: absolute;
-  top: 4px;
-  right: 4px;
   width: 24px;
   height: 24px;
   display: grid;
   place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: var(--wc-radius);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--wc-muted);
+  color: var(--text-tertiary);
 }
 
 .wc-ref__clear:hover {
-  background: var(--wc-hover);
-  color: var(--wc-ink);
+  background: var(--bg-muted);
+  color: var(--text);
 }
 
 .wc-ref__list {
   position: absolute;
-  z-index: 30;
-  top: calc(100% + 2px);
+  z-index: var(--z-popover);
+  top: calc(100% + 4px);
   left: 0;
   min-width: 100%;
-  max-width: min(420px, 90vw);
-  max-height: 264px;
+  max-width: min(440px, 90vw);
+  max-height: 272px;
   overflow-y: auto;
-  background: var(--wc-surface);
-  border: 1px solid var(--wc-ink);
-  font-size: var(--wc-text-sm);
+  padding: 4px;
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  font-size: var(--fs-13);
+  box-shadow: var(--shadow-menu);
+  animation: wc-float-in var(--ease-float);
 }
 
 .wc-ref__option,
 .wc-ref__note {
-  padding: 6px var(--wc-2);
+  padding: 0 var(--space-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .wc-ref__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  border-left: 2px solid transparent;
+}
+
+.wc-ref__optionlabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wc-ref__option.is-active {
-  background: var(--wc-green-tint);
-  border-left-color: var(--wc-green);
+  background: var(--bg-muted);
 }
 
 .wc-ref__option.is-current {
-  font-weight: 620;
+  font-weight: 500;
+}
+
+.wc-ref__tick {
+  color: var(--text-secondary);
 }
 
 .wc-ref__note {
-  color: var(--wc-muted);
+  padding: 6px var(--space-2);
+  color: var(--text-secondary);
   white-space: normal;
+}
+
+/* The matched letters in a picker or search result */
+.wc-mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* The same, painted on a picker's options without splitting their text (see RefPicker). */
+::highlight(wc-match) {
+  color: var(--accent);
 }
