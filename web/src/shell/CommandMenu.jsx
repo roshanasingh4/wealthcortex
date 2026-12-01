@@ -190,7 +190,7 @@ function CommandMenu({ onClose }) {
       { id: 'action:import', kind: 'action', label: 'Import data', to: '/imports', icon: Upload, keywords: 'upload file csv statement' },
       { id: 'action:report', kind: 'action', label: 'Run a report', to: '/reports', icon: FileText, keywords: 'statement export pdf' },
       { id: 'action:add-client', kind: 'action', label: 'Add client', to: '/clients', icon: Plus, keywords: 'new family owner account' },
-      { id: 'action:add-security', kind: 'action', label: 'Add security', to: '/securities/new', icon: ChartLine, keywords: 'new share bond fund instrument' },
+      { id: 'action:add-security', kind: 'action', label: 'New security', to: '/securities/new', icon: ChartLine, keywords: 'new share bond fund instrument' },
       { id: 'action:shortcuts', kind: 'action', label: 'Keyboard shortcuts', icon: Keyboard, keywords: 'keys hotkeys help', run: openShortcuts },
       { id: 'action:theme', kind: 'action', label: 'Toggle theme', hint: resolved === 'dark' ? 'Switch to light' : 'Switch to dark', icon: SunMoon, keywords: 'dark light mode appearance', run: toggleTheme, keepOpen: true },
     ],

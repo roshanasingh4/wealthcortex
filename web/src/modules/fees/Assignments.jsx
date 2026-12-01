@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FileStack, Layers, SearchX, UserCheck, Users } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
+import { useFirmContext } from '../../lib/firm.jsx';
 import { today } from '../../lib/format.js';
 import {
   Badge, Banner, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, LinkButton, PageHeader, RefPicker, SearchInput, SegmentedControl, StatusBadge, useToast,
@@ -13,10 +14,17 @@ import './fees-templates.css';
 
 function AssignDialog({ mode, accountIds, onClose }) {
   const toast = useToast();
+  const firm = useFirmContext();
   const queryClient = useQueryClient();
   const [strategy, setStrategy] = useState({ id: null, label: null });
   const [templateId, setTemplateId] = useState(null);
-  const [validFrom, setValidFrom] = useState(today());
+  // "Today" for the books is the firm's processing date, not the calendar's.
+  const [validFrom, setValidFrom] = useState(() => firm.processing_date || today());
+  const [dateTouched, setDateTouched] = useState(false);
+  // The firm's context may arrive after the dialog opens: take its date unless the user has chosen one.
+  useEffect(() => {
+    if (!dateTouched && firm.processing_date) setValidFrom(firm.processing_date);
+  }, [firm.processing_date, dateTouched]);
   const [errors, setErrors] = useState({});
   const byStrategy = mode === 'strategy';
   const assign = useMutation({
@@ -48,7 +56,7 @@ function AssignDialog({ mode, accountIds, onClose }) {
           <RefPicker resource="fee-templates" value={templateId} onChange={setTemplateId} params={{ active: true }} />
         </Field>
         <Field label="Applies from" required error={errors.valid_from} help="A period is billed on the template in effect on its last day">
-          <DateInput value={validFrom} onChange={setValidFrom} />
+          <DateInput value={validFrom} onChange={(value) => { setDateTouched(true); setValidFrom(value); }} />
         </Field>
       </div>
     </Dialog>

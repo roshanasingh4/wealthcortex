@@ -5,8 +5,8 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatPct } from '../../lib/format.js';
-import { CircleHelp, Eye, Scale, SearchX, Users } from 'lucide-react';
-import { Badge, Banner, Button, Checkbox, DataTable, Field, FormActions, FormSection, MetricCard, MetricRow, NumberInput, PageHeader, RefPicker, Select, Stepper, Tabs, Tooltip, useToast } from '../../ui';
+import { Eye, Scale, SearchX, Users } from 'lucide-react';
+import { Badge, Banner, Button, Checkbox, DataTable, Field, FormActions, FormSection, MetricCard, MetricRow, NumberInput, PageHeader, RefPicker, Select, Stepper, Tabs, useToast } from '../../ui';
 import { RunView, WeightBar } from './RunView.jsx';
 import './models.css';
 
@@ -32,16 +32,6 @@ export function previewBody(coverage, options, modelId) {
   return { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, as_of: coverage.as_of || undefined, model_id: modelId || undefined, options: clean };
 }
 
-/** The "?" beside a field label: the help that used to sit under the control. */
-function Help({ children }) {
-  return (
-    <Tooltip content={children}>
-      <button type="button" className="models-help" aria-label="What this does">
-        <CircleHelp size={14} strokeWidth={1.75} aria-hidden="true" />
-      </button>
-    </Tooltip>
-  );
-}
 
 function RebalanceFlow() {
   const { user } = useAuth();
@@ -69,7 +59,7 @@ function RebalanceFlow() {
   });
   const trades = run?.summary?.totals?.trades ?? 0;
   const modelField = (
-    <Field label="Model" action={<Help>Leave empty to use the model assigned to each account.</Help>} error={errors.model_id}>
+    <Field label="Model" helpTip="Leave empty to use the model assigned to each account." error={errors.model_id}>
       <RefPicker resource="models" value={modelId} onChange={(id) => setModelId(id)} placeholder="Each account's own model" />
     </Field>
   );
@@ -97,10 +87,10 @@ function RebalanceFlow() {
             </div>
           </div>
           <FormSection title="Options" description="Sells are sized first; buys use the cash on hand and the sale proceeds after estimated charges, scaled down if that is not enough. No-buy and no-sell lists and frozen quantities are respected." columns={3}>
-            <Field label="Cash" action={<Help>{CASH_HELP[options.cash]}</Help>} error={errors.cash}>
+            <Field label="Cash" helpTip={CASH_HELP[options.cash]} error={errors.cash}>
               <Select value={options.cash} onChange={(cash) => set({ cash })} options={CASH_MODES} />
             </Field>
-            <Field label="Holdings not in the model" action={<Help>Sell them, or leave them alone and rebalance around them.</Help>}>
+            <Field label="Holdings not in the model" helpTip="Sell them, or leave them alone and rebalance around them.">
               <Select value={options.not_in_model} onChange={(not_in_model) => set({ not_in_model })} options={[{ value: 'sell', label: 'Sell them' }, { value: 'hold', label: 'Leave them alone' }]} />
             </Field>
             {options.cash === 'specified_pct' ? (
@@ -108,13 +98,13 @@ function RebalanceFlow() {
                 <NumberInput value={options.cash_pct} onChange={(cash_pct) => set({ cash_pct })} allowNegative={false} />
               </Field>
             ) : modelField}
-            <Field label="Ignore drift below (points)" action={<Help>A security within this many percentage points of its target is not traded.</Help>} error={errors.drift_threshold}>
+            <Field label="Ignore drift below (points)" helpTip="A security within this many percentage points of its target is not traded." error={errors.drift_threshold}>
               <NumberInput value={options.drift_threshold} onChange={(drift_threshold) => set({ drift_threshold })} allowNegative={false} placeholder="0" />
             </Field>
-            <Field label="Smallest trade (amount)" action={<Help>Trades worth less than this are dropped.</Help>} error={errors.min_trade_value}>
+            <Field label="Smallest trade (amount)" helpTip="Trades worth less than this are dropped." error={errors.min_trade_value}>
               <NumberInput value={options.min_trade_value} onChange={(min_trade_value) => set({ min_trade_value })} allowNegative={false} placeholder="0" />
             </Field>
-            <Field label="Smallest trade (% of portfolio)" action={<Help>Trades smaller than this share of the account are dropped.</Help>} error={errors.min_trade_pct}>
+            <Field label="Smallest trade (% of portfolio)" helpTip="Trades smaller than this share of the account are dropped." error={errors.min_trade_pct}>
               <NumberInput value={options.min_trade_pct} onChange={(min_trade_pct) => set({ min_trade_pct })} allowNegative={false} placeholder="0" />
             </Field>
             {options.cash === 'specified_pct' ? modelField : null}

@@ -183,23 +183,6 @@
   color: var(--text-secondary);
 }
 
-.models-help {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--text-tertiary);
-  cursor: help;
-}
-
-.models-help:hover {
-  color: var(--text-secondary);
-}
-
 .models-preview {
   display: grid;
   gap: var(--space-4);
@@ -336,4 +319,9 @@
 
 .models-weights .models-weights__what {
   min-width: 220px;
+}
+
+/* A new model nobody has typed in yet: the total is stated, not flagged. */
+.models-total--quiet .models-total__text {
+  color: var(--text-secondary);
 }

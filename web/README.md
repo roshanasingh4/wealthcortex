@@ -16,13 +16,14 @@ Set `WC_API_URL` to point the dev proxy at a server on another address.
 ```
 src/
   main.jsx, App.jsx      providers and routes
-  lib/                   api.js, auth.jsx, coverage.jsx, format.js
+  lib/                   api.js, auth.jsx, coverage.jsx, format.js, permissions.js, access.js, passwordRule.js
   ui/                    the design system; import everything from 'ui/index.js'
   lib/theme.jsx          light / dark / system theme
-  shell/                 sidebar, top bar, command menu, login, 404, style guide, module discovery
-  crud/                  generic list and form screens for declared resources
+  shell/                 sidebar, top bar, command menu, login, 404, style guide, module discovery, guarded routes
+  crud/                  generic list and form screens for declared resources; sensitive.jsx
   modules/<name>/        one folder per module; overview/ is the worked example
-  test/                  setup.js and helpers.jsx (mockFetch, Providers)
+  test/                  setup.js and helpers.jsx (mockFetch, Providers), sourceRules.test.js
+public/theme.js          applies the saved theme before first paint (a file, not inline: see "Content-Security-Policy")
 ```
 
 Stay inside your own `modules/<name>/` folder. If a shared component is missing
@@ -204,8 +205,75 @@ await download('/reports/holdings/export', { format: 'xlsx', ...coverage.params 
 - `fieldErrors(error)` turns `details` into `{ field_name: message }` for forms.
   `errorMessage(error)` gives a sentence for a toast or `ErrorState`.
 - A 401 clears the token and returns the user to `/login`. Do not handle it yourself.
+- A 403 is not an error to toast: pass the query error to `ErrorState` (or a table's
+  `error`), which draws the "You do not have access to this" state. See "What the user may
+  do" below for disabling an action before it is refused.
+- A 429 carries `error.retryAfter` (seconds, from `Retry-After`) when the server sends it.
 - Server state lives in TanStack Query. Put every input of a request in its `queryKey`.
   After a write, invalidate: `queryClient.invalidateQueries({ queryKey: ['holdings'] })`.
+
+### Where the session token lives
+
+The token is a bearer token. `api.js` keeps it **in memory and in `sessionStorage`**
+(`wc_token`), never in `localStorage`; `getToken`, `setToken` and `clearToken` are the only
+way to it. It is cleared on sign-out and on any 401, and a token an older build left in
+`localStorage` is removed on start-up.
+
+What that buys, and what it costs:
+
+| | `sessionStorage` + memory (now) | `localStorage` (before) |
+|---|---|---|
+| Reload of the tab | still signed in | still signed in |
+| Closing the tab or the browser | signed out: nothing is left on disk for the next person at the machine | signed in until the token expires (8 hours) |
+| A second tab | signs in on its own; each tab has its own session, and signing out of one leaves the others alone | shared the one token; signing out of one signed out all |
+| A link opened in a new tab or window (`target="_blank"`, Cmd/Ctrl-click) | asks for the password once, then lands on the page it was opened for (`return_to`) | already signed in |
+| A script injected into the page | can still read the token of the tab it runs in | could read it, and so could any later page load in any tab |
+
+So this narrows how long a token lingers and where; it is not a defence against script
+injection (only an `HttpOnly` cookie set by the server would be, which the API does not
+offer: it accepts the token from the `Authorization` header only). That is what the
+Content-Security-Policy below and the "no `dangerouslySetInnerHTML`" rule are for
+(`src/test/sourceRules.test.js` fails the build on either).
+
+Two things follow from how the server ends sessions:
+
+- **Changing your password** ends every session of the user and answers `200 { token }`.
+  `ChangePassword` stores the new token at once, so this tab carries on; other tabs and
+  devices are signed out at their next request.
+- **Signing out** forgets this tab's token. It does not call `POST /api/auth/logout`, because
+  that route signs the user out *everywhere* (it bumps `token_version`), which would end the
+  sessions in the user's other tabs as well. The token of the tab that signed out therefore
+  stays valid on the server until it expires; it exists nowhere in the browser any more.
+
+### Content-Security-Policy
+
+`npm run build` writes this policy into `dist/index.html` as a `<meta http-equiv>` tag (the
+`wc-csp-meta` plugin in `vite.config.js`; the string is `CONTENT_SECURITY_POLICY` there):
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self';
+object-src 'none'; base-uri 'none'; form-action 'self'
+```
+
+- **No inline scripts.** The script that applies the saved theme before first paint is a
+  file, `public/theme.js`, loaded by a plain `<script src>` in `index.html`: there is no
+  hash to keep in step, and `script-src` needs neither `'unsafe-inline'` nor `'unsafe-eval'`.
+  Keep it that way: no inline `<script>`, no `eval`, no `new Function`.
+- `style-src 'unsafe-inline'` is needed: React `style` props and the charts set inline styles.
+- `data:` for images and fonts covers the favicon and the small assets Vite inlines.
+- The dev server (`npm run dev`) runs **without** the tag: hot reload needs an inline
+  preamble and a websocket. `npm run preview -w web` serves the built app with it.
+- In production **also send the policy as a response header**, with `frame-ancestors 'none'`
+  added (that directive is ignored in a `<meta>` tag), plus `X-Content-Type-Options: nosniff`
+  and `Referrer-Policy: no-referrer` (the build adds `<meta name="referrer">` as a fallback):
+
+  ```
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  ```
+
+  The app must be served from the same origin as `/api`. If the API is on another origin,
+  add that origin to `connect-src` in both places.
 
 ## Who is signed in: `lib/auth.jsx`
 
@@ -215,6 +283,61 @@ if (hasRole(user, 'admin', 'operations')) { /* show the write action */ }
 ```
 
 Hide actions the user's role cannot perform; the server still enforces them.
+
+### What the user may do: `lib/permissions.js`
+
+The roles on the server's routes are mirrored in one table, `ACTIONS` in
+`lib/permissions.js` (print the server's with `node src/lib/routeTable.js` in `server/`).
+Ask it rather than repeating role lists in a screen:
+
+```jsx
+const evaluate = usePermission('alerts.evaluate');     // { allowed, reason, why }
+<Button onClick={run} disabledReason={evaluate.reason}>Check alerts now</Button>
+```
+
+- **A page action** the user may not take stays where it is, looks disabled, can still be
+  focused, and says why in a tooltip: `disabledReason` on `Button` and `IconButton`. Row
+  actions and menu items that are refused are simply not drawn.
+- **A page** the user's role cannot open: give its nav link and its route a `permission`
+  (`{ path, element, permission: 'reports.schedules', title: 'Report schedules' }`). The
+  link is left out of the sidebar and the command menu, and the route shows the page title
+  with `<NoAccess>` without mounting the page, so no request is sent only to be refused.
+- **A 403 that arrives anyway** is drawn by `ErrorState` as `<NoAccess>`: a lock, "You do
+  not have access to this", the server's reason, no retry. Never a red error.
+- **Users limited to some clients** ("restricted": they have access rules) are refused
+  firm-wide work: day-end processing, imports, reconciliation runs, regulatory filings, the
+  audit log, jobs and security events. Actions marked `firmWide` in `ACTIONS` cover this.
+  The API does not yet say whether a user is restricted, so `lib/access.js` learns it from
+  the first firm-wide refusal (the 403 has one fixed message), remembers it for the tab's
+  session, and from then on those buttons and pages explain themselves without asking the
+  server again (every refusal is also written to the server's security events). When `GET /api/auth/me` starts sending
+  `restricted: true`, `isRestricted` reads it and nothing needs to be learnt.
+
+### Sensitive fields: `crud/sensitive.jsx`
+
+Tax ids, bank account numbers, demat / custody client ids, KYC references and dates of
+birth are marked `sensitive: true` in the resource definitions. Lists and lookups send
+text masked to its last four characters (`••••••234F`) and dates as `null`; the record
+route (`GET /api/<resource>/:id`) sends the full value only to users who may edit.
+
+- **Never fill an edit form from a list row.** `ChildTable` fetches the record
+  (`fetchFullRow`) before it opens its dialog; `ResourceForm` always loads the record.
+- **Never send a masked value or a hidden date back.** Both forms pass the body through
+  `withoutUnchangedSensitive(fields, body, original)`, which drops every sensitive field
+  the user did not change (PUT is a partial update), and refuse a value that still holds
+  mask characters (`maskedValueErrors`).
+- **Showing one:** `<SensitiveValue resource id field value canReveal />` draws the mask in
+  mono, with a small Reveal button only for users the record route answers in full. A full
+  value the server already sent (the account page's bank and custody rows, for an editor)
+  is masked on screen too until revealed. The generic list never sorts or filters on these
+  columns.
+
+### Passwords
+
+The rule is the server's (`server/src/lib/password.js`): at least 10 characters, 14 for
+administrators, not the login, not a common password. Forms check only that something was
+typed, show `passwordHint(roles)` from `lib/passwordRule.js` as help, and put the server's
+field error on the field.
 
 ## Coverage: `lib/coverage.jsx`
 
@@ -734,6 +857,33 @@ search box, or the half second before the shell knows who is signed in.
 - [ ] Every icon-only control is an `IconButton` with a `label`; everything is reachable by keyboard and focus is visible.
 - [ ] It looks right in light and dark, at 1440px and at 375px, with no horizontal page scroll.
 - [ ] The module's tests pass without having been weakened, and `npm run build -w web` passes.
+- [ ] It follows the conventions below.
+
+### 13. Conventions every screen shares
+
+These were settled when the modules, restyled by different people, were brought into line.
+New screens follow them; a screen that does not is a bug.
+
+| | Convention |
+|---|---|
+| Page header | `PageHeader` first: title, one-line description, actions at the right. Tabs go inside it. A detail page has `back`; a page a role cannot open is a route with a `permission` |
+| Primary button | One per page, last in the header. An empty state on a page whose header already has it repeats the action as a **secondary** button; only a page with no header action gives its empty state the primary |
+| Creating a record | From a list page the button is **"New <thing>"** with a `Plus` icon, the page or dialog it opens is titled "New <thing>", and it is saved with **"Save <thing>"**. **"Add <thing>"** is for adding a row to the record you are on (a holder to an account, a line to a model, a member to a list, a task in a quick-add row). Not "Create", except where something is generated ("Create due orders", "Create block") |
+| Filters | A `FilterBar` between the header and the table: `SearchInput`, then `FilterChip`s, then view options and export at the right |
+| Spacing | Header, filter bar, table, each keeping its own distance (`PageHeader` and `FilterBar` do it by themselves); do not add margins |
+| Tables | `DataTable` (or `LedgerTable` for a book). 36px rows on a page; `density="compact"` only inside a card or a dialog. Codes in mono. Text columns are cut with an ellipsis and a tooltip before the table scrolls sideways; a second fact about the row goes under the first as a quieter line (code under name) rather than in a column of its own |
+| Row actions | In `rowActions`, shown on hover. An inbox (approvals, breaches), where acting on the row is the point of the page, keeps them on show (`actionsAlwaysVisible`), as secondary buttons |
+| Status badges | `StatusBadge status={…}` and nothing else: the tone comes from `STATUS_TONES`, so the same status is the same colour everywhere. `tone` only where one word means two things ("open" account, "open" breach) |
+| Empty states | `EmptyState`: icon, a title that says what is missing, one sentence on what to do, at most one button. In a table or a card it has no frame; on a page it is dashed |
+| Loading | Skeletons shaped like the content. A `Spinner` only beside a control that is checking something as the user types |
+| No access | `NoAccess` (drawn by `ErrorState` for a 403, and by a guarded route): never a red error, never a toast |
+| Dates | `formatDate`: "12 Mar 2026". With time, `formatDateTime`. Relative time ("3 h ago", `relativeTime`) only for recent activity (last sign-in, a job, a file just generated), with the exact time as the tooltip |
+| Money | `formatMoney`: Indian grouping, two decimals in tables, no symbol. The rupee sign only on headline figures (`MetricCard`, a sentence), in whole rupees with the exact figure as the tooltip. A zero in a column that does not apply to the row (the payment of a receipt) is left blank |
+| Percentages | `formatPct`: two decimals, in tables and in ranges ("1.00% to 2.00%"). Rule sentences in prose keep the number as it was entered |
+| Capitalisation | Sentence case for every title, label, button, tab and column heading. No all-caps |
+| Icons | lucide, 16px (14 in small buttons), 1.75 stroke. `Plus` creates, `Pencil` edits, `Trash2` deletes, `Download` exports, `RotateCw` refreshes, `Play` runs, `Check` approves, `MoreHorizontal` opens a row menu |
+| Help | What everyone must read goes under the control (`help`). An explanation some will want is a `helpTip` on the `Field`: a "?" beside the label |
+| Validation | Shown after the user has typed in the form or tried to save, not on a form that has just opened |
 
 ## Components: `ui/`
 
@@ -832,7 +982,9 @@ gives a strip that scrolls sideways instead.
 ```
 
 `delta` is a short figure ("+1.45%") drawn as a chip with an arrow, or a node (`<Delta />`);
-`deltaTone` overrides the tone the sign implies; `signValue` colours the value itself;
+`deltaTone` overrides the tone the sign implies; `signValue` colours the value itself by
+its sign (gains and losses); `tone` (`positive`, `negative`, `warning`, `info`, `muted`)
+colours it as a state (`tone={breaches ? 'negative' : undefined}`);
 `to` makes the card a link; `onClick` makes it a button and `selected` marks the one in
 force; children sit under the value (a `ProgressBar`, a sparkline); `loading` shows a
 skeleton of the same height (`loadingFoot` when the hint line is not known yet); `size="lg"`
@@ -914,7 +1066,9 @@ under 1100px and 900px, always two on a phone. The row keeps 16px under it.
 
 - Column keys: `key`, `label`, `align`, `width`, `format`, `render`, `sortable`, `signed`,
   `mono`, `wrap`, `className`, `cellClassName(row)`, `truncate` (true or a width in px:
-  an ellipsis and the whole text as a tooltip), `hideBelow` (a width in px under which the
+  an ellipsis and the whole text as a tooltip; a plain text column, one with no `format`,
+  `render`, `width`, `mono` or `wrap`, is cut at 320px without being asked, and
+  `truncate: false` turns that off), `hideBelow` (a width in px under which the
   column is left out; rounded up to 480, 640, 900, 1100 or 1340), `pin: 'left'` (stays in
   view while the table scrolls sideways; give pinned columns a numeric `width`).
 - `format`: `'money'`, `'qty'`, `'pct'`, `'date'`, `'datetime'`, `'boolean'`, `'status'`,
@@ -931,7 +1085,9 @@ under 1100px and 900px, always two on a phone. The row keeps 16px under it.
   `mobileCard={(row, { cell }) => <RowCard title={row.name} subtitle={row.code} status={cell('status')} fields={[{ label: 'Amount', value: cell('amount') }]} />}`
   and the rows become a list of cards there (selection, actions, groups, totals, footer and
   the loading, empty and error states carry over). `cell(key)` is that column's formatted value.
-- `totals` is keyed by column key and goes through that column's format.
+- `totals` is keyed by column key and goes through that column's format; a word such as
+  'Total' is shown as written whatever the column's format (it used to become a dash in a
+  date or number column).
 - `selected` is an array of row keys; `bulkActions` shows in a bar while any are selected.
 - `groupBy` (a key or a function) adds group heading rows; `groupLabel(key, rows)` customises them.
 - `footer` sits inside the frame (pagination, a note). `density="compact"` gives 30px rows;
@@ -996,7 +1152,9 @@ picks up the id and the error state by itself.
 | `FormActions` | | the form's buttons: children right-aligned, `start` at the left. It sticks to the bottom of the window on a tall form and rests under the last section on a short one; `sticky={false}` inside a dialog or card |
 
 A required field shows a red asterisk; screen readers hear "(required)". `optional` adds a
-quiet "Optional".
+quiet "Optional". `helpTip="…"` puts a small "?" right beside the label that shows the text
+on hover and keyboard focus (and describes the control for a screen reader): for the
+explanation some users will want, where `help` under the control would be too much.
 
 **RefPicker** searches `GET /api/<resource>?lookup=1&q=` as the user types. The list is a
 popover and the typed letters are highlighted in each match.
@@ -1039,6 +1197,7 @@ const save = useMutation({
 <Button onClick={cancel}>Cancel</Button>                      // secondary is the default
 <Button variant="ghost" size="sm">Clear filters</Button>
 <Button variant="danger" icon={Trash2} onClick={ask}>Delete template</Button>
+<Button onClick={run} disabledReason={permission.reason}>Run day</Button>   // not allowed for this user: inert, focusable, says why
 <LinkButton to="/fees/templates/new" variant="primary" icon={Plus}>New fee template</LinkButton>
 <IconButton icon={Pencil} label="Edit template" onClick={edit} />        // label = name and tooltip
 <IconButton icon={Bell} label="Alerts" to="/alerts" />                   // a link
@@ -1109,7 +1268,11 @@ on an element with `position: fixed` (top layer, flip, shift, max-height, follow
 `Banner` tones: `info`, `warning`, `error`, `success`, `neutral`; `onDismiss` adds a close
 button; errors are announced; `wide` lifts the 960px cap. Several banners go in a
 `<BannerStack>`. `Badge` and `StatusBadge` take a `tooltip`. `ProgressBar hideLabel` is the
-bare bar for a table cell. `<RelativeTime value={row.updated_at} />` is "3 h ago" with the
+bare bar for a table cell; a bar with no label to show takes an `aria-label`.
+`<NoAccess reason={permission.reason} />` is the answer to a 403 (a lock, "You do not have
+access to this", why): `ErrorState` draws it by itself for a 403, and leaves out the retry
+for a 404. `STATUS_TONES` is the status-to-tone table behind `StatusBadge`;
+`ui/feedback.test.jsx` lists every status the server can send and fails when one is missing. `<RelativeTime value={row.updated_at} />` is "3 h ago" with the
 exact time as its tooltip.
 
 ### Numbers
@@ -1178,7 +1341,7 @@ import { registerAccountTab } from '../clients/accountTabs.js';
 registerAccountTab({
   key: 'fees',                               // unique; also the ?tab= value in the URL
   label: 'Fees',
-  order: 300,                                // optional; built-in tabs use 10 to 70, default 100
+  order: 16,                                 // optional; see the order below. Default 100
   count: (account) => undefined,             // optional badge beside the label
   render: ({ account, refetch }) => <AccountFees accountId={account.id} />,
 });
@@ -1186,6 +1349,12 @@ registerAccountTab({
 
 `account` is the object from `GET /api/accounts/:id/full`; `refetch()` reloads it. Link
 straight to a tab with `/clients/accounts/12?tab=fees`.
+
+Order: Overview is 10; the working tabs take 11 to 19 (Holdings 11, Transactions 12,
+Performance 13, Model and drift 14, Units 15, Fees 16, Notes and tasks 17); the account's
+set-up tabs are 20 to 70 (holders, bank and custody, benchmarks, commitments, documents,
+history). The strip shows what fits and puts the rest under "More" (`Tabs`), so the tabs
+people open every day must come first.
 
 ### Pickers, date ranges and book tables: `modules/transactions/index.jsx`
 
@@ -1208,8 +1377,9 @@ import { AccountPicker, DateRange, LedgerTable, SecurityPicker, ledgerCsv, saveC
 | `SecurityPicker` | Security picker over `GET /api/securities/search`; each match shows ISIN and latest price. `onChange(id, { id, code, name, isin, family, price, price_date })`. `families` limits the matches |
 | `SearchPicker` | The combobox both are built on: pass `search(text, { signal })`, `resolve(id)`, `labelOf(option)`, `renderOption(option)` |
 | `DateRange` | Preset, from and to in one control. `value` / `onChange` are `{ from, to }`. Presets: this month, last month, this quarter, financial year to date, last financial year, custom; `allowAll` adds "All dates"; `today` sets the date the presets are worked out from |
-| `LedgerTable` | Renders the shape every book and valuation route returns, `{ columns: [{ key, label, type? }], rows, totals, groups? }`, with group headings, opening and subtotal lines and totals, formatting each column by its `type`. `options`: `columns`, `hide`, `signed`, `format`, `group`, `totals` (see the comment above the component) |
+| `LedgerTable` | Renders the shape every book and valuation route returns, `{ columns: [{ key, label, type? }], rows, totals, groups? }`, with group headings, opening and subtotal lines and totals, formatting each column by its `type`. `options`: `columns` (a column may carry `title`, the full name of a shortened heading), `hide`, `signed`, `format`, `group`, `totals` (see the comment above the component); `className` on the frame |
 | `ledgerCsv(data, options)`, `toCsv(columns, rows)`, `saveCsv(filename, text)` | The same book, or any rows, as a CSV download |
+| `safeCell(value)`, `toTsv(lines)` | Every CSV or tab-separated text built in the browser goes through `safeCell`: a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return and is not a plain number gets a leading apostrophe, so a spreadsheet does not run it as a formula. `toCsv` does it for you; use `toTsv` for text meant for the clipboard. Do not build CSV by hand elsewhere |
 | `formatByType(value, type)` | Formats by the server's column type (`money`, `quantity`, `price`, `date`, `integer`, `percent`) |
 | `ReverseDialog`, `TransactionList` | The reversal dialog and the transaction search table (`accountId` fixes it to one account) |
 | `presetRange`, `financialYear`, `fyLabel`, `addDays`, `addMonths`, `daysBetween` | Date helpers on `'YYYY-MM-DD'` strings; the financial year runs 1 April to 31 March |

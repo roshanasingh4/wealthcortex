@@ -171,7 +171,12 @@
 .wc-filterbar__actions {
   display: flex;
   align-items: center;
+  /* Several actions go onto a second line on a phone instead of pushing the page sideways. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
 }
 
@@ -295,6 +300,8 @@
 }
 
 .wc-tabs--scroll .wc-tabs__list {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -536,6 +543,27 @@
   text-overflow: ellipsis;
 }
 
+/* MetricCard `tone`: the value as a state (breaches, failures), not a gain or a loss. */
+.wc-metric__value--positive {
+  color: var(--positive);
+}
+
+.wc-metric__value--negative {
+  color: var(--negative);
+}
+
+.wc-metric__value--warning {
+  color: var(--warning);
+}
+
+.wc-metric__value--info {
+  color: var(--info);
+}
+
+.wc-metric__value--muted {
+  color: var(--text-tertiary);
+}
+
 .wc-metric--lg .wc-metric__value {
   font-size: var(--fs-28);
   line-height: 36px;
@@ -688,8 +716,10 @@
 .wc-card__actions {
   display: flex;
   align-items: center;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .wc-card__body {
@@ -880,8 +910,35 @@ button.wc-stepper__btn:hover .wc-stepper__label {
   margin: 2px 0 2px 13px;
 }
 
+/* On a phone only the current step is named: the others are their numbered circles, and the
+   current one takes the rest of the row and wraps onto a second line rather than being cut. */
 @media (max-width: 720px) {
   .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step:not(.is-current) .wc-stepper__text {
     display: none;
+  }
+
+  .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step {
+    flex: 0 0 auto;
+  }
+
+  .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step.is-current {
+    flex: 1 1 0;
+  }
+
+  .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step.is-current .wc-stepper__btn {
+    flex: 0 1 auto;
+  }
+
+  .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step.is-current :is(.wc-stepper__label, .wc-stepper__desc) {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+  }
+
+  .wc-stepper:not(.wc-stepper--vertical) .wc-stepper__step:not(:last-child)::after {
+    flex: 1 0 var(--space-3);
+    min-width: var(--space-3);
+    align-self: flex-start;
+    margin-top: 13px;
   }
 }

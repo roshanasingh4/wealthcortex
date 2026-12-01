@@ -103,6 +103,8 @@
 }
 
 .processing-days nav {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;

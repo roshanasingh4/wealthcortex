@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronsUpDown, X } from 'lucide-react';
-import { TextInput, cx } from '../../ui';
+import { TextInput, cx, useFloating } from '../../ui';
 import './transactions.css';
 
 /**
@@ -22,6 +22,7 @@ import './transactions.css';
 export function SearchPicker({ value, selected, onChange, search, resolve, labelOf, renderOption, placeholder = 'Type to search', disabled = false, clearable = true, searchKey = '', inline = false, className, ...rest }) {
   const listId = useId();
   const rootRef = useRef(null);
+  const listRef = useRef(null);
   const hasValue = value !== null && value !== undefined && value !== '';
 
   const [isOpen, setOpen] = useState(false);
@@ -30,6 +31,17 @@ export function SearchPicker({ value, selected, onChange, search, resolve, label
   const [active, setActive] = useState(0);
   const [known, setKnown] = useState(null);
   const [state, setState] = useState({ options: [], loading: false, error: null });
+
+  // The list floats in the top layer, fixed against the viewport and as wide as the field at
+  // least: a dialog body, a table frame or any other scrolling ancestor cannot clip it, and it
+  // flips above the field near the bottom of the window. Inline, it is part of the panel.
+  useFloating(open && !inline, rootRef, listRef, { side: 'bottom', align: 'start', matchWidth: true });
+
+  // Keep the active option in view while moving with the arrow keys.
+  useEffect(() => {
+    const el = open && listRef.current ? listRef.current.querySelector('.is-active') : null;
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
 
   const searchRef = useRef(search);
   searchRef.current = search;
@@ -162,7 +174,7 @@ export function SearchPicker({ value, selected, onChange, search, resolve, label
       ) : null}
       {open ? (
         // preventDefault on mousedown keeps focus in the input so a click can land.
-        <ul className="transactions-picker__list" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <ul ref={listRef} className="transactions-picker__list" id={listId} role="listbox" data-floating={inline ? undefined : ''} onMouseDown={(e) => e.preventDefault()}>
           {options.map((option, index) => {
             const isCurrent = hasValue && String(option.id) === String(value);
             return (
@@ -182,7 +194,7 @@ export function SearchPicker({ value, selected, onChange, search, resolve, label
           })}
           {!options.length ? (
             <li className="transactions-picker__note" role="presentation">
-              {error ? 'Could not load matches. Check your connection and type again.' : loading ? 'Searching' : text ? `Nothing matches "${text}". Try fewer letters.` : 'No records yet.'}
+              {error ? 'Could not load matches. Check your connection and type again.' : loading ? 'Searching' : text ? `Nothing matches "${text}". Try fewer letters.` : 'Type a few letters to search.'}
             </li>
           ) : null}
         </ul>

@@ -82,4 +82,39 @@ describe('DataTable', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }));
     expect(onSelectedChange).toHaveBeenLastCalledWith([]);
   });
+
+  it('shows a totals label as written, even in a date or number column', () => {
+    render(<DataTable columns={columns} rows={rows} totals={{ opened_on: 'Total', value: 'Net', code: 'All accounts' }} />);
+    const foot = screen.getAllByRole('row').at(-1);
+    expect(within(foot).getByText('Total')).toBeInTheDocument();
+    expect(within(foot).getByText('Net')).toBeInTheDocument();
+    expect(within(foot).getByText('All accounts')).toBeInTheDocument();
+    expect(within(foot).queryByText('—')).not.toBeInTheDocument();
+    // Real values still go through the format.
+    render(<DataTable columns={columns} rows={rows} totals={{ opened_on: '2026-03-12', value: '10.5' }} />);
+    expect(screen.getByText('12 Mar 2026')).toBeInTheDocument();
+    expect(screen.getByText('10.50')).toBeInTheDocument();
+  });
+
+  it('cuts plain text columns by itself, with the whole text as the tooltip, and leaves the others alone', () => {
+    const long = 'A very long narration that would otherwise push every figure off the side of the screen';
+    render(
+      <DataTable
+        columns={[
+          { key: 'note', label: 'Note' },
+          { key: 'free', label: 'Free', truncate: false },
+          { key: 'wrapped', label: 'Wrapped', wrap: true },
+          { key: 'code', label: 'Code', mono: true },
+          { key: 'value', label: 'Value', format: 'money' },
+          { key: 'shown', label: 'Shown', render: (row) => <b>{row.note}</b> },
+        ]}
+        rows={[{ id: 1, note: long, free: long, wrapped: long, code: 'AC001', value: '1' }]}
+      />,
+    );
+    const cells = within(screen.getAllByRole('row')[1]).getAllByRole('cell');
+    expect(cells[0]).toHaveClass('is-truncate');
+    expect(cells[0]).toHaveAttribute('title', long);
+    expect(cells[0].style.maxWidth).toBe('320px');
+    for (const index of [1, 2, 3, 4, 5]) expect(cells[index]).not.toHaveClass('is-truncate');
+  });
 });

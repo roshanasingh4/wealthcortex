@@ -134,7 +134,7 @@ export function Composites() {
                 icon: Layers,
                 title: 'No composites yet',
                 description: canWrite ? 'Create a composite, then add the accounts that belong to it with their entry dates.' : 'Composites appear here once someone creates them.',
-                action: canWrite ? <Button icon={Plus} onClick={() => setEditing({})}>Create the first composite</Button> : undefined,
+                action: canWrite ? <Button icon={Plus} onClick={() => setEditing({})}>New composite</Button> : undefined,
               }
         }
       />

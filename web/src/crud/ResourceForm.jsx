@@ -33,6 +33,7 @@ import {
   useToast,
 } from '../ui';
 import { groupFields } from './fieldGroups.js';
+import { hiddenHelp, maskedValueErrors, withoutUnchangedSensitive } from './sensitive.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
 
@@ -304,7 +305,10 @@ export function ResourceForm() {
 
   const submit = (e) => {
     e.preventDefault();
-    const { body, errors: found } = toPayload(fields, values);
+    const { body: raw, errors: found } = toPayload(fields, values);
+    // Sensitive fields left as they were loaded are not sent: a mask or a hidden date must never be saved back.
+    const body = withoutUnchangedSensitive(fields, raw, row);
+    Object.assign(found, maskedValueErrors(fields, body));
     if (Object.keys(found).length) {
       setErrors(found);
       const count = Object.keys(found).length;
@@ -336,12 +340,12 @@ export function ResourceForm() {
         key={field.name}
         label={isBoolean ? null : fieldLabel}
         required={Boolean(field.required) && !isBoolean && !disabled}
-        help={isBoolean ? undefined : field.help}
+        help={isBoolean ? undefined : (!canWrite && hiddenHelp(field, row ? row[field.name] : null)) || field.help}
         error={errors[field.name]}
         span={wide ? 'full' : undefined}
         action={
           canOpen ? (
-            <Link className="wc-crud__open" to={`/r/${field.resource}/${value}`} target="_blank" rel="noopener" aria-label={`Open ${fieldLabel.toLowerCase()} in a new tab`}>
+            <Link className="wc-crud__open" to={`/r/${field.resource}/${value}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${fieldLabel.toLowerCase()} in a new tab`}>
               Open
               <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
             </Link>

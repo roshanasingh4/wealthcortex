@@ -24,12 +24,14 @@ const GROUPINGS = [
 const COLUMNS = [
   { key: 'security_name', label: 'Security' },
   { key: 'quantity', label: 'Quantity', type: 'quantity' },
-  { key: 'avg_cost', label: 'Average cost', type: 'price' },
+  // Headings are kept short so that every figure is on screen at 1440px with the sidebar
+  // open; `title` is the full name (the heading's tooltip and what a screen reader says).
+  { key: 'avg_cost', label: 'Avg cost', title: 'Average cost', type: 'price' },
   { key: 'cost', label: 'Cost', type: 'money' },
   { key: 'price', label: 'Price', type: 'price' },
   { key: 'market_value', label: 'Market value', type: 'money' },
-  { key: 'unrealized_gain', label: 'Unrealized gain', type: 'money' },
-  { key: 'gain_pct', label: 'Gain %', type: 'percent' },
+  { key: 'unrealized_gain', label: 'Gain', title: 'Unrealized gain', type: 'money' },
+  { key: 'gain_pct', label: 'Gain %', title: 'Unrealized gain as a percentage of cost', type: 'percent' },
   { key: 'weight_pct', label: 'Weight %', type: 'percent' },
 ];
 
@@ -95,7 +97,7 @@ export function HoldingsView({ scope, showAllocation = true }) {
   const options = {
     // With several accounts listed separately, show the weight in the whole coverage beside the weight in the account.
     columns: perAccountWeights
-      ? [...COLUMNS.slice(0, -1), { key: 'weight_pct', label: 'Weight in account %', type: 'percent' }, { key: 'weight_of_total_pct', label: 'Weight of total %', type: 'percent' }]
+      ? [...COLUMNS.slice(0, -1), { key: 'weight_pct', label: 'Acct wt %', title: 'Weight in account %', type: 'percent' }, { key: 'weight_of_total_pct', label: 'Total wt %', title: 'Weight of total %', type: 'percent' }]
       : COLUMNS,
     signed: ['unrealized_gain', 'gain_pct'],
     format: {
@@ -106,7 +108,8 @@ export function HoldingsView({ scope, showAllocation = true }) {
             {showAccount && row.account_code ? <span className="portfolio-holdings__code"> {row.account_code}</span> : null}
           </span>
         ) : (
-          <span className="portfolio-holdings__security">
+          // Two lines: the name, and under it the code (with the account, when accounts are listed together).
+          <span className="portfolio-holdings__security portfolio-holdings__security--stacked" title={name}>
             <span className="portfolio-holdings__name">{name}</span>{' '}
             <span className="portfolio-holdings__code">{row.security_code}{showAccount && row.account_code ? ` · ${row.account_code}` : ''}{row.accounts > 1 ? ` · ${row.accounts} accounts` : ''}</span>
           </span>
@@ -124,16 +127,18 @@ export function HoldingsView({ scope, showAllocation = true }) {
         return (
           <span className="portfolio-holdings__price">
             {flag === 'stale' ? (
-              <Tooltip content={`Last priced more than ${STALE_AFTER_DAYS} days before the as-of date`}>
-                <Badge tone="warning" icon={Clock}>
-                  Stale
-                </Badge>
+              // The mark alone, so the column stays narrow; the word is still there for a screen reader and in the tooltip.
+              <Tooltip content={`Stale: last priced more than ${STALE_AFTER_DAYS} days before the as-of date`}>
+                <span className="portfolio-holdings__stale" tabIndex={0}>
+                  <Clock size={12} strokeWidth={2} aria-hidden="true" />
+                  <span className="visually-hidden">Stale</span>
+                </span>
               </Tooltip>
             ) : null}
-            <span>
-              {formatQty(price, { minDecimals: 2 })}
-              {/* A price quoted on the as-of date needs no date beside it. */}
-              {row.price_date !== asOf ? <span className="portfolio-holdings__pricedate"> {formatDate(row.price_date)}</span> : null}
+            <span className="portfolio-holdings__pricevalue">
+              <span>{formatQty(price, { minDecimals: 2 })}</span>
+              {/* A price quoted on the as-of date needs no date; an older one says so on a second line. */}
+              {row.price_date !== asOf ? <> <span className="portfolio-holdings__pricedate">{formatDate(row.price_date)}</span></> : null}
             </span>
           </span>
         );
@@ -218,6 +223,7 @@ export function HoldingsView({ scope, showAllocation = true }) {
         </FilterBar>
         <LedgerTable
           caption="Holdings"
+          className="portfolio-holdings__table"
           data={table}
           options={options}
           loading={holdings.isFetching}

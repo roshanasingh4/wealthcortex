@@ -7,6 +7,7 @@ import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
 import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, RefPicker, RowCard, SearchInput, Skeleton, SkeletonTable, useToast } from '../ui';
 import { navIcon } from '../shell/navIcons.js';
+import { isSensitive, SensitiveValue } from './sensitive.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
 
@@ -47,8 +48,13 @@ function useRefLabels(fields) {
 // Short identifiers read better in the monospace face.
 const MONO_FIELDS = /^(code|isin|symbol|ticker|tax_id|pan|ifsc|swift|lei)$/;
 
-function columnFor(field, refLabels) {
+function columnFor(field, refLabels, { resource, canReveal, tight = false } = {}) {
   const column = { key: field.name, label: field.label || field.name, sortable: true, mono: field.type === 'text' && MONO_FIELDS.test(field.name) };
+  // Sensitive columns are masked by the server, which refuses to sort on them; they are never
+  // sortable or filterable here, and the full value is one deliberate click away for editors.
+  if (isSensitive(field)) {
+    return { ...column, sortable: false, mono: false, render: (row) => <SensitiveValue resource={resource} id={row.id} field={field} value={row[field.name]} canReveal={canReveal} /> };
+  }
   switch (field.type) {
     case 'integer':
       return { ...column, align: 'right', format: (v) => formatQty(v, { maxDecimals: 0 }) };
@@ -62,6 +68,8 @@ function columnFor(field, refLabels) {
     case 'select':
       return {
         ...column,
+        // Labels of a choice are short; a long one is cut rather than widening the table.
+        truncate: tight ? 130 : 180,
         format: (v) => {
           const hit = (field.options || []).find((option) => String(option.value) === String(v));
           return hit ? hit.label : v ?? '—';
@@ -71,6 +79,9 @@ function columnFor(field, refLabels) {
       return {
         ...column,
         sortable: false,
+        // The name of another record (an owner, a strategy, a fund): cut with an ellipsis and
+        // shown whole as the tooltip, so a list of ten columns still fits a 1440px screen.
+        truncate: tight ? 150 : 200,
         render: (row) => {
           const id = row[field.name];
           if (id === null || id === undefined) return '—';
@@ -78,7 +89,8 @@ function columnFor(field, refLabels) {
         },
       };
     default:
-      return column;
+      // Free text: codes keep their width; names and notes are cut at 260px with a tooltip.
+      return column.mono ? column : { ...column, truncate: tight ? 150 : 260 };
   }
 }
 
@@ -99,13 +111,15 @@ export function ResourceList() {
 
   const fields = useMemo(() => (resource ? resource.fields || [] : []), [resource]);
   const listFields = useMemo(() => fields.filter((f) => f.list !== false && !HIDDEN_IN_LIST.has(f.type)), [fields]);
-  const filterFields = useMemo(() => fields.filter((f) => FILTERABLE.has(f.type)), [fields]);
+  const filterFields = useMemo(() => fields.filter((f) => FILTERABLE.has(f.type) && !isSensitive(f)), [fields]);
   const refFields = useMemo(() => [...listFields, ...filterFields.filter((f) => !listFields.includes(f))], [listFields, filterFields]);
   const refLabels = useRefLabels(refFields);
 
   const page = Math.max(1, Number(search.get('page')) || 1);
   const pageSize = Number(search.get('pageSize')) || 50;
-  const sort = search.get('sort') || '';
+  // A sort on a sensitive column (an old link, a typed URL) is ignored rather than sent.
+  const sortField = search.get('sort') || '';
+  const sort = fields.some((f) => f.name === sortField && isSensitive(f)) ? '' : sortField;
   const dir = search.get('dir') === 'desc' ? 'desc' : 'asc';
   const q = search.get('q') || '';
 
@@ -161,11 +175,13 @@ export function ResourceList() {
   });
 
   const columns = useMemo(() => {
-    const out = listFields.map((field) => columnFor(field, refLabels));
+    // A list with many columns gives each name less room, so that the last columns (status, approval) stay on screen.
+    const tight = listFields.length + (resource && resource.approval ? 1 : 0) >= 8;
+    const out = listFields.map((field) => columnFor(field, refLabels, { resource: name, canReveal: hasRole(user, (resource && resource.writeRoles) || []), tight }));
     if (resource && resource.approval) out.push({ key: 'approval_status', label: 'Approval', format: 'status', sortable: true, width: 130 });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listFields, resource, JSON.stringify(Object.fromEntries(Object.entries(refLabels).map(([k, v]) => [k, v.size])))]);
+  }, [listFields, resource, user, JSON.stringify(Object.fromEntries(Object.entries(refLabels).map(([k, v]) => [k, v.size])))]);
 
   if (metaLoading) {
     return (
@@ -281,7 +297,12 @@ export function ResourceList() {
                 icon: navIcon(`/r/${name}`, resource.group),
                 title: `No ${plural.toLowerCase()} yet`,
                 description: canWrite ? `Add the first ${singular} to start using it elsewhere.` : `Nobody has added a ${singular} yet. Ask someone in operations to create one.`,
-                action: newButton,
+                // The header already holds the page's one primary button.
+                action: canWrite ? (
+                  <LinkButton to={`/r/${name}/new`} icon={Plus}>
+                    New {singular}
+                  </LinkButton>
+                ) : null,
               }
         }
         footer={<Pagination page={page} pageSize={pageSize} total={total} onPageChange={(next) => patch({ page: next === 1 ? null : next }, { keepPage: true })} onPageSizeChange={(size) => patch({ pageSize: size === 50 ? null : size })} />}

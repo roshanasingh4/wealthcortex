@@ -10,14 +10,14 @@ export default {
     // The Funds pages belong to the funds module; the link is listed here because modules load in name order
     // and it has to follow the existing Portfolio links.
     { group: 'Portfolio', label: 'Funds', path: '/funds' },
-    { group: 'Compliance', label: 'Filings', path: '/regulatory/filings' },
-    { group: 'Compliance', label: 'Complaints', path: '/regulatory/complaints' },
+    { group: 'Compliance', label: 'Filings', path: '/regulatory/filings', permission: 'regulatory.filings.read' },
+    { group: 'Compliance', label: 'Complaints', path: '/regulatory/complaints', permission: 'regulatory.complaints.read' },
     { group: 'Compliance', label: 'Investor disclosure statement', path: '/regulatory/disclosure' },
   ],
   routes: [
-    { path: '/regulatory/filings', element: <Filings /> },
-    { path: '/regulatory/filings/:id', element: <Filing /> },
-    { path: '/regulatory/complaints', element: <Complaints /> },
+    { path: '/regulatory/filings', element: <Filings />, permission: 'regulatory.filings.read', title: 'Filings' },
+    { path: '/regulatory/filings/:id', element: <Filing />, permission: 'regulatory.filings.read', title: 'Filings' },
+    { path: '/regulatory/complaints', element: <Complaints />, permission: 'regulatory.complaints.read', title: 'Complaints' },
     { path: '/regulatory/disclosure', element: <Disclosure /> },
   ],
 };

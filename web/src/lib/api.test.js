@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api, download, fieldErrors, getToken, lookup, qs, setToken, setUnauthorizedHandler } from './api.js';
+import { ApiError, api, clearToken, download, fieldErrors, getToken, lookup, qs, setToken, setUnauthorizedHandler } from './api.js';
 import { jsonResponse } from '../test/helpers.jsx';
 
 let restore;
@@ -116,6 +116,52 @@ describe('error mapping', () => {
     stubFetch(jsonResponse({ error: { code: 'unauthorized', message: 'Wrong password' } }, 401));
     const error = await api.post('/auth/login', { login: 'a', password: 'b' }).catch((e) => e);
     expect(error.status).toBe(401);
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe('session token storage', () => {
+  it('keeps the token in memory and this tab\'s sessionStorage, never in localStorage', () => {
+    setToken('tok-2');
+    expect(getToken()).toBe('tok-2');
+    expect(window.sessionStorage.getItem('wc_token')).toBe('tok-2');
+    expect(window.localStorage.getItem('wc_token')).toBeNull();
+    clearToken();
+    expect(getToken()).toBeNull();
+    expect(window.sessionStorage.getItem('wc_token')).toBeNull();
+  });
+
+  it('still works for this page when storage refuses writes', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    setToken('tok-3');
+    expect(getToken()).toBe('tok-3');
+    spy.mockRestore();
+    clearToken();
+  });
+
+  it('restores from sessionStorage after a reload and removes a token an older build left in localStorage', async () => {
+    window.sessionStorage.setItem('wc_token', 'tab-token');
+    window.localStorage.setItem('wc_token', 'old-shared-token');
+    vi.resetModules();
+    const fresh = await import('./api.js');
+    expect(fresh.getToken()).toBe('tab-token');
+    expect(window.localStorage.getItem('wc_token')).toBeNull();
+    fresh.clearToken();
+  });
+
+  it('carries Retry-After on a 429', async () => {
+    stubFetch({
+      ok: false,
+      status: 429,
+      headers: { get: (name) => (name.toLowerCase() === 'retry-after' ? '90' : 'application/json') },
+      json: async () => ({ error: { code: 'rate_limited', message: 'Too many attempts. Wait a few minutes and try again' } }),
+    });
+    const error = await api.post('/auth/login', { login: 'a', password: 'b' }).catch((e) => e);
+    expect(error.status).toBe(429);
+    expect(error.code).toBe('rate_limited');
+    expect(error.retryAfter).toBe(90);
     expect(unauthorized).not.toHaveBeenCalled();
   });
 });

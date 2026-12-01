@@ -66,6 +66,7 @@ import {
   compactNumber,
   seriesColor,
   useToast,
+  NoAccess,
 } from '../ui';
 import { Patterns } from './StyleGuidePatterns.jsx';
 import './styleguide.css';
@@ -329,7 +330,7 @@ function Forms() {
         name="Field and inputs"
         imports="Field, TextInput, NumberInput, DateInput, Select, Textarea, FormGrid"
         compare
-        note="Every control is controlled and calls onChange with the value. Field supplies the label, the help line and the error, and wires them to the control."
+        note="Every control is controlled and calls onChange with the value. Field supplies the label, the help line and the error, and wires them to the control. `helpTip` is the longer explanation: a small ? beside the label (Registered on)."
         code={`<FormGrid columns={2}>\n  <Field label="Code" required error={errors.code}>\n    <TextInput value={v.code} onChange={set('code')} />\n  </Field>\n  <Field label="Brokerage rate" help="Percent of trade value">\n    <NumberInput value={v.rate} onChange={set('rate')} />\n  </Field>\n  <Field label="Notes" span="full"><Textarea value={v.notes} onChange={set('notes')} /></Field>\n</FormGrid>`}
         wide
       >
@@ -343,7 +344,7 @@ function Forms() {
           <Field label="Brokerage rate" error="Enter a rate between 0 and 5.">
             <NumberInput value={v.rate} onChange={set('rate')} />
           </Field>
-          <Field label="Registered on">
+          <Field label="Registered on" helpTip="The date on the broker's registration certificate. Trades before it are refused.">
             <DateInput value={v.date} onChange={set('date')} />
           </Field>
           <Field label="Kind">
@@ -512,11 +513,11 @@ function Structure() {
           </div>
         </div>
       </Demo>
-      <Demo name="MetricCard and MetricRow" imports="MetricRow, MetricCard, Delta" compare plain note="Rows of three to five at the top of dashboards and detail pages. `delta` shows as a coloured chip with an arrow. Stat and StatRow are the old names and still work." code={`<MetricRow>\n  <MetricCard label="Net value" icon={Wallet} value={formatMoney(v, { currency: 'INR', decimals: 0 })} delta="+1.45%" hint="since 31 Oct 2026" />\n  <MetricCard label="Unrealized gain" value="+22,29,53,774" signValue={gain} delta={<Delta value="16.66" />} hint="on cost" />\n  <MetricCard label="Open breaks" value="6" delta="-2" deltaTone="positive" hint="since yesterday" />\n  <MetricCard label="Cash" value="…" loading />\n</MetricRow>`} wide>
+      <Demo name="MetricCard and MetricRow" imports="MetricRow, MetricCard, Delta" compare plain note="Rows of three to five at the top of dashboards and detail pages. `delta` shows as a coloured chip with an arrow; `tone` colours a value that is a state (open breaks), `signValue` one that is a gain or a loss. Stat and StatRow are the old names and still work." code={`<MetricRow>\n  <MetricCard label="Net value" icon={Wallet} value={formatMoney(v, { currency: 'INR', decimals: 0 })} delta="+1.45%" hint="since 31 Oct 2026" />\n  <MetricCard label="Unrealized gain" value="+22,29,53,774" signValue={gain} delta={<Delta value="16.66" />} hint="on cost" />\n  <MetricCard label="Open breaks" value="6" tone="negative" delta="-2" deltaTone="positive" hint="since yesterday" />\n  <MetricCard label="Cash" value="…" loading />\n</MetricRow>`} wide>
         <MetricRow>
           <MetricCard label="Net value" icon={Wallet} value="₹1,66,19,35,738" delta="+1.45%" hint="since 31 Oct 2026" />
           <MetricCard label="Unrealized gain" value="+22,29,53,774" signValue="1" delta={<Delta value="16.66" />} hint="on cost" />
-          <MetricCard label="Open breaks" value="6" delta="-2" deltaTone="positive" hint="since yesterday" />
+          <MetricCard label="Open breaks" value="6" tone="negative" delta="-2" deltaTone="positive" hint="since yesterday" />
           <MetricCard label="Cash" loading />
         </MetricRow>
       </Demo>
@@ -728,6 +729,15 @@ function Feedback() {
         <div className="sg-two">
           <EmptyState icon={FileSpreadsheet} title="No import batches yet" description="Upload a custodian or bank file to start." action={<Button variant="primary" icon={Upload}>Import data</Button>} />
           <ErrorState error="Could not reach the server. Check your connection and try again." onRetry={() => {}} />
+        </div>
+      </Demo>
+      <Demo name="NoAccess and a button the user may not use" imports="NoAccess, Button" compare plain note="The answer to a 403: a lock, one title, the reason. Not an error, so no red and no retry; ErrorState draws it by itself when the error is a 403. An action the user may not take stays in place, inert and focusable, and says why in a tooltip (`disabledReason`; the reason comes from `usePermission` in lib/permissions.js)." code={`<NoAccess reason="Only compliance and administrators can open this page." />\n<Button icon={Play} disabledReason={permission.reason}>Run day</Button>`} wide>
+        <div className="sg-two">
+          <NoAccess reason="Only compliance and administrators can open this page." />
+          <Row>
+            <Button icon={RefreshCw} disabledReason="Only operations and administrators can do this.">Check alerts now</Button>
+            <Button variant="primary" disabledReason="This covers every client, and your access is limited to some of them.">Run day</Button>
+          </Row>
         </div>
       </Demo>
       <Demo name="Skeleton and Spinner" imports="Skeleton, SkeletonText, SkeletonTable, Spinner" compare plain note="Skeletons take the shape of what is loading. Use the Spinner only for short waits with nothing to draw (a button, a search)." code={`<Skeleton width={160} height={24} />  <SkeletonText lines={3} />  <SkeletonTable rows={4} columns={4} />\n<Spinner label="Checking your session" />`} wide>

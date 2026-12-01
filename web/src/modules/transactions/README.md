@@ -21,7 +21,8 @@ Import from `../transactions/index.jsx` (the portfolio and accounting modules do
 | `TransactionList` | The search table; `accountId` fixes it to one account. |
 | `ReverseDialog` | Reason, consequence and `POST /api/transactions/:id/reverse`. Props `txn`, `open`, `onClose`, `onDone`. |
 | `financialYear`, `fyLabel`, `fyStartYear`, `presetRange`, `lookbackRange`, `addDays`, `addMonths`, `daysBetween`, `RANGE_PRESETS` | Date helpers on `'YYYY-MM-DD'` strings. The Indian financial year runs 1 April to 31 March. |
-| `toCsv(columns, rows, extraLines?)`, `saveCsv(filename, text)` | Client-side CSV. |
+| `toCsv(columns, rows, extraLines?)`, `saveCsv(filename, text)` | Client-side CSV. Every cell is neutralised against spreadsheet formulas (`safeCell`). |
+| `safeCell(value)`, `toTsv(lines)` | The neutralising itself, and tab-separated text for the clipboard built with it. |
 
 Pickers work inside a `Field`, and inside a `FilterChip` on a list page (see the transaction
 list); give them an `aria-label` when there is no `Field` label. `DateRange` goes straight into

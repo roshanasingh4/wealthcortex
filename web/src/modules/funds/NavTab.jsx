@@ -13,6 +13,34 @@ import { formatNav, formatUnits, NAV_COMPUTE_ROLES, NAV_PUBLISH_ROLES, NAV_STATU
 const keyOf = (code) => code || 'nav';
 const shortDate = (d) => formatDate(d).replace(/^\d+ /, '');
 
+/**
+ * The value axis for a NAV line: the lowest and highest NAV plotted with a tenth of their
+ * spread above and below (at least half a percent of the NAV, so a flat line is not drawn
+ * along an edge), on round numbers. The line then never touches the top or the bottom of
+ * the plot. Returns ['auto', 'auto'] when there is nothing to measure.
+ */
+export function headroom(points, keys) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const point of points || []) {
+    for (const key of keys) {
+      const v = point[key];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        if (v < low) low = v;
+        if (v > high) high = v;
+      }
+    }
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return ['auto', 'auto'];
+  const pad = Math.max((high - low) * 0.1, Math.abs(high) * 0.005, 0.01);
+  // Round outwards to a step that suits the size of the spread: 0.01, 0.05, 0.1, 0.5, 1, 5...
+  const rough = (high - low + 2 * pad) / 4;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = rough / power >= 5 ? 5 * power : rough / power >= 2 ? 2 * power : power;
+  const fix = (n) => Number(n.toFixed(6));
+  return [fix(Math.max(0, Math.floor((low - pad) / step) * step)), fix(Math.ceil((high + pad) / step) * step)];
+}
+
 /** Published NAV per unit over time. `rows` is [{ date, class_code, nav_per_unit }] from GET /funds/:id/nav-series. Put it in a Card. */
 export function NavChart({ rows, loading = false, height = 248 }) {
   const classes = [...new Set((rows || []).map((r) => r.class_code ?? ''))];
@@ -28,6 +56,7 @@ export function NavChart({ rows, loading = false, height = 248 }) {
   // The chart measures itself with ResizeObserver; without it (tests) the table tells the story.
   if (typeof ResizeObserver === 'undefined') return null;
   const t = chartTheme();
+  const navDomain = headroom(data, classes.map(keyOf));
   const nameOf = (code) => (code ? `Class ${code}` : 'NAV per unit');
   return (
     <ChartFrame
@@ -39,7 +68,7 @@ export function NavChart({ rows, loading = false, height = 248 }) {
       <AreaChart data={data} margin={t.margin}>
         <CartesianGrid {...t.grid} />
         <XAxis dataKey="date" {...t.xAxis} tickFormatter={shortDate} minTickGap={48} />
-        <YAxis {...t.yAxis} domain={['auto', 'auto']} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })} />
+        <YAxis {...t.yAxis} domain={navDomain} tickFormatter={(v) => formatQty(String(v), { maxDecimals: 2 })} />
         <ChartHover {...t.tooltip} content={<ChartTooltip labelFormatter={(d) => formatDate(d)} valueFormatter={(_v, key, item) => formatNav(item.payload.exact[key])} />} />
         {classes.map((code, i) => (
           <Area key={code} dataKey={keyOf(code)} name={nameOf(code)} {...t.area(i)} fillOpacity={classes.length > 1 ? 0 : 0.08} connectNulls />

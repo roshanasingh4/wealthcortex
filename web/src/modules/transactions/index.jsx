@@ -15,12 +15,12 @@ export { LedgerTable, ledgerCsv, formatByType } from './LedgerTable.jsx';
 export { ReverseDialog } from './ReverseDialog.jsx';
 export { TransactionList } from './TransactionList.jsx';
 export { financialYear, fyLabel, fyStartYear, presetRange, lookbackRange, addDays, addMonths, daysBetween, RANGE_PRESETS } from './lib/dates.js';
-export { toCsv, saveCsv } from './lib/csv.js';
+export { toCsv, saveCsv, safeCell, toTsv } from './lib/csv.js';
 
 registerAccountTab({
   key: 'transactions',
   label: 'Transactions',
-  order: 210,
+  order: 12,
   render: ({ account }) => <TransactionList accountId={account.id} />,
 });
 

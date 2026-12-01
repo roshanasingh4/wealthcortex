@@ -11,7 +11,7 @@ export { PerformanceChart } from './PerformanceChart.jsx';
 registerAccountTab({
   key: 'performance',
   label: 'Performance',
-  order: 300,
+  order: 13,
   render: ({ account }) => <AccountPerformance accountId={account.id} />,
 });
 

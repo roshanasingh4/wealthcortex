@@ -425,6 +425,8 @@ function deltaTone(delta, tone) {
   return 'neutral';
 }
 
+const VALUE_TONES = new Set(['positive', 'negative', 'warning', 'info', 'muted']);
+
 /**
  * One headline figure in a card. Place three to five in a <MetricRow>.
  *
@@ -438,6 +440,9 @@ function deltaTone(delta, tone) {
  * hint       a quiet line beside the chip or under the value
  * icon       a lucide icon in the corner
  * signValue  colours the value itself by the sign of this number (gains and losses only)
+ * tone       colours the value when it is a state and not a gain or loss: 'positive' |
+ *            'negative' | 'warning' | 'info' | 'muted' (3 breaches in red, 0 in the usual
+ *            colour: tone={n ? 'negative' : undefined}). `signValue` wins when both are given
  * children   anything under the value and above the hint line: a ProgressBar, a
  *            StackedBar, a sparkline (it does not take the value's large type)
  * to         makes the whole card a link
@@ -447,7 +452,7 @@ function deltaTone(delta, tone) {
  *            loaded card. It includes the line under the value when `hint` or `delta` is
  *            already known, or when you pass `loadingFoot` (so nothing moves on arrival)
  */
-export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: Icon, signValue, to, onClick, selected = false, loading = false, loadingFoot, size = 'md', className, children }) {
+export function MetricCard({ label, value, delta, deltaTone: tone, tone: valueTone, hint, icon: Icon, signValue, to, onClick, selected = false, loading = false, loadingFoot, size = 'md', className, children }) {
   const resolved = deltaTone(delta, tone);
   const Arrow = resolved === 'positive' ? ArrowUpRight : resolved === 'negative' ? ArrowDownRight : Minus;
   const isText = typeof delta === 'string' || typeof delta === 'number';
@@ -462,7 +467,7 @@ export function MetricCard({ label, value, delta, deltaTone: tone, hint, icon: I
           <span className="wc-skeleton" style={{ display: 'block', width: '62%', height: size === 'lg' ? 28 : 22, margin: size === 'lg' ? '4px 0' : '3px 0' }} />
         </dd>
       ) : (
-        <dd className={cx('wc-metric__value wc-stat__value', signValue !== undefined && signClass(signValue))}>{value}</dd>
+        <dd className={cx('wc-metric__value wc-stat__value', signValue !== undefined ? signClass(signValue) : VALUE_TONES.has(valueTone) && `wc-metric__value--${valueTone}`)}>{value}</dd>
       )}
       {children !== undefined && children !== null && children !== false && !loading ? <dd className="wc-metric__body">{children}</dd> : null}
       {loading && (loadingFoot ?? Boolean(hint || (delta !== undefined && delta !== null && delta !== ''))) ? (

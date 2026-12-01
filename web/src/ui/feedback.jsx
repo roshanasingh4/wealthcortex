@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, Inbox, Info, RotateCw, TriangleAlert, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Inbox, Info, LockKeyhole, RotateCw, TriangleAlert, X } from 'lucide-react';
 import { errorMessage } from '../lib/api.js';
 import { formatPct, humanize } from '../lib/format.js';
 import { Button } from './Button.jsx';
@@ -34,12 +34,41 @@ export function EmptyState({ icon: Icon = Inbox, title, description, action, com
 }
 
 /**
+ * The designed answer to "the server says no" (403): a lock, one plain title, and why.
+ * <NoAccess reason={permission.reason} />                 a page or a tab the user may not open
+ * <NoAccess title="You do not have access to the audit log" reason="…" action={<LinkButton to="/">Go to home</LinkButton>} />
+ * It is not an error: nothing failed and trying again will not help, so there is no retry.
+ * ErrorState draws this by itself for a 403, so a table or a page that passes its query
+ * error along needs no special case.
+ */
+export function NoAccess({ title = 'You do not have access to this', reason, action, compact = false, className }) {
+  const why = reason ? (/[.!?]$/.test(reason) ? reason : `${reason}.`) : 'Your role does not allow it.';
+  return (
+    <div className={cx('wc-empty wc-empty--noaccess', compact && 'wc-empty--compact', className)} role="status">
+      <LockKeyhole className="wc-empty__icon" size={compact ? 24 : 32} strokeWidth={1.25} aria-hidden="true" />
+      <p className="wc-empty__title">{title}</p>
+      <p className="wc-empty__text">
+        {why}
+        {/administrator/i.test(why) ? '' : ' Ask an administrator if you need it.'}
+      </p>
+      {action ? <div className="wc-empty__action">{action}</div> : null}
+    </div>
+  );
+}
+
+/**
  * Says what went wrong and offers the way out.
  * <ErrorState error={query.error} onRetry={query.refetch} />
  * `error` may be an ApiError, an Error or a string. `title` overrides the heading.
+ * A 403 is not a failure: it is drawn as <NoAccess> with the server's reason and no retry.
+ * A 404 gets no retry either: the record is gone, and asking again will not bring it back.
  */
 export function ErrorState({ error, title = 'This could not be loaded', onRetry, compact = false, className }) {
+  if (error && typeof error === 'object' && error.status === 403) {
+    return <NoAccess reason={errorMessage(error)} compact={compact} className={className} />;
+  }
   const message = typeof error === 'string' ? error : errorMessage(error);
+  if (error && typeof error === 'object' && error.status === 404) onRetry = undefined;
   return (
     <div className={cx('wc-empty wc-empty--error', compact && 'wc-empty--compact', className)} role="alert">
       <CircleAlert className="wc-empty__icon" size={compact ? 24 : 32} strokeWidth={1.25} aria-hidden="true" />
@@ -58,7 +87,7 @@ export function ErrorState({ error, title = 'This could not be loaded', onRetry,
 
 // Status → tone. The mapping is the one in docs/design.md; add a status here rather
 // than passing `tone` at every call site.
-const TONES = {
+export const STATUS_TONES = {
   // positive: finished and good
   active: 'positive',
   approved: 'positive',
@@ -75,6 +104,10 @@ const TONES = {
   resolved: 'positive',
   success: 'positive',
   open: 'positive',
+  allotted: 'positive',
+  filed: 'positive',
+  valid: 'positive',
+  orders_created: 'positive',
   // warning: waiting on someone
   pending: 'warning',
   draft: 'warning',
@@ -87,6 +120,12 @@ const TONES = {
   partial: 'warning',
   paused: 'warning',
   due: 'warning',
+  // Announced or keyed in, with the next step still to come: a distribution declared but not
+  // paid, a deal entered but not allocated, a file uploaded but not checked.
+  declared: 'warning',
+  entered: 'warning',
+  uploaded: 'warning',
+  not_started: 'warning',
   // negative: went wrong
   rejected: 'negative',
   failed: 'negative',
@@ -95,6 +134,9 @@ const TONES = {
   unmatched: 'negative',
   breached: 'negative',
   locked: 'negative',
+  // Stopped by a check and waiting for someone to clear it (an order that failed its checks).
+  blocked: 'negative',
+  expired: 'negative',
   // neutral: over, with no judgement
   closed: 'neutral',
   cancelled: 'neutral',
@@ -105,6 +147,9 @@ const TONES = {
   inactive: 'neutral',
   suspended: 'neutral',
   archived: 'neutral',
+  deleted: 'neutral',
+  discarded: 'neutral',
+  explained: 'neutral',
   // info: in motion
   running: 'info',
   sent: 'info',
@@ -114,6 +159,10 @@ const TONES = {
   in_progress: 'info',
   validated: 'info',
   acknowledged: 'info',
+  // Part of the way through a flow that is moving by itself or is in someone's hands.
+  allocated: 'info',
+  reviewed: 'info',
+  posting: 'info',
 };
 
 // The first version's tone names, still accepted, and the class each tone used to carry.
@@ -123,7 +172,7 @@ const LEGACY_CLASS = { warning: 'pending', positive: 'good', negative: 'bad', ne
 /** The tone a status maps to: 'positive' | 'warning' | 'negative' | 'neutral' | 'info'. */
 export function statusTone(status) {
   if (status === null || status === undefined) return 'neutral';
-  return TONES[String(status).toLowerCase().replace(/[\s-]+/g, '_')] || 'neutral';
+  return STATUS_TONES[String(status).toLowerCase().replace(/[\s-]+/g, '_')] || 'neutral';
 }
 
 /**
@@ -310,9 +359,10 @@ export function Banner({ tone = 'info', title, children, actions, icon, onDismis
  * <ProgressBar value={7} max={12} label="Steps complete" showValue />
  * tone: 'accent' (default) | 'positive' | 'warning' | 'negative' | 'neutral'. size: 'md' | 'sm'.
  * `hideLabel` draws the bare bar (in a table cell, under a metric): the label is still its
- * accessible name.
+ * accessible name. `aria-label` names a bar that has no label to show at all, or whose
+ * label is a node: <ProgressBar value={w} aria-label={`${name}: ${w}% of the portfolio`} />.
  */
-export function ProgressBar({ value = 0, max = 100, label, showValue = false, hideLabel = false, tone = 'accent', size = 'md', className }) {
+export function ProgressBar({ value = 0, max = 100, label, showValue = false, hideLabel = false, tone = 'accent', size = 'md', className, 'aria-label': ariaLabel }) {
   const total = Number(max) || 0;
   const ratio = total > 0 ? Math.max(0, Math.min(1, Number(value) / total)) : 0;
   const pct = Math.round(ratio * 100);
@@ -324,7 +374,7 @@ export function ProgressBar({ value = 0, max = 100, label, showValue = false, hi
           {showValue ? <span className="wc-progress__value">{pct}%</span> : null}
         </div>
       ) : null}
-      <div className="wc-progress__track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={typeof label === 'string' ? label : undefined}>
+      <div className="wc-progress__track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={ariaLabel || (typeof label === 'string' ? label : undefined)}>
         <span className="wc-progress__fill" style={{ width: `${pct}%` }} />
       </div>
     </div>

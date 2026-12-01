@@ -8,6 +8,8 @@
 //
 // Paths are relative to /api. Every failure is thrown as an ApiError.
 
+import { noteForbidden, resetAccess } from './access.js';
+
 const TOKEN_KEY = 'wc_token';
 const BASE = '/api';
 
@@ -18,21 +20,57 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
     this.details = Array.isArray(details) ? details : [];
+    /** Seconds the server asked us to wait (429 `Retry-After`), or null. */
+    this.retryAfter = null;
   }
 }
 
-export function getToken() {
+// The session token is held in memory and mirrored to sessionStorage, never localStorage:
+// it survives a reload of this tab, is gone when the tab or the browser closes, and is not
+// shared with other tabs (each tab signs in on its own). See "Where the session token lives"
+// in web/README.md for the trade-off.
+let memoryToken = null;
+let restored = false;
+
+function tabStore() {
   try {
-    return window.localStorage.getItem(TOKEN_KEY);
+    return window.sessionStorage;
   } catch {
     return null;
   }
 }
 
-export function setToken(token) {
+function restoreToken() {
+  restored = true;
   try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
+    // Earlier builds kept the token in localStorage; never leave one behind.
+    window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Storage is unavailable; nothing to remove.
+  }
+  try {
+    const store = tabStore();
+    memoryToken = (store && store.getItem(TOKEN_KEY)) || null;
+  } catch {
+    memoryToken = null;
+  }
+}
+
+export function getToken() {
+  if (!restored) restoreToken();
+  return memoryToken;
+}
+
+export function setToken(token) {
+  if (!restored) restoreToken();
+  // What was learnt about one session's access says nothing about the next one.
+  if (!token) resetAccess();
+  memoryToken = token || null;
+  try {
+    const store = tabStore();
+    if (!store) return;
+    if (memoryToken) store.setItem(TOKEN_KEY, memoryToken);
+    else store.removeItem(TOKEN_KEY);
   } catch {
     // Storage can be unavailable (private mode); the session then lasts until reload.
   }
@@ -89,6 +127,7 @@ const FALLBACK_MESSAGES = {
   404: 'This record was not found. It may have been deleted.',
   409: 'This conflicts with an existing record. Reload and check for duplicates.',
   422: 'This breaks a business rule. Check the values and try again.',
+  429: 'Too many attempts. Wait a few minutes and try again.',
 };
 
 async function toApiError(response) {
@@ -103,7 +142,21 @@ async function toApiError(response) {
     (err && err.message) ||
     FALLBACK_MESSAGES[response.status] ||
     `The server returned an error (${response.status}). Try again; if it keeps failing, tell an administrator.`;
-  return new ApiError(response.status, (err && err.code) || 'http_error', message, err && err.details);
+  const error = new ApiError(response.status, (err && err.code) || 'http_error', message, err && err.details);
+  if (response.status === 429) error.retryAfter = retryAfterSeconds(response);
+  return error;
+}
+
+/** The `Retry-After` header as whole seconds (it may be a number of seconds or an HTTP date), or null. */
+function retryAfterSeconds(response) {
+  const raw = response.headers && response.headers.get && response.headers.get('retry-after');
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.ceil(seconds) : null;
+  const at = Date.parse(raw);
+  if (Number.isNaN(at)) return null;
+  const wait = Math.ceil((at - Date.now()) / 1000);
+  return wait > 0 ? wait : null;
 }
 
 async function send(method, path, { params, body, signal } = {}) {
@@ -134,6 +187,7 @@ async function send(method, path, { params, body, signal } = {}) {
       clearToken();
       onUnauthorized();
     }
+    if (response.status === 403) noteForbidden(error.message);
     throw error;
   }
   return response;

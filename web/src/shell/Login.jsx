@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
 import { safeReturnPath } from '../lib/returnTo.js';
@@ -9,6 +9,16 @@ import { Field } from '../ui/Field.jsx';
 import { TextInput } from '../ui/inputs.jsx';
 import { Logo } from './Logo.jsx';
 import './login.css';
+
+/** "45 seconds", "1 minute", "3 minutes": how long is left of a wait, rounded up to whole minutes above one. */
+export function waitText(seconds) {
+  if (seconds <= 60) return seconds === 1 ? '1 second' : `${seconds} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} minutes`;
+}
+
+// When the server limits attempts without saying for how long.
+const DEFAULT_WAIT_SECONDS = 60;
 
 /**
  * The sign-in page: one centred card on a quiet dotted ground. After signing in the user
@@ -22,6 +32,23 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Rate limited (429): the moment the server will listen again, and a clock to count down to it.
+  const [retryAt, setRetryAt] = useState(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [announced, setAnnounced] = useState('');
+
+  useEffect(() => {
+    if (retryAt === null) return undefined;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= retryAt) setRetryAt(null);
+    };
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [retryAt]);
+
+  const waiting = retryAt !== null && retryAt > now ? Math.ceil((retryAt - now) / 1000) : 0;
 
   const returning = Boolean(searchParams.get('return_to')) && safeReturnPath(searchParams.get('return_to'), '') !== '';
 
@@ -33,6 +60,7 @@ export function Login() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (waiting) return;
     if (!name.trim() || !password) {
       setError('Enter both your login and your password.');
       return;
@@ -42,8 +70,19 @@ export function Login() {
     try {
       await login(name.trim(), password);
     } catch (err) {
-      if (err && err.status === 401) setError('That login and password do not match. Check both and try again.');
-      else setError((err && err.message) || 'Could not sign in. Try again.');
+      if (err && err.status === 429) {
+        const started = Date.now();
+        setNow(started);
+        const wait = err.retryAfter || DEFAULT_WAIT_SECONDS;
+        setRetryAt(started + wait * 1000);
+        // Read out once; the visible countdown below is not announced every second.
+        setAnnounced(`Too many attempts. Try again in ${waitText(wait)}.`);
+        setError('');
+      } else {
+        // Every refusal reads the same on purpose (unknown login, wrong password, locked): show what the server says.
+        const message = (err && err.message) || 'Could not sign in. Try again.';
+        setError(/[.!?]$/.test(message) ? message : `${message}.`);
+      }
       setBusy(false);
     }
   };
@@ -57,14 +96,21 @@ export function Login() {
           <p>{returning ? 'Sign in again and you will be back on the page you were on.' : 'Portfolio accounting for managers, advisors and family offices.'}</p>
         </div>
         <form onSubmit={submit} noValidate className="wc-login__form">
-          {error ? <Banner tone="error">{error}</Banner> : null}
+          {waiting ? (
+            <Banner tone="warning" role="alert">
+              <span className="visually-hidden">{announced}</span>
+              <span aria-hidden="true">Too many attempts. Try again in {waitText(waiting)}.</span>
+            </Banner>
+          ) : error ? (
+            <Banner tone="error">{error}</Banner>
+          ) : null}
           <Field label="Login">
             <TextInput value={name} onChange={setName} autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus />
           </Field>
           <Field label="Password">
             <TextInput type="password" value={password} onChange={setPassword} autoComplete="current-password" />
           </Field>
-          <Button type="submit" variant="primary" busy={busy} className="wc-login__submit">
+          <Button type="submit" variant="primary" busy={busy} disabled={Boolean(waiting)} className="wc-login__submit">
             Sign in
           </Button>
         </form>

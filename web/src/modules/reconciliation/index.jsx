@@ -5,7 +5,7 @@ import { Reconciliation } from './Reconciliation.jsx';
 export default {
   nav: [{ group: 'Operations', label: 'Reconciliation', path: '/reconciliation', order: 5 }],
   routes: [
-    { path: '/reconciliation', element: <Reconciliation /> },
-    { path: '/reconciliation/:id', element: <ReconRun /> },
+    { path: '/reconciliation', element: <Reconciliation />, permission: 'recon.read', title: 'Reconciliation' },
+    { path: '/reconciliation/:id', element: <ReconRun />, permission: 'recon.read', title: 'Reconciliation' },
   ],
 };

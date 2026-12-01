@@ -91,3 +91,34 @@ describe('the navigation the modules declare', () => {
     expect(groups.Reports[0]).toBe('Report catalogue');
   });
 });
+
+describe('links that need a permission', () => {
+  const moduleNav = [
+    { group: 'Reports', label: 'Report catalogue', path: '/reports' },
+    { group: 'Reports', label: 'Report schedules', path: '/reports/schedules', permission: 'reports.schedules' },
+    { group: 'Administration', label: 'Audit log', path: '/admin/audit-log', permission: 'admin.auditLog' },
+    { group: 'Administration', label: 'Security events', path: '/admin/security-events', permission: 'admin.securityEvents' },
+    { group: 'Administration', label: 'Jobs', path: '/admin/jobs', permission: 'admin.jobs' },
+  ];
+  const labels = (user) => buildNav(moduleNav, [], user).flatMap((g) => g.links.map((l) => l.label));
+
+  it('are left out for roles the server would refuse, and kept for the rest', () => {
+    expect(labels({ roles: ['viewer'] })).toEqual(['Report catalogue', 'Jobs']);
+    expect(labels({ roles: ['relationship_manager'] })).toEqual(['Report catalogue', 'Jobs']);
+    expect(labels({ roles: ['compliance'] })).toEqual(['Report catalogue', 'Audit log', 'Security events', 'Jobs']);
+    expect(labels({ roles: ['operations'] })).toEqual(['Report catalogue', 'Report schedules', 'Jobs']);
+    expect(labels({ roles: ['admin'] })).toHaveLength(5);
+    // Without a user (the tests above, the style guide) nothing is filtered.
+    expect(labels(undefined)).toHaveLength(5);
+  });
+
+  it('every permission named by a module link or route exists', async () => {
+    const { ACTIONS } = await import('../lib/permissions.js');
+    const { getModuleRoutes } = await import('./modules.js');
+    const named = [...getModuleNav(), ...getModuleRoutes()].map((item) => item.permission).filter(Boolean);
+    expect(named.length).toBeGreaterThan(5);
+    for (const permission of named) expect(ACTIONS, permission).toHaveProperty(permission);
+    // The new screen is registered, with its guard.
+    expect(getModuleRoutes().find((route) => route.path === '/admin/security-events')).toMatchObject({ permission: 'admin.securityEvents' });
+  });
+});

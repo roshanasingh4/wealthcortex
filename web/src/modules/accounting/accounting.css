@@ -22,3 +22,27 @@
   font-size: var(--fs-12);
   font-variant-numeric: tabular-nums;
 }
+
+/* Two facts in one cell of a book: the main one, and a quieter line under it. */
+.accounting-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 0;
+  line-height: 1.3;
+}
+
+.accounting-stack > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounting-stack__sub {
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+.accounting-stack__sub.mono {
+  font-size: var(--fs-11);
+}

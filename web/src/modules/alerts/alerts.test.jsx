@@ -213,7 +213,11 @@ describe('alerts page', () => {
     render(<Providers route="/alerts" user={{ id: 9, login: 'view', name: 'Viewer', roles: ['viewer'] }}><Alerts /></Providers>);
     await screen.findByRole('region', { name: 'Concentration' });
     expect(screen.queryByRole('button', { name: /Acknowledge/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Check alerts now' })).not.toBeInTheDocument();
+    // Checking alerts is for operations and administrators: the button stays, inert, and says so.
+    const check = screen.getByRole('button', { name: 'Check alerts now' });
+    expect(check).toHaveAttribute('aria-disabled', 'true');
+    expect(check).toHaveAttribute('aria-description', 'Only operations and administrators can do this.');
+    await userEvent.click(check);
   });
 
   it('history lists closed alerts with who handled them', async () => {

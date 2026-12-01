@@ -4,15 +4,18 @@ import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { Banner, Button, Card, CardBody, CardFooter, CardHeader, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, useToast } from '../ui';
+import { Banner, Button, Card, CardBody, CardFooter, CardHeader, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, SkeletonText, useToast } from '../ui';
 import { initialValues, ResourceControl, toPayload } from './ResourceForm.jsx';
+import { fetchFullRow, isSensitive, maskedValueErrors, SensitiveValue, withoutUnchangedSensitive } from './sensitive.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
 
 const trimDecimal = (v) => formatQty(v, { maxDecimals: 8 });
 
-function columnFor(field) {
+function columnFor(field, { resource, canReveal } = {}) {
   const column = { key: field.name, label: field.label || field.name };
+  // Masked in every list: drawn as the mask, with Reveal for users the record route answers in full.
+  if (isSensitive(field)) return { ...column, render: (row) => <SensitiveValue resource={resource} id={row.id} field={field} value={row[field.name]} canReveal={canReveal} /> };
   switch (field.type) {
     case 'integer':
       return { ...column, align: 'right', format: (v) => formatQty(v, { maxDecimals: 0 }) };
@@ -81,7 +84,9 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resource, fieldNames && fieldNames.join(','), parentKeys.join(',')]);
 
-  const [editing, setEditing] = useState(null); // null | { row: null | object }
+  // null | { row: null | object, loading?: true, loadError?: string }. `row` is the full record
+  // (GET /<resource>/:id), never the list row: lists mask identifiers and hide dates of birth.
+  const [editing, setEditing] = useState(null);
   const [values, setValues] = useState({});
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState('');
@@ -96,11 +101,29 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
     if (onChanged) onChanged();
   };
 
-  const open = (row) => {
-    setValues(initialValues(fields, row));
+  const openNew = () => {
+    setValues(initialValues(fields, null));
     setErrors({});
     setFormError('');
-    setEditing({ row });
+    setEditing({ row: null });
+  };
+
+  // Edit: the form is filled from the record itself, fetched now. A list row may hold masked
+  // identifiers and a hidden date of birth, and is also older than what is in the database.
+  const open = async (listRow) => {
+    if (!listRow) return openNew();
+    setErrors({});
+    setFormError('');
+    setEditing({ row: listRow, loading: true });
+    try {
+      const full = await fetchFullRow(name, listRow.id);
+      setValues(initialValues(fields, full));
+      // Keep the labels the list joined on (reference names), which the record route may not send.
+      setEditing((current) => (current && current.row && current.row.id === listRow.id ? { row: { ...listRow, ...full } } : current));
+    } catch (error) {
+      setEditing((current) => (current && current.row && current.row.id === listRow.id ? { row: listRow, loadError: errorMessage(error) } : current));
+    }
+    return undefined;
   };
 
   const save = useMutation({
@@ -133,7 +156,11 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
 
   const submit = (e) => {
     e.preventDefault();
-    const { body, errors: found } = toPayload(fields, values);
+    if (editing.loading || editing.loadError) return;
+    const { body: raw, errors: found } = toPayload(fields, values);
+    // Sensitive fields the user did not touch are left out of an update altogether.
+    const body = withoutUnchangedSensitive(fields, raw, editing.row);
+    Object.assign(found, maskedValueErrors(fields, body));
     if (Object.keys(found).length) {
       setErrors(found);
       setFormError('');
@@ -144,7 +171,7 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
     save.mutate(body);
   };
 
-  const columns = fields.map(columnFor);
+  const columns = fields.map((field) => columnFor(field, { resource: name, canReveal: canWrite }));
   const actionsFor =
     canWrite || rowActions
       ? (row) => (
@@ -163,7 +190,7 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
   const formId = `wc-child-${name}`;
   const heading = title || resource?.labelPlural || name;
   const addButton = canWrite ? (
-    <Button size="sm" icon={Plus} onClick={() => open(null)}>
+    <Button size="sm" icon={Plus} onClick={openNew}>
       Add {label}
     </Button>
   ) : null;
@@ -213,7 +240,7 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
             <Button variant="ghost" onClick={() => setEditing(null)} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button type="submit" form={formId} variant="primary" busy={save.isPending}>
+            <Button type="submit" form={formId} variant="primary" busy={save.isPending} disabled={Boolean(editing?.loading || editing?.loadError)}>
               {editing?.row ? `Save ${label}` : `Add ${label}`}
             </Button>
           </>
@@ -225,28 +252,41 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
               {formError}
             </Banner>
           ) : null}
-          <FormGrid columns={2}>
-            {fields
-              .filter((f) => !(f.readOnly && !editing?.row))
-              .map((field) => (
-                <Field
-                  key={field.name}
-                  label={field.type === 'boolean' ? null : field.label || field.name}
-                  required={Boolean(field.required) && field.type !== 'boolean'}
-                  help={field.help}
-                  error={errors[field.name]}
-                  span={field.type === 'textarea' ? 'full' : undefined}
-                >
-                  <ResourceControl
-                    field={field}
-                    value={values[field.name]}
-                    onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
-                    disabled={Boolean(field.readOnly) || save.isPending}
-                    refLabel={editing?.row && String(editing.row[field.name]) === String(values[field.name]) ? refLabel(editing.row, field) : undefined}
-                  />
-                </Field>
-              ))}
-          </FormGrid>
+          {editing?.loading ? (
+            <div role="status">
+              <span className="visually-hidden">Loading {label}</span>
+              <SkeletonText lines={4} />
+            </div>
+          ) : null}
+          {editing?.loadError ? (
+            <Banner tone="error" title={`This ${label} could not be loaded.`} actions={<Button size="sm" onClick={() => open(editing.row)}>Try again</Button>}>
+              {editing.loadError}
+            </Banner>
+          ) : null}
+          {editing?.loading || editing?.loadError ? null : (
+            <FormGrid columns={2}>
+              {fields
+                .filter((f) => !(f.readOnly && !editing?.row))
+                .map((field) => (
+                  <Field
+                    key={field.name}
+                    label={field.type === 'boolean' ? null : field.label || field.name}
+                    required={Boolean(field.required) && field.type !== 'boolean'}
+                    help={field.help}
+                    error={errors[field.name]}
+                    span={field.type === 'textarea' ? 'full' : undefined}
+                  >
+                    <ResourceControl
+                      field={field}
+                      value={values[field.name]}
+                      onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
+                      disabled={Boolean(field.readOnly) || save.isPending}
+                      refLabel={editing?.row && String(editing.row[field.name]) === String(values[field.name]) ? refLabel(editing.row, field) : undefined}
+                    />
+                  </Field>
+                ))}
+            </FormGrid>
+          )}
         </form>
       </Dialog>
 
@@ -267,7 +307,9 @@ export function ChildTable({ resource: name, parent, rows: givenRows, onChanged,
 
 /** A short name for a row, for the accessible names of its Edit and Delete buttons. */
 function describe(row, fields) {
-  const first = fields.find((f) => f.type === 'text' && row[f.name]) || fields.find((f) => f.type === 'ref');
+  // Never a sensitive value: a bank row is "Meridian Bank", not its account number.
+  const usable = fields.filter((f) => !isSensitive(f));
+  const first = usable.find((f) => f.type === 'text' && row[f.name]) || usable.find((f) => f.type === 'ref');
   if (!first) return `#${row.id}`;
   return first.type === 'ref' ? refLabel(row, first) ?? `#${row.id}` : row[first.name];
 }

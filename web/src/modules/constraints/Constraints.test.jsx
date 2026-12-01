@@ -83,7 +83,7 @@ describe('Constraints', () => {
     render(<Providers route="/constraints/breaches" user={compliance}><Constraints tab="breaches" /></Providers>);
     expect(await screen.findByText('Alpha Industries is 15% of the portfolio; the limit is 10%')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    await user.click(screen.getByRole('button', { name: /^Approve the breach on / }));
     const dialog = await screen.findByRole('dialog');
     const confirm = within(dialog).getByRole('button', { name: 'Approve exception' });
     expect(confirm).toBeDisabled();

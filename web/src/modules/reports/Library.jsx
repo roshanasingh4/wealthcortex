@@ -8,6 +8,7 @@ import { Avatar, Badge, ConfirmDialog, DataTable, DateInput, Field, FilterBar, F
 import { exactTime, relativeTime } from '../admin/relativeTime.js';
 import { allReports, FORMAT_LABELS, formatSize, useCatalogue } from './reportApi.js';
 import './reports.css';
+import { usePermission } from '../../lib/permissions.js';
 
 const FORMAT_ICONS = { pdf: FileText, xlsx: FileSpreadsheet, csv: Table2 };
 
@@ -23,6 +24,8 @@ export function Library() {
   const [fetching, setFetching] = useState(null);
 
   const params = { code: filters.code, requested_by: filters.mine ? user?.id : undefined, from: filters.from, to: filters.to, page, pageSize };
+  // DELETE /reports/runs/:id: every role except viewer.
+  const canDelete = usePermission('reports.runs.delete');
   const runs = useQuery({ queryKey: ['reports', 'runs', params], queryFn: () => api.get('/reports/runs', params) });
   const change = (patch) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -111,7 +114,7 @@ export function Library() {
         rowActions={(row) => (
           <>
             {row.status === 'done' ? <IconButton size="sm" icon={Download} label={`Download ${row.file_name}`} disabled={fetching === row.id} onClick={() => save(row)} /> : null}
-            <IconButton size="sm" icon={Trash2} label={`Delete ${row.file_name || row.title}`} onClick={() => setAsking(row)} />
+            {canDelete.allowed ? <IconButton size="sm" icon={Trash2} label={`Delete ${row.file_name || row.title}`} onClick={() => setAsking(row)} /> : null}
           </>
         )}
         empty={filtered

@@ -551,3 +551,26 @@
     white-space: normal;
   }
 }
+
+/* Security events: the request that was refused */
+.admin-request {
+  overflow-wrap: anywhere;
+}
+
+/* Audit log: the record an entry is about, as a link when it has a page */
+.admin-record {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Approvals inbox: with a row for every pending change, a solid primary button on each is
+   heavy. Approve is a secondary button whose tick carries the positive tone. */
+.admin-approvals__approve .wc-btn__icon {
+  opacity: 1;
+  color: var(--positive);
+}
+
+.admin-approvals__approve:disabled .wc-btn__icon {
+  color: inherit;
+}

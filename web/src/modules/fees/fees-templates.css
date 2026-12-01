@@ -150,6 +150,8 @@ form.fees-editor > .fees-editor__section {
 }
 
 .fees-slabs__scroll {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
 }
 

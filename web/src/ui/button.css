@@ -52,7 +52,7 @@
   color: var(--primary-text);
 }
 
-.wc-btn--primary:hover:not(:disabled) {
+.wc-btn--primary:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--primary-hover);
   border-color: var(--primary-hover);
   color: var(--primary-text);
@@ -68,12 +68,12 @@
   border-color: var(--border-strong);
 }
 
-.wc-btn--secondary:hover:not(:disabled) {
+.wc-btn--secondary:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--bg-subtle);
   border-color: var(--text-tertiary);
 }
 
-.wc-btn--secondary:active:not(:disabled) {
+.wc-btn--secondary:active:not(:disabled, [aria-disabled='true']) {
   background: var(--bg-muted);
 }
 
@@ -82,7 +82,7 @@
   color: var(--text-secondary);
 }
 
-.wc-btn--ghost:hover:not(:disabled),
+.wc-btn--ghost:hover:not(:disabled, [aria-disabled='true']),
 .wc-btn--ghost[aria-expanded='true'] {
   background: var(--bg-muted);
   color: var(--text);
@@ -95,7 +95,7 @@
   color: var(--negative);
 }
 
-.wc-btn--danger:hover:not(:disabled) {
+.wc-btn--danger:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--negative-subtle);
   border-color: color-mix(in srgb, var(--negative) 40%, var(--border-strong));
   color: var(--negative);
@@ -107,7 +107,7 @@
   color: var(--negative-solid-text);
 }
 
-.wc-btn--danger-solid:hover:not(:disabled) {
+.wc-btn--danger-solid:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--negative-solid-hover);
   border-color: var(--negative-solid-hover);
   color: var(--negative-solid-text);

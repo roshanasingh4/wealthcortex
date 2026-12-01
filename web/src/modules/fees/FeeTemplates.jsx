@@ -4,9 +4,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { FileStack, Plus, SearchX } from 'lucide-react';
 import { api } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { formatDate } from '../../lib/format.js';
+import { formatDate, formatPct } from '../../lib/format.js';
 import { Badge, DataTable, FilterBar, FilterChip, LinkButton, PageHeader, SearchInput, StatusBadge, Tooltip } from '../../ui';
-import { FREQUENCIES, labelOf, trimNumber, VALUATION_BASES } from './util.js';
+import { FREQUENCIES, labelOf, VALUATION_BASES } from './util.js';
 import './fees-templates.css';
 
 const APPROVALS = [
@@ -17,9 +17,10 @@ const APPROVALS = [
 
 const rateRange = (row) => {
   if (row.min_rate_pct === null || row.min_rate_pct === undefined) return '';
-  const low = trimNumber(row.min_rate_pct);
-  const high = trimNumber(row.max_rate_pct);
-  return low === high ? `${low}%` : `${low}% to ${high}%`;
+  // Two decimals, like every other percentage in a table.
+  const low = formatPct(row.min_rate_pct);
+  const high = formatPct(row.max_rate_pct);
+  return low === high ? low : `${low} to ${high}`;
 };
 
 export function FeeTemplates() {

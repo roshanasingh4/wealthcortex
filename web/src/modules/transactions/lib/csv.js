@@ -1,9 +1,31 @@
 // CSV built in the browser from rows already on screen.
 
-function cell(value) {
+// Spreadsheet formula injection. Excel, LibreOffice and Google Sheets run a text cell that
+// starts with = + - @ (or a tab or carriage return) as a formula when the file is opened or
+// the text is pasted. Such cells get a leading apostrophe, which a spreadsheet shows as
+// plain text. Plain numbers ("-1250.50", "+3", "1e5") are left alone so they stay numbers.
+// The same rule as the server's exports (server/src/lib/safeCell.js).
+const PLAIN_NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+const DANGEROUS_START = /^[=+\-@\t\r\n]/;
+
+/** Text that is safe in a spreadsheet cell: a would-be formula gets a leading apostrophe. */
+export function safeCell(value) {
   if (value === null || value === undefined) return '';
   const text = String(value);
+  if (!DANGEROUS_START.test(text)) return text;
+  if (PLAIN_NUMBER.test(text.trim()) && !/^[\t\r\n]/.test(text)) return text;
+  return `'${text}`;
+}
+
+/** One CSV cell: neutralised, then quoted when it holds a comma, a quote or a line break. */
+export function cell(value) {
+  const text = safeCell(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Rows of cells as tab-separated text for the clipboard ("Copy for a spreadsheet"). */
+export function toTsv(lines) {
+  return lines.map((line) => line.map((c) => safeCell(c).replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
 }
 
 /**

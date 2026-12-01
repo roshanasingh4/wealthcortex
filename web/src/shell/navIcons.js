@@ -185,6 +185,7 @@ const PATH_ICONS = {
   '/admin/parameters': SlidersHorizontal,
   '/admin/jobs': CalendarClock,
   '/admin/audit-log': ScrollText,
+  '/admin/security-events': ShieldAlert,
   '/r/firms': Building2,
 };
 

@@ -99,7 +99,8 @@ function visibleColumns(data, options) {
  *              options={{ signed: ['gain'], totals: { label: 'Total', values: (t) => ({ gain: t.gain }) } }} />
  *
  * options
- *   columns      replace the server's columns
+ *   columns      replace the server's columns. A column may carry `title`: the full name of a
+ *                shortened heading, shown as its tooltip and read out in its place
  *   hide         column keys to leave out (for example the one the rows are grouped by)
  *   signed       column keys coloured by sign (gains and losses)
  *   format       { key: (value, row) => node } for columns that need their own wording
@@ -115,9 +116,10 @@ function visibleColumns(data, options) {
  * maxHeight      caps the scrolling area ('none' lets the table grow with the page)
  * frame          false drops the border, for a table inside a <Card flush>
  * density        'default' | 'compact'
+ * className      on the frame, for a book that tunes its own columns (see portfolio.css)
  */
-export function LedgerTable({ data, options = {}, loading = false, error = null, onRetry, onRowClick, empty, caption, maxHeight, frame = true, density = 'default' }) {
-  const frameClass = cx('transactions-ledger', !frame && 'transactions-ledger--bare', density === 'compact' && 'transactions-ledger--compact');
+export function LedgerTable({ data, options = {}, loading = false, error = null, onRetry, onRowClick, empty, caption, maxHeight, frame = true, density = 'default', className }) {
+  const frameClass = cx('transactions-ledger', !frame && 'transactions-ledger--bare', density === 'compact' && 'transactions-ledger--compact', className);
   if (error) {
     return (
       <div className={cx(frameClass, 'transactions-ledger--state')}>
@@ -200,7 +202,7 @@ export function LedgerTable({ data, options = {}, loading = false, error = null,
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.key} scope="col" className={align(c)}>
+              <th key={c.key} scope="col" className={align(c)} title={c.title || undefined} aria-label={c.title || undefined}>
                 {c.label}
               </th>
             ))}

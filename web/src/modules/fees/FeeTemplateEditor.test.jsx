@@ -103,7 +103,7 @@ describe('fee template list', () => {
     render(<Providers route="/fees/templates"><FeeTemplates /></Providers>);
     const row = (await screen.findByText('Standard')).closest('tr');
     expect(within(row).getByText('Quarterly, in arrears')).toBeInTheDocument();
-    expect(within(row).getByText('1% to 2%')).toBeInTheDocument();
+    expect(within(row).getByText('1.00% to 2.00%')).toBeInTheDocument();
     expect(within(row).getByText('Pending approval')).toBeInTheDocument();
     expect(within(row).getByText('Always')).toBeInTheDocument();
   });

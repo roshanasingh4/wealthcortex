@@ -10,8 +10,8 @@ export default {
     { group: 'Operations', label: 'Import history', path: '/imports/batches', order: 4 },
   ],
   routes: [
-    { path: '/imports', element: <ImportData /> },
-    { path: '/imports/batches', element: <ImportHistory /> },
-    { path: '/imports/batches/:id', element: <BatchDetail /> },
+    { path: '/imports', element: <ImportData />, permission: 'imports.read', title: 'Import data' },
+    { path: '/imports/batches', element: <ImportHistory />, permission: 'imports.read', title: 'Import history' },
+    { path: '/imports/batches/:id', element: <BatchDetail />, permission: 'imports.read', title: 'Import history' },
   ],
 };

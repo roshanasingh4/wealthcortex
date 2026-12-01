@@ -133,7 +133,7 @@ describe('NotesPanel', () => {
 
   it('registers a "Notes and tasks" tab on the account page', () => {
     const tab = getAccountTabs().find((t) => t.key === 'notes');
-    expect(tab).toMatchObject({ label: 'Notes and tasks', order: 300 });
+    expect(tab).toMatchObject({ label: 'Notes and tasks', order: 17 });
     mockFetch({ 'GET /api/notes': { rows: [], total: 0 }, 'GET /api/tasks': { rows: [], total: 0 } });
     render(<Providers>{tab.render({ account: { id: 5 } })}</Providers>);
     expect(within(screen.getByRole('heading', { name: 'Notes' }).closest('section')).getByRole('textbox', { name: 'New note' })).toBeInTheDocument();

@@ -5,6 +5,7 @@ import { KeyRound, LockOpen, ShieldAlert } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDateTime } from '../../lib/format.js';
+import { passwordHint } from '../../lib/passwordRule.js';
 import { Banner, Button, Checkbox, Dialog, EmptyState, ErrorState, Field, FormActions, FormSection, KeyValue, LinkButton, PageHeader, SkeletonText, TextInput, useToast } from '../../ui';
 import { AccessRules } from './AccessRules.jsx';
 import { isLocked, roleDescription, roleLabel } from './roles.js';
@@ -50,7 +51,7 @@ function ResetPassword({ user, open, onClose }) {
 
   const submit = (e) => {
     e.preventDefault();
-    if (password.length < 8) setError('Use at least 8 characters.');
+    if (!password) setError('Enter a new password.');
     else reset.mutate();
   };
 
@@ -74,7 +75,7 @@ function ResetPassword({ user, open, onClose }) {
     >
       <form id="admin-reset-password" onSubmit={submit} noValidate className="stack">
         <p>The old password stops working at once, and the user is unlocked. Tell them the new password yourself; it is not emailed.</p>
-        <Field label="New password" help="At least 8 characters." error={error}>
+        <Field label="New password" help={passwordHint(user.roles, 'their')} error={error}>
           <TextInput
             type="password"
             autoComplete="new-password"
@@ -90,7 +91,7 @@ function ResetPassword({ user, open, onClose }) {
   );
 }
 
-/** Add a user at /admin/users/new; edit one, reset the password and set access at /admin/users/:id. */
+/** Create a user at /admin/users/new; edit one, reset the password and set access at /admin/users/:id. */
 export function UserForm() {
   const { id } = useParams();
   const isNew = id === undefined;
@@ -192,7 +193,8 @@ export function UserForm() {
     if (isNew && values.login.trim().length < 3) found.login = 'Enter a login of at least 3 characters.';
     if (!values.name.trim()) found.name = 'Enter a name.';
     if (!values.roles.length) found.roles = 'Choose at least one role.';
-    if (isNew && values.password.length < 8) found.password = 'Use at least 8 characters.';
+    // Length and content are checked by the server: the rule depends on the roles chosen.
+    if (isNew && !values.password) found.password = 'Enter a password.';
     if (Object.keys(found).length) {
       setErrors(found);
       const count = Object.keys(found).length;
@@ -214,7 +216,7 @@ export function UserForm() {
   return (
     <>
       <PageHeader
-        title={isNew ? 'Add user' : row.name || row.login}
+        title={isNew ? 'New user' : row.name || row.login}
         description={row ? row.login : 'They can sign in as soon as you save.'}
         back={back}
         status={row ? <UserStatus user={row} /> : null}
@@ -251,7 +253,7 @@ export function UserForm() {
               <TextInput type="email" value={values.email} onChange={set('email')} autoComplete="off" />
             </Field>
             {isNew ? (
-              <Field label="Password" required help="At least 8 characters. Tell the user yourself; it is not emailed." error={errors.password}>
+              <Field label="Password" required help={`${passwordHint(values.roles, 'their')} Tell the user yourself; it is not emailed.`} error={errors.password}>
                 <TextInput type="password" value={values.password} onChange={set('password')} autoComplete="new-password" />
               </Field>
             ) : (
@@ -304,9 +306,11 @@ export function UserForm() {
                 <li>
                   <span className="admin-security__text">
                     <span>Reset password</span>
-                    <span>Set a new password and tell them yourself. The old one stops working at once.</span>
+                    <span>{isSelf ? 'Change your own password from the user menu, with your current password.' : 'Set a new password and tell them yourself. The old one stops working at once.'}</span>
                   </span>
-                  <Button icon={KeyRound} onClick={() => setResetting(true)}>Reset password</Button>
+                  <Button icon={KeyRound} onClick={() => setResetting(true)} disabled={isSelf} title={isSelf ? 'You cannot reset your own password here. Use Change password in the user menu.' : undefined}>
+                    Reset password
+                  </Button>
                 </li>
                 {locked ? (
                   <li>
@@ -329,7 +333,7 @@ export function UserForm() {
       <FormActions>
         <LinkButton to="/admin/users" variant="ghost">Cancel</LinkButton>
         <Button type="submit" form="admin-user-form" variant="primary" busy={save.isPending}>
-          {isNew ? 'Add user' : 'Save user'}
+          Save user
         </Button>
       </FormActions>
     </>

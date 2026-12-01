@@ -13,6 +13,7 @@ import {
 import { RuleEditor } from './RuleEditor.jsx';
 import { RULE_KINDS } from './sentence.js';
 import './constraints.css';
+import { usePermission } from '../../lib/permissions.js';
 
 const TABS = [
   { id: 'rules', label: 'Rules', path: '/constraints' },
@@ -155,6 +156,7 @@ function Breaches() {
   const queryClient = useQueryClient();
   const canDecide = hasRole(user, 'admin', 'compliance');
   const canRun = hasRole(user, 'admin', 'compliance', 'operations');
+  const reviewPermission = usePermission('constraints.review');
   const [status, setStatus] = useState('open');
   const [deciding, setDeciding] = useState(null);
   const params = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, status };
@@ -169,7 +171,7 @@ function Breaches() {
     onError: (error) => toast.error(errorMessage(error)),
   });
   const runReview = canRun ? (
-    <Button variant="primary" icon={Play} onClick={() => review.mutate()} busy={review.isPending}>
+    <Button variant="primary" icon={Play} onClick={() => review.mutate()} busy={review.isPending} disabledReason={reviewPermission.reason}>
       Run review
     </Button>
   ) : null;
@@ -225,11 +227,13 @@ function Breaches() {
         error={breaches.error}
         onRetry={breaches.refetch}
         maxHeight="none"
+        // An inbox: what to do with each breach is on show, not found by hovering.
+        actionsAlwaysVisible
         rowActions={canDecide
           ? (row) => (
               <>
-                {row.status === 'open' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'approve' })}>Approve</Button> : null}
-                {row.status !== 'resolved' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'resolve' })}>Resolve</Button> : null}
+                {row.status === 'open' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'approve' })} aria-label={`Approve the breach on ${row.account_code} as an exception`}>Approve</Button> : null}
+                {row.status !== 'resolved' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'resolve' })} aria-label={`Resolve the breach on ${row.account_code}`}>Resolve</Button> : null}
               </>
             )
           : undefined}

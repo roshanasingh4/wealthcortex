@@ -53,6 +53,31 @@ function cell(column, row) {
   return value === null || value === undefined || value === '' ? EMPTY : String(value);
 }
 
+const AUTO_TRUNCATE = 320;
+
+/**
+ * A column of free text: no `render`, no numeric or date format, not a code, not allowed to
+ * wrap, and no width of its own. These are the columns one long value can stretch.
+ */
+function isPlainText(column) {
+  if (column.render || column.wrap || column.mono || column.pin || column.width !== undefined) return false;
+  if (column.align && column.align !== 'left') return false;
+  return column.format === undefined || column.format === null;
+}
+
+/**
+ * A totals cell. A number goes through the column's format; a word (the "Total" label in
+ * whichever column it was put) is shown as it is, never as the dash a date or money format
+ * makes of text.
+ */
+function totalCell(column, value) {
+  const formatted = cell({ ...column, render: undefined }, { [column.key]: value });
+  if (typeof value === 'string' && value.trim() !== '' && (formatted === EMPTY || formatted === null || formatted === undefined || formatted === '')) return value;
+  if (typeof value === 'string' && typeof column.format === 'string' && (column.format === 'date' || column.format === 'datetime') && !/^\d{4}-\d{2}-\d{2}/.test(value)) return value;
+  if (typeof value === 'string' && typeof column.format === 'string' && NUMERIC.has(column.format) && !/^\s*[+-]?(\d|\.\d)/.test(value)) return value;
+  return formatted;
+}
+
 function keyOf(row, rowKey, index) {
   if (typeof rowKey === 'function') return rowKey(row);
   return row[rowKey] ?? index;
@@ -106,7 +131,9 @@ function groupRows(list, groupBy) {
  * scrolls sideways; give pinned columns a numeric `width` when there is more than one).
  * truncate (true, or a width in px: the cell is cut with an ellipsis at that width and
  * shows the whole text as a tooltip, so a long name does not make the table scroll
- * sideways), cellClassName ((row) => class for that row's cell).
+ * sideways; a plain text column, one with no format, render, width, mono or wrap, is cut
+ * at 320px without being asked, and `truncate: false` turns that off),
+ * cellClassName ((row) => class for that row's cell).
  * Numeric formats are right-aligned automatically.
  *
  * rowActions   (row) => node, shown at the right of a row on hover or keyboard focus;
@@ -119,7 +146,8 @@ function groupRows(list, groupBy) {
  * bulkActions  node or (selectedKeys) => node, shown in a bar while rows are selected
  * groupBy      a column key or (row) => key; rows are shown under group heading rows.
  *              `groupLabel(key, rows)` renders the heading (default: the key and a count)
- * totals       an object keyed by column key; values go through the column's format
+ * totals       an object keyed by column key; values go through the column's format, and a
+ *              word such as 'Total' is shown as it is whatever the column's format
  * footer       a node inside the frame under the table (Pagination, a note)
  * density      'default' (36px rows) | 'compact' (30px rows, for cards and side panels)
  * frame        false drops the border and radius, for a table inside a <Card flush>
@@ -203,7 +231,14 @@ export function DataTable({
   // Classes and the sticky offset shared by a column's header, body and totals cells.
   const columnClass = (column) => cx(hideClass(column), column.pin === 'left' && 'is-pinned');
   const columnStyle = (column) => (column.pin === 'left' ? { left: pinned[column.key] } : undefined);
-  const truncateAt = (column) => (column.truncate ? (typeof column.truncate === 'number' ? column.truncate : 240) : null);
+  // `truncate` given: that width (true = 240). Left out: plain text columns are cut by
+  // themselves at AUTO_TRUNCATE so that one long name or note cannot push the numbers off
+  // the side of a 1440px screen; the whole text is the tooltip. `truncate: false` opts out.
+  const truncateAt = (column) => {
+    if (column.truncate === false) return null;
+    if (column.truncate) return typeof column.truncate === 'number' ? column.truncate : 240;
+    return isPlainText(column) ? AUTO_TRUNCATE : null;
+  };
 
   const requestSort = (column) => {
     if (!onSort) return;
@@ -438,7 +473,7 @@ export function DataTable({
                 .map((column) => (
                   <div key={column.key}>
                     <dt>{column.label}</dt>
-                    <dd className={cx(column.signed && signClass(totals[column.key])) || undefined}>{cell({ ...column, render: undefined }, { [column.key]: totals[column.key] })}</dd>
+                    <dd className={cx(column.signed && signClass(totals[column.key])) || undefined}>{totalCell(column, totals[column.key])}</dd>
                   </div>
                 ))}
             </dl>
@@ -515,7 +550,7 @@ export function DataTable({
                     const cls = cx(align !== 'left' && `is-${align}`, has && column.signed && signClass(value), columnClass(column));
                     return (
                       <td key={column.key} className={cls || undefined} style={columnStyle(column)}>
-                        {has ? cell({ ...column, render: undefined }, { [column.key]: value }) : null}
+                        {has ? totalCell(column, value) : null}
                       </td>
                     );
                   })}

@@ -83,6 +83,20 @@ describe('OrderBook', () => {
     expect(screen.queryByRole('button', { name: 'Override' })).not.toBeInTheDocument();
   });
 
+  it('keeps the status counts of the whole book while a search is active', async () => {
+    // Like the server: the list's own counts follow the search, and are empty when nothing matches.
+    const fetchMock = mockFetch({ 'GET /api/orders': (url) => (/[?&]q=/.test(url) ? { rows: [], total: 0, page: 1, pageSize: 50, counts: {} } : list) });
+    render(<Providers route="/orders" user={manager}><OrderBook /></Providers>);
+    expect(await screen.findByRole('tab', { name: /Draft\s*3/ })).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search orders' }), 'zzzz');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('q=zzzz'))).toBe(true));
+    await waitFor(() => expect(screen.queryByText('Alpha Industries')).not.toBeInTheDocument());
+    expect(screen.getByRole('tab', { name: /Draft\s*3/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Filled\s*2/ })).toBeInTheDocument();
+    // The counts were asked for without the search.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('pageSize=1') && !String(url).includes('q='))).toBe(true);
+  });
+
   it('verifies the selected drafts and reports the ones that failed', async () => {
     const user = userEvent.setup();
     const fetchMock = mockFetch({

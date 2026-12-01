@@ -95,6 +95,16 @@ function useDebounced(value, ms) {
   return debounced;
 }
 
+/** Whether the (debounced, serialised) example can be worked out by the server: at least one slab, every rate a number. */
+function askable(key) {
+  try {
+    const { slabs } = JSON.parse(key);
+    return Array.isArray(slabs) && slabs.length > 0 && slabs.every((s) => /^\d+(\.\d+)?$/.test(String(s.rate_pct ?? '').trim()));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * "On ₹5,00,00,000 for 91 days this charges ₹…": worked out in the browser as the user types
  * (feeMath mirrors the server rules) and then checked against POST /api/fees/example.
@@ -111,7 +121,9 @@ export function WorkedExample({ template, slabs, valid = true, debounceMs = 500 
   const server = useQuery({
     queryKey: ['fees', 'example', key],
     queryFn: () => api.post('/fees/example', JSON.parse(key)),
-    enabled: Boolean(local),
+    // Not while a rate is still blank or half typed: the server would only answer 400. Judged on
+    // the debounced values, which are the ones that are sent.
+    enabled: Boolean(local) && askable(key),
     retry: false,
     staleTime: 60000,
   });
@@ -137,7 +149,9 @@ export function WorkedExample({ template, slabs, valid = true, debounceMs = 500 
             <div className="fees-example__total"><dt>Total</dt><dd>{formatMoney(local.total)}</dd></div>
           </dl>
           <p className="fees-example__note">
-            Fee for a year on the value, times days, divided by 365.
+            {String(template.day_basis) === 'actual'
+              ? 'Fee for a year on the value, times days, divided by the days in the year (365 in this example; 366 in a leap year).'
+              : 'Fee for a year on the value, times days, divided by 365.'}
             {assetClassOnly ? ' Uses the slabs without an asset class.' : ''}
           </p>
           {settled ? (

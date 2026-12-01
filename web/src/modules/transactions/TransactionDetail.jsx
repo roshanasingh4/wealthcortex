@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
+import { usePermission } from '../../lib/permissions.js';
 import { formatDate, formatDateTime, formatMoney, formatQty, humanize, signClass } from '../../lib/format.js';
 import { Banknote, Coins, Hash, Pencil, Receipt, Tag, Undo2 } from 'lucide-react';
 import { useFirmContext } from '../../lib/firm.jsx';
@@ -24,6 +25,7 @@ function Activity({ txnId }) {
   const rows = log.data?.rows || [];
   let body;
   if (log.isPending) body = <SkeletonText lines={3} />;
+  else if (log.error) body = <p className="muted">{log.error.status === 403 ? 'You do not have access to the audit log.' : 'The audit log could not be read.'}</p>;
   else if (!rows.length) body = <p className="muted">Nothing is recorded in the audit log for this transaction.</p>;
   else {
     body = (
@@ -58,6 +60,8 @@ function Activity({ txnId }) {
 export function TransactionDetail() {
   const { id } = useParams();
   const { user } = useAuth();
+  // The audit log is for compliance and administrators who see every client.
+  const canSeeAudit = usePermission('admin.auditLog').allowed;
   const [reversing, setReversing] = useState(false);
   const firm = useFirmContext();
   const query = useQuery({ queryKey: ['transaction', id], queryFn: () => api.get(`/transactions/${id}`) });
@@ -213,7 +217,7 @@ export function TransactionDetail() {
               { label: 'Reason for the reversal', value: txn.reversal_reason, hidden: !txn.reversal_reason },
             ]}
           />
-          {hasRole(user, 'admin', 'compliance') ? <Activity txnId={txn.id} /> : null}
+          {canSeeAudit ? <Activity txnId={txn.id} /> : null}
         </div>
       </div>
 

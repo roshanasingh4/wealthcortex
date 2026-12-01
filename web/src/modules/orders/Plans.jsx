@@ -8,6 +8,7 @@ import { CalendarClock, Pause, Pencil, Play, Plus, Repeat, SearchX } from 'lucid
 import { Badge, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, FormGrid, IconButton, NumberInput, PageHeader, RefPicker, SegmentedControl, Textarea, useToast } from '../../ui';
 import { TradeStatus } from './util.jsx';
 import './orders.css';
+import { usePermission } from '../../lib/permissions.js';
 
 const KINDS = [
   { value: 'sip', label: 'SIP' },
@@ -112,6 +113,7 @@ export function Plans() {
   const queryClient = useQueryClient();
   const canWrite = hasRole(user, ...WRITE_ROLES);
   const canRun = hasRole(user, 'admin', 'operations', 'fund_manager');
+  const runPermission = usePermission('plans.runDue');
   const [status, setStatus] = useState('active');
   const [editing, setEditing] = useState(undefined);
   const params = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, status };
@@ -140,7 +142,7 @@ export function Plans() {
         description={`SIP, SWP and STP plans for ${coverage.scope_label}. Each run creates draft orders.`}
         actions={
           <>
-            {canRun ? <Button icon={CalendarClock} onClick={() => run.mutate()} busy={run.isPending}>Create due orders</Button> : null}
+            {canRun ? <Button icon={CalendarClock} onClick={() => run.mutate()} busy={run.isPending} disabledReason={runPermission.reason}>Create due orders</Button> : null}
             {canWrite ? <Button variant="primary" icon={Plus} onClick={() => setEditing(null)}>New plan</Button> : null}
           </>
         }

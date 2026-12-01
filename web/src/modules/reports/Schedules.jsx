@@ -10,6 +10,7 @@ import { exactTime, relativeTime } from '../admin/relativeTime.js';
 import { coverageParams } from './CoverageOverride.jsx';
 import { allReports, describeFrequency, FORMAT_LABELS, SCHEDULE_ROLES, useCatalogue, WEEKDAY_OPTIONS } from './reportApi.js';
 import './reports.css';
+import { usePermission } from '../../lib/permissions.js';
 
 const FREQUENCIES = [
   { value: 'daily', label: 'Every day' },
@@ -125,6 +126,8 @@ export function Schedules() {
   const { user } = useAuth();
   const catalogue = useCatalogue();
   const canWrite = hasRole(user, SCHEDULE_ROLES);
+  // Running every due schedule is firm-wide work: refused to users limited to some clients.
+  const canRunDue = usePermission('reports.schedules.runDue');
   const [creating, setCreating] = useState(false);
   const [asking, setAsking] = useState(null);
 
@@ -170,7 +173,7 @@ export function Schedules() {
         description="Reports and packs that run by themselves. The files are kept in Generated reports."
         actions={canWrite ? (
           <>
-            <Button icon={Play} onClick={() => runDue.mutate()} busy={runDue.isPending}>Run due schedules now</Button>
+            <Button icon={Play} onClick={() => runDue.mutate()} busy={runDue.isPending} disabledReason={canRunDue.reason}>Run due schedules now</Button>
             {newButton}
           </>
         ) : null}

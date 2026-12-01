@@ -18,8 +18,38 @@ const vendorGroups = [
   { name: 'vendor-charts', test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|internmap|victory-vendor|decimal\.js-light|eventemitter3|es-toolkit|immer|redux|redux-thunk|@reduxjs[\\/]toolkit|reselect|react-redux|use-sync-external-store|tiny-invariant|clsx|react-is)[\\/]/, priority: 20 },
 ];
 
+// The Content-Security-Policy of the built app. It is written into dist/index.html as a
+// <meta> tag at build time only: the dev server needs inline scripts and a websocket for
+// hot reload, so development runs without it. Serve the same policy as a response header in
+// production as well (web/README.md, "Content-Security-Policy"): `frame-ancestors` only
+// works as a header, which is why it is not in the tag.
+//   script-src 'self'            no inline scripts and no eval (the theme script is /theme.js)
+//   style-src 'unsafe-inline'    React inline styles and the charts set style attributes
+//   img-src / font-src data:     the favicon and small assets the build inlines
+//   connect-src 'self'           the API is same-origin under /api
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join('; ');
+
+const cspMeta = () => ({
+  name: 'wc-csp-meta',
+  apply: 'build',
+  transformIndexHtml: () => [
+    { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY }, injectTo: 'head-prepend' },
+    { tag: 'meta', attrs: { name: 'referrer', content: 'no-referrer' }, injectTo: 'head-prepend' },
+  ],
+});
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), cspMeta()],
   build: {
     rolldownOptions: {
       output: {

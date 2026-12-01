@@ -8,7 +8,7 @@ export { TaskList, TaskQuickAdd } from './TaskList.jsx';
 registerAccountTab({
   key: 'notes',
   label: 'Notes and tasks',
-  order: 300,
+  order: 17,
   render: ({ account }) => <NotesPanel entityKind="account" entityId={account.id} />,
 });
 

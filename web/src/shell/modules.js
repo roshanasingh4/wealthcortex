@@ -21,12 +21,15 @@ export function getModules() {
   return cache;
 }
 
-/** Every `{ path, element }` declared by a module. */
+/** Every `{ path, element, permission? }` declared by a module. A route with a `permission` shows the no-access page to users without it. */
 export function getModuleRoutes() {
   return getModules().flatMap((module) => module.routes);
 }
 
-/** Every `{ group, label, path, order? }` declared by a module (`order`: position within the group, lower first). */
+/**
+ * Every `{ group, label, path, order?, permission? }` declared by a module (`order`: position within
+ * the group, lower first; `permission`: an action in lib/permissions.js the page needs).
+ */
 export function getModuleNav() {
   return getModules().flatMap((module) => module.nav);
 }

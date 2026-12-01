@@ -1,10 +1,13 @@
 import { Link } from 'react-router-dom';
+import { SensitiveValue } from '../../crud/sensitive.jsx';
 import { useResourceMeta } from '../../crud/useResourceMeta.js';
+import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatMoney, formatPct } from '../../lib/format.js';
 import { KeyValue } from '../../ui';
 import { optionLabel } from './util.js';
 
 const ADDRESS_ORDER = ['line1', 'line2', 'line3', 'street', 'area', 'city', 'district', 'state', 'postal_code', 'pincode', 'country'];
+const KYC_FIELD = { name: 'kyc_ref', label: 'KYC reference', type: 'text', sensitive: true };
 const yesNo = (v) => (v === null || v === undefined ? null : v ? 'Yes' : 'No');
 
 /** An address stored as JSON ({ line1, city, ... }) or as plain text, on separate lines. */
@@ -27,6 +30,9 @@ function Address({ value }) {
 /** The Overview tab: the account's own fields in cards. Editing happens on the generic account form ("Edit details" in the header). */
 export function AccountOverview({ account }) {
   const { resource } = useResourceMeta('accounts');
+  const { user } = useAuth();
+  // The record route sends the full reference only to users who may edit accounts.
+  const canWrite = hasRole(user, (resource && resource.writeRoles) || []);
   const pick = (field) => optionLabel(resource, field, account[field]);
   const here = `/clients/accounts/${account.id}`;
   const address = <Address value={account.address} />;
@@ -76,7 +82,7 @@ export function AccountOverview({ account }) {
           { label: 'Tax-lot method', value: pick('lot_method') },
           { label: 'Default treatment of inflows', value: pick('default_capital_treatment') },
           { label: 'KYC status', value: pick('kyc_status') },
-          { label: 'KYC reference', value: account.kyc_ref, mono: Boolean(account.kyc_ref) },
+          { label: 'KYC reference', value: account.kyc_ref ? <SensitiveValue resource="accounts" id={account.id} field={KYC_FIELD} value={account.kyc_ref} canReveal={canWrite} /> : null },
         ]}
       />
       <KeyValue

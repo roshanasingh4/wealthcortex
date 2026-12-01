@@ -11,7 +11,7 @@ import { Invoices } from './Invoices.jsx';
 registerAccountTab({
   key: 'fees',
   label: 'Fees',
-  order: 300,
+  order: 16,
   render: ({ account }) => <AccountFees accountId={account.id} />,
 });
 

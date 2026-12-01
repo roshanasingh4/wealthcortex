@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { Check, CircleCheck } from 'lucide-react';
-import { Avatar, Badge, Button, Card, DataTable, EmptyState, ErrorState, Field, PageHeader, Popover, SkeletonTable, Textarea, useToast } from '../../ui';
+import { LinkButton, Avatar, Badge, Button, Card, DataTable, EmptyState, ErrorState, Field, PageHeader, Popover, SkeletonTable, Textarea, useToast } from '../../ui';
 import { exactTime, relativeTime } from './relativeTime.js';
 import './admin.css';
 
@@ -147,13 +147,22 @@ export function Approvals() {
                   label: <span className="visually-hidden">Decide</span>,
                   align: 'right',
                   render: (row) => {
-                    const why = !isChecker ? NOT_CHECKER : row.can_decide === false ? OWN_CHANGE : '';
                     const name = row.label || `${group.label} ${row.id}`;
+                    // Someone who is not a checker cannot decide anything here (the line above the
+                    // cards says so once): the row offers the record, not two dead buttons.
+                    if (!isChecker) {
+                      return (
+                        <span className="admin-approvals__actions">
+                          <LinkButton size="sm" variant="ghost" to={`/r/${row.resource}/${row.id}`} aria-label={`Open ${name}`}>Open</LinkButton>
+                        </span>
+                      );
+                    }
+                    const why = row.can_decide === false ? OWN_CHANGE : '';
                     return (
                       <span className="admin-approvals__actions">
                         {why ? <span className="admin-approvals__why">{why}</span> : null}
                         <RejectButton name={name} why={why} disabled={Boolean(why) || decide.isPending} busy={busyWith(row, 'reject')} onReject={(reason) => decide.mutate({ row, action: 'reject', body: { reason } })} />
-                        <Button size="sm" variant="primary" icon={Check} disabled={Boolean(why) || (decide.isPending && !busyWith(row, 'approve'))} busy={busyWith(row, 'approve')} title={why || undefined} aria-label={`Approve ${name}`} onClick={() => decide.mutate({ row, action: 'approve' })}>
+                        <Button size="sm" className="admin-approvals__approve" icon={Check} disabled={Boolean(why) || (decide.isPending && !busyWith(row, 'approve'))} busy={busyWith(row, 'approve')} title={why || undefined} aria-label={`Approve ${name}`} onClick={() => decide.mutate({ row, action: 'approve' })}>
                           Approve
                         </Button>
                       </span>

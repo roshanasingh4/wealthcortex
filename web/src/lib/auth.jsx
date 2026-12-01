@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { resetAccess } from './access.js';
 import { api, clearToken, getToken, setToken, setUnauthorizedHandler } from './api.js';
 
 export const AuthContext = createContext(null);
@@ -63,6 +64,7 @@ export function AuthProvider({ children }) {
   const login = useCallback(
     async (loginName, password) => {
       const data = await api.post('/auth/login', { login: loginName, password });
+      resetAccess();
       setToken(data.token);
       queryClient.clear();
       setEnded(null);

@@ -1,11 +1,31 @@
 // One entry per book: where it comes from, whether it covers a period or a date,
 // and how its { columns, rows, totals, groups } shape is laid out by LedgerTable.
+import { createElement } from 'react';
 import { formatMoney, humanize } from '../../lib/format.js';
+import { toTsv } from '../transactions/lib/csv.js';
 import { abs, isZero } from '../transactions/lib/decimal.js';
 
 const TERM = { short: 'Short term', long: 'Long term' };
 const SECTIONS = { income: 'Income', expense: 'Expenses', asset: 'Assets', liability: 'Liabilities', capital: 'Capital' };
 const sectionLabel = (g) => SECTIONS[g.key] || humanize(g.key);
+
+/**
+ * Two facts in one cell: the main one, and a quieter line under it (the security under the
+ * type of a cash entry, the bank reference under the narration). One column instead of two
+ * keeps the receipt, payment and balance columns on screen at 1440px with the sidebar open.
+ * The CSV keeps them as separate columns.
+ */
+const stacked = (main, sub, { mono = false } = {}) =>
+  createElement(
+    'span',
+    { className: 'accounting-stack', title: [main, sub].filter(Boolean).join(' · ') || undefined },
+    createElement('span', { className: 'accounting-stack__main' }, main || '—'),
+    sub ? ' ' : null,
+    sub ? createElement('span', { className: mono ? 'accounting-stack__sub mono' : 'accounting-stack__sub' }, sub) : null,
+  );
+
+/** A cash column with nothing in it for this entry: blank, not 0.00 (a receipt has no payment). */
+const blankZero = (v) => (v === null || v === undefined || isZero(v) ? '' : formatMoney(v));
 
 /**
  * Whether the trial balance agrees: debits and credits total the same, or by how much they do not.
@@ -49,7 +69,9 @@ export function csvToTsv(csv) {
     } else if (ch !== '\r') cell += ch;
   }
   if (cell || cells.length) lines.push([...cells, cell]);
-  return lines.map((line) => line.map((c) => c.replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+  // The cells were neutralised when the CSV was built; toTsv checks again (a cell that only
+  // became dangerous once unquoted cannot slip through) and never doubles an apostrophe.
+  return toTsv(lines);
 }
 
 export const BOOKS = [
@@ -60,8 +82,15 @@ export const BOOKS = [
     period: 'range',
     description: 'Cash in and out of each account with a running balance.',
     options: {
-      // The group heading names the account, so the column would repeat it on every row (the CSV keeps it).
-      hide: ['account_code'],
+      // The group heading names the account, so the column would repeat it on every row. The
+      // security goes under the type and the reference under the narration (the CSV keeps all four).
+      hide: ['account_code', 'security_name', 'external_ref'],
+      format: {
+        type_name: (v, row) => stacked(v, row.security_name),
+        narration: (v, row) => stacked(v, row.external_ref, { mono: true }),
+        receipt: blankZero,
+        payment: blankZero,
+      },
       group: {
         opening: (g) => ({ balance: g.opening }),
         closing: (g) => ({ receipt: g.receipts, payment: g.payments, balance: g.closing }),
@@ -100,7 +129,12 @@ export const BOOKS = [
     period: 'range',
     description: 'Capital brought in and taken out by investors, with running contributed capital.',
     options: {
-      hide: ['account_code'],
+      hide: ['account_code', 'security_name'],
+      format: {
+        type_name: (v, row) => stacked(v, row.security_name),
+        capital_in: blankZero,
+        capital_out: blankZero,
+      },
       group: {
         opening: (g) => ({ balance: g.opening }),
         closing: (g) => ({ capital_in: g.capital_in, capital_out: g.capital_out, balance: g.closing }),

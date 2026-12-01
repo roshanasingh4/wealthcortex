@@ -444,3 +444,8 @@
   height: 8px;
   border-radius: 2px;
 }
+
+/* "You do not have access to this": not an error, so the lock stays quiet. */
+.wc-empty--noaccess .wc-empty__icon {
+  color: var(--text-tertiary);
+}

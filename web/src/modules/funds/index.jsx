@@ -8,7 +8,7 @@ import { FundPage } from './FundPage.jsx';
 registerAccountTab({
   key: 'units',
   label: 'Units',
-  order: 250,
+  order: 15,
   render: ({ account }) => <AccountUnits account={account} />,
 });
 

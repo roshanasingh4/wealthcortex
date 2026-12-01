@@ -33,7 +33,7 @@ export function Benchmarks() {
 
   const add = canWrite ? (
     <LinkButton to="/r/benchmarks/new?return_to=/securities/benchmarks" variant="primary" icon={Plus}>
-      Add benchmark
+      New benchmark
     </LinkButton>
   ) : null;
 

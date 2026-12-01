@@ -257,6 +257,17 @@
   text-overflow: ellipsis;
 }
 
+/* The name gives way (with an ellipsis) before the cell pushes the card's table sideways. */
+.overview-security > .truncate {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.overview-clients .wc-table td:first-child {
+  max-width: 0;
+  width: 100%;
+}
+
 .overview-count {
   flex: none;
   color: var(--text-secondary);

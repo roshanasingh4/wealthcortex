@@ -101,8 +101,10 @@ describe('Approvals', () => {
     show({ id: 9, login: 'ops', name: 'Test operator', roles: ['operations'] });
 
     await screen.findByRole('link', { name: 'Sample growth account' });
-    for (const button of screen.getAllByRole('button', { name: /^(Approve|Reject) / })) expect(button).toBeDisabled();
-    expect(screen.getAllByText('Only a checker or an administrator can decide')).toHaveLength(3);
+    // Not a checker: no approve or reject buttons at all, only the way to the record.
+    expect(screen.queryByRole('button', { name: /^(Approve|Reject) / })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /^Open / }).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Only a checker or an administrator can decide, so you can open each record but not approve it/)).toBeInTheDocument();
   });
 
   it('lets an administrator decide', async () => {

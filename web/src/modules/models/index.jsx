@@ -8,7 +8,7 @@ import { Tools } from './Tools.jsx';
 registerAccountTab({
   key: 'model',
   label: 'Model and drift',
-  order: 210,
+  order: 14,
   render: ({ account }) => <AccountModelTab accountId={account.id} />,
 });
 

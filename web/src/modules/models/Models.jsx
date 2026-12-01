@@ -108,7 +108,7 @@ const cleanNumber = (text) => {
 };
 const lineName = (line) => (line.line_kind === 'cash' ? 'Cash' : line.line_kind === 'asset_class' ? line.asset_class : line.line_kind === 'sector' ? line.sector : line.security_name);
 
-function WeightsTable({ version, kind, disabled, onChange }) {
+function WeightsTable({ version, kind, disabled, onChange, quiet = false }) {
   const setLine = (key, patch) => onChange(version.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const remove = (key) => onChange(version.lines.filter((l) => l.key !== key));
   const add = () => onChange([...version.lines.filter((l) => l.line_kind !== 'cash'), blankLine(), ...version.lines.filter((l) => l.line_kind === 'cash')]);
@@ -154,13 +154,14 @@ function WeightsTable({ version, kind, disabled, onChange }) {
         rowActions={disabled ? undefined : (line) => (line.line_kind === 'cash' ? null : <IconButton size="sm" icon={Trash2} label={`Remove line ${n(line)}`} onClick={() => remove(line.key)} />)}
       />
       <div className="models-weightsfoot">
-        <div className={`models-total ${state.ok ? 'models-total--ok' : 'models-total--off'}`} role="status" data-testid="weights-total">
+        {/* `quiet`: a new model nobody has typed in yet. The total is stated, not flagged. */}
+        <div className={`models-total ${state.ok ? 'models-total--ok' : quiet ? 'models-total--quiet' : 'models-total--off'}`} role="status" data-testid="weights-total">
           <span className="models-total__text">{state.message}</span>
-          <ProgressBar size="sm" tone={state.ok ? 'positive' : 'negative'} value={Math.min(100, Number(state.total) || 0)} max={100} />
+          <ProgressBar size="sm" tone={state.ok ? 'positive' : quiet ? 'neutral' : 'negative'} value={Math.min(100, Number(state.total) || 0)} max={100} aria-label="Weights entered, out of 100%" />
         </div>
         {disabled ? null : <Button size="sm" icon={Plus} onClick={add}>Add line</Button>}
       </div>
-      {problems.length ? (
+      {problems.length && !quiet ? (
         <ul className="models-problems" aria-label="Lines to complete">
           {problems.map((p) => (
             <li key={p}>{p}</li>
@@ -172,7 +173,7 @@ function WeightsTable({ version, kind, disabled, onChange }) {
 }
 
 /** The selected version as one bar: every line with a weight, largest first, cash last. */
-function AllocationPreview({ version }) {
+function AllocationPreview({ version, quiet = false }) {
   const state = totalState(version.lines);
   const parts = version.lines
     .filter((l) => Number(l.weight_pct) > 0)
@@ -197,7 +198,7 @@ function AllocationPreview({ version }) {
       ) : (
         <p className="models-hint">Enter weights to see how the model is split.</p>
       )}
-      <div className={`models-legend__total ${state.ok ? 'is-ok' : 'is-off'}`}>
+      <div className={`models-legend__total ${state.ok ? 'is-ok' : quiet ? '' : 'is-off'}`}>
         <span>Total</span>
         <span className="num">{state.total}%</span>
       </div>
@@ -276,6 +277,10 @@ export function ModelEditor() {
   const [versions, setVersions] = useState(() => [{ key: 'v0', effective_date: today(), note: '', lines: [blankLine(), cashLine('0')] }]);
   const [selected, setSelected] = useState('v0');
   const [errors, setErrors] = useState({});
+  // Validation is shown once there is something to validate: after the first change to the
+  // weights, after a failed save, and always for a saved model. A new, untouched form does
+  // not open with "Line 1: choose a security" in red.
+  const [touched, setTouched] = useState(false);
 
   // Load the saved model into the form whenever it is (re)fetched.
   useEffect(() => {
@@ -311,6 +316,7 @@ export function ModelEditor() {
       if (isNew) navigate(`/models/${saved.id}`, { replace: true });
     },
     onError: (error) => {
+      setTouched(true);
       setErrors(fieldErrors(error));
       toast.error(errorMessage(error));
     },
@@ -344,7 +350,7 @@ export function ModelEditor() {
       />
       {isNew ? null : approval.notices}
 
-      <SplitPane asideWidth={320} asideLabel="Allocation preview" aside={<AllocationPreview version={current} />}>
+      <SplitPane asideWidth={320} asideLabel="Allocation preview" aside={<AllocationPreview version={current} quiet={isNew && !touched} />}>
         <div className="models-stack">
           <FormSection title="Model" description="How the model is named and what it is measured against." columns={3}>
             <Field label="Code" required error={errors.code}>
@@ -414,7 +420,7 @@ export function ModelEditor() {
                 <TextInput value={current.note} onChange={(note) => setVersion(current.key, { note })} disabled={!canWrite} placeholder="Why the weights changed" />
               </Field>
             </CardBody>
-            <WeightsTable version={current} kind={header.kind} disabled={!canWrite} onChange={(lines) => setVersion(current.key, { lines })} />
+            <WeightsTable version={current} kind={header.kind} disabled={!canWrite} quiet={isNew && !touched} onChange={(lines) => { setTouched(true); setVersion(current.key, { lines }); }} />
           </Card>
 
           {isNew ? null : <Assignments model={model.data} canWrite={canWrite} onChanged={refetch} />}
@@ -424,7 +430,7 @@ export function ModelEditor() {
       {canWrite ? (
         <FormActions
           wide
-          start={blocked ? (
+          start={isNew && !touched ? 'Choose the securities and give them weights that total 100%.' : blocked ? (
             <span role="status">
               {!datesOk ? 'Every version needs its own effective date. ' : ''}
               {offVersions.length ? 'The model can be saved once the weights of every version total 100% and each line is complete.' : ''}

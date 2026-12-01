@@ -227,3 +227,60 @@
 .portfolio-chartcard > :first-child > :first-child {
   flex: 1 1 240px;
 }
+
+/* Holdings: the security as two lines (name, then its code) and an older price with its date
+   under it, so that the figures fit the width of the page without scrolling sideways. */
+.portfolio-holdings__security--stacked {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 0;
+  line-height: 1.3;
+}
+
+.portfolio-holdings__security--stacked > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portfolio-holdings__pricevalue {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.3;
+}
+
+.portfolio-holdings__pricevalue .portfolio-holdings__pricedate {
+  font-size: var(--fs-11);
+}
+
+/* Ten columns in 1150px: a little less padding between them than a book usually has. */
+.portfolio-holdings__table .transactions-ledger__table th,
+.portfolio-holdings__table .transactions-ledger__table td {
+  padding-right: var(--space-2);
+  padding-left: var(--space-2);
+}
+
+.portfolio-holdings__table .transactions-ledger__table tr > :first-child {
+  padding-left: var(--space-4);
+}
+
+.portfolio-holdings__table .transactions-ledger__table tr > :last-child {
+  padding-right: var(--space-4);
+}
+
+/* A stale price: a small warning mark before the figure. */
+.portfolio-holdings__stale {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-subtle);
+  color: var(--warning);
+}
+
+.portfolio-holdings__table .transactions-ledger__table td:first-child {
+  max-width: 224px;
+}

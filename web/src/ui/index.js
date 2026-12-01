@@ -24,7 +24,7 @@ export { Popover, DropdownMenu, MenuItem, MenuSeparator, MenuLabel, Submenu, Too
 export { ToastProvider, useToast } from './Toast.jsx';
 
 // Status and feedback
-export { StatusBadge, Badge, statusTone, EmptyState, ErrorState, Spinner, Skeleton, SkeletonText, SkeletonTable, Avatar, Kbd, Banner, BannerStack, ProgressBar, StackedBar, Swatch, seriesColor } from './feedback.jsx';
+export { StatusBadge, Badge, statusTone, EmptyState, ErrorState, NoAccess, Spinner, Skeleton, SkeletonText, SkeletonTable, Avatar, Kbd, Banner, BannerStack, ProgressBar, StackedBar, Swatch, seriesColor } from './feedback.jsx';
 
 // Patterns for composing screens
 export { DescriptionList, Timeline, DropZone, BulkBar, SplitPane, Collapsible, Accordion, CopyButton, RelativeTime, DateRangeField, CellInput, CellSelect } from './patterns.jsx';

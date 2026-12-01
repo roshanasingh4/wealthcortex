@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
+import { usePermission } from '../../lib/permissions.js';
 import { formatDate } from '../../lib/format.js';
 import { Archive, Bell, BellOff, BellRing, CalendarDays, ChartLine, ChartPie, Check, CheckCheck, History as History_, Inbox, RefreshCw, UserRound, Wallet } from 'lucide-react';
 import { Avatar, Button, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, IconButton, LinkButton, PageHeader, Pagination, SegmentedControl, Skeleton, StatusBadge, Tabs, Textarea, cx, useToast } from '../../ui';
@@ -12,7 +13,6 @@ import './alerts.css';
 
 // Every role except a read-only viewer may work alerts; these may start an evaluation.
 export const ALERT_ROLES = ['admin', 'operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance'];
-const RUN_ROLES = ['admin', 'operations', 'compliance', 'fund_manager'];
 
 const HISTORY_STATUS = [{ value: 'closed', label: 'Closed' }, { value: 'acknowledged', label: 'Acknowledged' }, { value: 'open', label: 'Open' }];
 
@@ -298,6 +298,8 @@ function History() {
 export function Alerts() {
   const { user } = useAuth();
   const canWrite = hasRole(user, ...ALERT_ROLES);
+  // POST /alerts/evaluate: operations and administrators, and only users who see every client.
+  const evaluate = usePermission('alerts.evaluate');
   const toast = useToast();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState('open');
@@ -323,11 +325,9 @@ export function Alerts() {
         actions={
           <>
             <LinkButton to="/alerts/rules" icon={BellRing}>Alert rules</LinkButton>
-            {hasRole(user, ...RUN_ROLES) ? (
-              <Button icon={RefreshCw} busy={run.isPending} onClick={() => run.mutate()}>
-                Check alerts now
-              </Button>
-            ) : null}
+            <Button icon={RefreshCw} busy={run.isPending} onClick={() => run.mutate()} disabledReason={evaluate.reason}>
+              Check alerts now
+            </Button>
           </>
         }
       >

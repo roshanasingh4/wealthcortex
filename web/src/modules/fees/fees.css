@@ -62,6 +62,8 @@
 /* Run review: the invoices of a run with expandable working. Drawn to match the DataTable
    frame, which has no expandable rows. */
 .fees-review {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -199,6 +201,8 @@
 
 /* The lines of one invoice with the working under each charge */
 .fees-lines {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -307,6 +311,8 @@
 }
 
 .fees-presets {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;

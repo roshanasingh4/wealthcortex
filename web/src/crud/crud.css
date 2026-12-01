@@ -133,3 +133,52 @@
 .wc-crud__dialogerror {
   margin-bottom: var(--space-4);
 }
+
+/* A sensitive value (tax id, bank account number, date of birth): the mask, then Reveal. */
+.wc-sensitive {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.wc-sensitive__value--hidden,
+.wc-sensitive--none {
+  color: var(--text-tertiary);
+}
+
+.wc-sensitive__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-11);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color var(--ease), color var(--ease), background var(--ease);
+}
+
+.wc-sensitive__toggle:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.wc-sensitive__toggle:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .wc-sensitive__toggle {
+    height: 28px;
+    padding: 0 10px;
+  }
+}

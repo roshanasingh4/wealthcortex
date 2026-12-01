@@ -162,7 +162,7 @@ export function ClientDirectory() {
   const data = tree.data;
   const addGroup = (
     <LinkButton to={withReturn('/r/family-groups/new')} variant="primary" icon={Plus}>
-      Add family group
+      New family group
     </LinkButton>
   );
   return (
@@ -174,10 +174,10 @@ export function ClientDirectory() {
           canWrite ? (
             <>
               <LinkButton to={withReturn('/r/owners/new')} icon={UserPlus}>
-                Add owner
+                New owner
               </LinkButton>
               <LinkButton to={withReturn('/r/accounts/new')} icon={Briefcase}>
-                Add account
+                New account
               </LinkButton>
               {addGroup}
             </>

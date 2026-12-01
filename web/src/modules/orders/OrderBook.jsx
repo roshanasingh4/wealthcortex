@@ -99,6 +99,11 @@ export function OrderBook() {
 
   const params = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, status: VIEWS.find((x) => x.id === view).statuses, q: term, side, source, page, pageSize };
   const orders = useQuery({ queryKey: ['orders', 'list', params], queryFn: () => api.get('/orders', params), placeholderData: keepPreviousData });
+  // The counts on the tabs are of the whole book for this coverage. The list's own counts follow
+  // the search and the filters (they fall to 0 when nothing matches), so they are asked for
+  // separately, without them.
+  const countParams = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, page: 1, pageSize: 1 };
+  const counts = useQuery({ queryKey: ['orders', 'counts', countParams], queryFn: () => api.get('/orders', countParams), select: (data) => data.counts || {} });
   const rows = orders.data?.rows || [];
   const chosen = rows.filter((r) => selected.map(String).includes(String(r.id)));
   const only = (...statuses) => chosen.length > 0 && chosen.every((r) => statuses.includes(r.status));
@@ -154,7 +159,7 @@ export function OrderBook() {
           label="Orders by status"
           value={view}
           onChange={(id) => { setView(id); setPage(1); setSelected([]); }}
-          tabs={VIEWS.map((x) => ({ id: x.id, label: x.label, count: orders.data ? countOf(orders.data.counts, x) : undefined }))}
+          tabs={VIEWS.map((x) => ({ id: x.id, label: x.label, count: counts.data ? countOf(counts.data, x) : undefined }))}
         />
       </PageHeader>
       <FilterBar aria-label="Filters" onClear={side || source ? clearFilters : undefined}>

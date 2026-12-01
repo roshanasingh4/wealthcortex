@@ -236,6 +236,12 @@ kbd,
   margin-top: var(--space-6);
 }
 
+/*
+ * Out of flow, so it is placed against the nearest positioned ancestor. Anything that
+ * scrolls sideways and may hold one (a table frame, a book, a strip of tabs) is therefore
+ * `position: relative`: the hidden text then scrolls and is clipped with its container
+ * instead of adding scroll width or height to the page. Give a new scroller the same.
+ */
 .visually-hidden {
   position: absolute;
   width: 1px;

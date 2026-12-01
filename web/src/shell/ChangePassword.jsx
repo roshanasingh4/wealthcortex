@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { api, errorMessage, fieldErrors } from '../lib/api.js';
+import { api, errorMessage, fieldErrors, setToken } from '../lib/api.js';
+import { useAuth } from '../lib/auth.jsx';
+import { passwordHint } from '../lib/passwordRule.js';
 import { Button, Dialog, Field, TextInput, useToast } from '../ui';
 
 const BLANK = { current_password: '', new_password: '', confirm: '' };
@@ -8,6 +10,7 @@ const BLANK = { current_password: '', new_password: '', confirm: '' };
 /** The dialog behind "Change password" in the user menu. */
 export function ChangePassword({ open, onClose }) {
   const toast = useToast();
+  const { user } = useAuth();
   const [values, setValues] = useState(BLANK);
   const [errors, setErrors] = useState({});
 
@@ -20,13 +23,16 @@ export function ChangePassword({ open, onClose }) {
 
   const change = useMutation({
     mutationFn: () => api.post('/auth/change-password', { current_password: values.current_password, new_password: values.new_password }),
-    onSuccess: () => {
-      toast.success('Password changed');
+    onSuccess: (data) => {
+      // The server ends every earlier session, this one included, and answers with a fresh
+      // token: keep it, or the very next request would sign the user out.
+      if (data && data.token) setToken(data.token);
+      toast.success('Password changed', { description: 'Your other sessions have been signed out.' });
       onClose();
     },
     onError: (error) => {
       const found = fieldErrors(error);
-      setErrors(Object.keys(found).length ? found : { form: errorMessage(error) });
+      setErrors(Object.keys(found).some((key) => key in BLANK) ? found : { form: errorMessage(error) });
     },
   });
 
@@ -39,7 +45,8 @@ export function ChangePassword({ open, onClose }) {
     e.preventDefault();
     const found = {};
     if (!values.current_password) found.current_password = 'Enter your current password.';
-    if (values.new_password.length < 8) found.new_password = 'Use at least 8 characters.';
+    // Length and content are the server's rule (it depends on the roles); only the obvious is checked here.
+    if (!values.new_password) found.new_password = 'Enter a new password.';
     else if (values.new_password !== values.confirm) found.confirm = 'This does not match the new password.';
     setErrors(found);
     if (!Object.keys(found).length) change.mutate();
@@ -67,7 +74,7 @@ export function ChangePassword({ open, onClose }) {
         <Field label="Current password" error={errors.current_password}>
           <TextInput type="password" autoComplete="current-password" value={values.current_password} onChange={set('current_password')} />
         </Field>
-        <Field label="New password" help="At least 8 characters." error={errors.new_password}>
+        <Field label="New password" help={passwordHint(user && user.roles)} error={errors.new_password}>
           <TextInput type="password" autoComplete="new-password" value={values.new_password} onChange={set('new_password')} />
         </Field>
         <Field label="New password again" error={errors.confirm}>

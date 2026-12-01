@@ -45,17 +45,21 @@
 }
 
 .transactions-picker__list {
-  position: absolute;
+  /* Fixed and in the top layer: useFloating sets top, left, min-width (the field's width) and
+     a max-height when there is little room. `inset` and `margin` also undo the browser's
+     defaults for [popover]. Nothing that scrolls or clips around the field can cut it. */
+  position: fixed;
   z-index: var(--z-popover);
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 100%;
+  inset: 0 auto auto 0;
   width: max-content;
-  max-width: min(460px, 90vw);
+  max-width: min(460px, calc(100vw - 16px));
   max-height: 296px;
   margin: 0;
   padding: 4px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text);
+  animation: wc-float-in var(--ease-float);
   list-style: none;
   border: 1px solid var(--float-border);
   border-radius: var(--radius-lg);
@@ -67,9 +71,11 @@
 /* Inside a popover the list is part of the panel, not a second floating layer. */
 .transactions-picker--inline .transactions-picker__list {
   position: static;
+  inset: auto;
   width: auto;
   max-width: none;
   max-height: 264px;
+  animation: none;
   margin-top: var(--space-2);
   padding: 0;
   border: 0;
@@ -252,6 +258,8 @@
 
 /* ---------- Ledger table: the books' table, in the same frame as DataTable ---------- */
 .transactions-ledger {
+  /* Containing block for visually hidden text inside the book (see .wc-table-wrap). */
+  position: relative;
   max-height: calc(100dvh - 15rem);
   min-height: 0;
   overflow: auto;
@@ -494,6 +502,8 @@
 
 .transactions-entry__families,
 .transactions-entry__choice {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
@@ -666,6 +676,8 @@
 
 /* ---------- Small tables for lots and ledger entries (preview, detail cards) ---------- */
 .transactions-mini {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
 }
 
@@ -828,6 +840,8 @@
 }
 
 .transactions-batch__scroll {
+  /* A scroller is the containing block of the visually hidden text inside it (see base.css). */
+  position: relative;
   overflow-x: auto;
 }
 

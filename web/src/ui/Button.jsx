@@ -25,10 +25,24 @@ function Glyph({ icon: Icon, size }) {
  *          ('quiet' is the old name for 'ghost' and still works)
  * size: 'md' (32px) | 'sm' (28px). `icon` is a lucide icon component shown before the label.
  * `busy` disables the button and shows a spinner. type defaults to "button".
+ * `disabledReason` is for an action this user may not take (see lib/permissions.js): the
+ * button looks disabled and does nothing, but it can still be focused and hovered, and says
+ * why in a tooltip. <Button disabledReason={permission.reason} onClick={run}>Run day</Button>
  */
-export const Button = forwardRef(function Button({ variant = 'secondary', size = 'md', busy = false, disabled = false, type = 'button', icon, iconRight, className, children, ...rest }, ref) {
+export const Button = forwardRef(function Button({ variant = 'secondary', size = 'md', busy = false, disabled = false, disabledReason, type = 'button', icon, iconRight, className, children, onClick, ...rest }, ref) {
+  if (disabledReason) {
+    return (
+      <Tooltip content={disabledReason}>
+        <button ref={ref} type="button" className={classes(variant, size, false, false, className)} aria-disabled="true" aria-description={disabledReason} {...rest} onClick={(event) => event.preventDefault()}>
+          <Glyph icon={icon} size={size} />
+          {children}
+          <Glyph icon={iconRight} size={size} />
+        </button>
+      </Tooltip>
+    );
+  }
   return (
-    <button ref={ref} type={type} className={classes(variant, size, busy, false, className)} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+    <button ref={ref} type={type} className={classes(variant, size, busy, false, className)} disabled={disabled || busy} aria-busy={busy || undefined} onClick={onClick} {...rest}>
       {busy ? <span className="wc-btn__spinner" aria-hidden="true" /> : <Glyph icon={icon} size={size} />}
       {children}
       <Glyph icon={iconRight} size={size} />
@@ -52,11 +66,22 @@ export const LinkButton = forwardRef(function LinkButton({ variant = 'secondary'
  * <IconButton icon={Trash2} label="Delete broker" onClick={ask} />
  * <IconButton icon={Bell} label="Alerts" to="/alerts" />      renders a link
  * variant defaults to 'ghost'. `tooltip={false}` keeps the name but hides the tooltip.
- * `busy` swaps the icon for a spinner and disables the button.
+ * `busy` swaps the icon for a spinner and disables the button. `disabledReason` as on Button.
  * size: 'md' (32px) | 'sm' (28px) | 'xs' (20px, for tree chevrons and other marks inside a
  * row; its click target is still 28px).
  */
-export const IconButton = forwardRef(function IconButton({ icon: Icon, label, variant = 'ghost', size = 'md', tooltip = true, tooltipSide = 'bottom', shortcut, to, type = 'button', busy = false, disabled = false, className, children, ...rest }, ref) {
+export const IconButton = forwardRef(function IconButton({ icon: Icon, label, variant = 'ghost', size = 'md', tooltip = true, tooltipSide = 'bottom', shortcut, to, type = 'button', busy = false, disabled = false, disabledReason, className, children, ...rest }, ref) {
+  if (disabledReason) {
+    // Not allowed for this user: focusable, inert, and the tooltip gives the reason after the name.
+    return (
+      <Tooltip content={`${label}: ${disabledReason}`} side={tooltipSide}>
+        <button ref={ref} type="button" className={classes(variant, size, false, true, className)} aria-label={label} aria-disabled="true" aria-description={disabledReason} {...rest} onClick={(event) => event.preventDefault()}>
+          {Icon ? <Icon size={size === 'xs' ? 12 : size === 'sm' ? 14 : 16} strokeWidth={size === 'xs' ? 2 : 1.75} aria-hidden="true" /> : null}
+          {children}
+        </button>
+      </Tooltip>
+    );
+  }
   const content = (
     <>
       {busy ? <span className="wc-btn__spinner" aria-hidden="true" /> : Icon ? <Icon size={size === 'xs' ? 12 : size === 'sm' ? 14 : 16} strokeWidth={size === 'xs' ? 2 : 1.75} aria-hidden="true" /> : null}

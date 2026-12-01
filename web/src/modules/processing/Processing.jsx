@@ -6,6 +6,7 @@ import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate } from '../../lib/format.js';
 import { Badge, Banner, Button, Card, DateInput, Dialog, DropdownMenu, ErrorState, Field, IconButton, MenuItem, PageHeader, Skeleton, StatusBadge, Tooltip, cx, useToast } from '../../ui';
 import './processing.css';
+import { usePermission } from '../../lib/permissions.js';
 
 export const REFRESH_MS = 2000;
 const PHASES = [{ id: 'start_of_day', label: 'Start of day', icon: Sunrise }, { id: 'end_of_day', label: 'End of day', icon: Sunset }];
@@ -125,6 +126,8 @@ export function Processing() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const canRun = hasRole(user, 'admin', 'operations');
+  // Processing covers every client: an operations user limited to some clients is refused (403).
+  const runPermission = usePermission('processing.run');
   // Empty until the user picks one: the server then answers for the day after the processing date.
   const [picked, setPicked] = useState('');
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -218,10 +221,10 @@ export function Processing() {
         description={data?.processing_date ? `Processed up to ${formatDate(data.processing_date)}. Each step can be run again safely.` : 'Each step can be run again safely.'}
         actions={canRun ? (
           <>
-            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} variant="secondary" label="More ways to run" disabled={busy || !date} />}>
+            <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} variant="secondary" label="More ways to run" disabled={busy || !date || !runPermission.allowed} />}>
               <MenuItem icon={CalendarRange} onSelect={openRange}>Run a range of days…</MenuItem>
             </DropdownMenu>
-            <Button variant="primary" icon={Play} onClick={() => runDay.mutate(date)} busy={runDay.isPending} disabled={!date || (busy && !runDay.isPending)}>Run day</Button>
+            <Button variant="primary" icon={Play} onClick={() => runDay.mutate(date)} busy={runDay.isPending} disabled={!date || (busy && !runDay.isPending)} disabledReason={runPermission.reason}>Run day</Button>
           </>
         ) : null}
       />

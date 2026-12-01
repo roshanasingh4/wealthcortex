@@ -39,8 +39,8 @@ function AddDialog({ open, onClose }) {
   const set = (key) => (value) => setV((old) => ({ ...old, [key]: value }));
   return (
     <Dialog
-      open={open} onClose={() => onClose(false)} title="Add complaint" description="Enter it on the day it is received; its age is counted from then." size="lg"
-      footer={<><Button variant="ghost" onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-complaint" variant="primary" busy={save.isPending}>Add complaint</Button></>}
+      open={open} onClose={() => onClose(false)} title="New complaint" description="Enter it on the day it is received; its age is counted from then." size="lg"
+      footer={<><Button variant="ghost" onClick={() => onClose(false)}>Cancel</Button><Button type="submit" form="regulatory-complaint" variant="primary" busy={save.isPending}>Save complaint</Button></>}
     >
       <form id="regulatory-complaint" onSubmit={submit} noValidate className="stack">
         {failure ? <Banner tone="error" title="The complaint was not added.">{failure}</Banner> : null}
@@ -107,7 +107,7 @@ export function Complaints() {
       <PageHeader
         title="Complaints"
         description="The register of client complaints, with how long each has been open."
-        actions={canWrite ? <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add complaint</Button> : null}
+        actions={canWrite ? <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>New complaint</Button> : null}
       />
         {d && !status ? (
           <MetricRow columns={d.ageing.length + 2}>

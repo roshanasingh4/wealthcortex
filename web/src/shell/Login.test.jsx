@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthContext } from '../lib/auth.jsx';
-import { Login } from './Login.jsx';
+import { Login, waitText } from './Login.jsx';
 
 function Where() {
   const location = useLocation();
@@ -54,5 +54,49 @@ describe('Login', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Enter both your login and your password.');
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it('shows the message the server sends for a refused sign-in', async () => {
+    const login = vi.fn().mockRejectedValue(Object.assign(new Error('Login or password is incorrect. After 5 failed attempts a user is locked for 15 minutes'), { status: 401, code: 'invalid_login' }));
+    at('/login', { login });
+    await userEvent.type(screen.getByLabelText('Login'), 'ops');
+    await userEvent.type(screen.getByLabelText('Password'), 'not-a-real-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Login or password is incorrect. After 5 failed attempts a user is locked for 15 minutes.');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+  });
+
+  it('counts down a rate limit with the button disabled until it is over', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const login = vi.fn().mockRejectedValue(Object.assign(new Error('Too many attempts. Wait a few minutes and try again'), { status: 429, code: 'rate_limited', retryAfter: 90 }));
+      at('/login', { login });
+      await user.type(screen.getByLabelText('Login'), 'ops');
+      await user.type(screen.getByLabelText('Password'), 'not-a-real-password');
+      await user.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByText('Too many attempts. Try again in 2 minutes.', { selector: '[aria-hidden]' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
+      await act(async () => {
+        vi.advanceTimersByTime(45_000);
+      });
+      expect(screen.getByText('Too many attempts. Try again in 45 seconds.', { selector: '[aria-hidden]' })).toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(46_000);
+      });
+      expect(screen.queryByText(/Too many attempts/, { selector: '[aria-hidden]' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+      expect(login).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('words a wait in seconds up to a minute, then whole minutes', () => {
+    expect(waitText(1)).toBe('1 second');
+    expect(waitText(45)).toBe('45 seconds');
+    expect(waitText(60)).toBe('60 seconds');
+    expect(waitText(61)).toBe('2 minutes');
+    expect(waitText(600)).toBe('10 minutes');
   });
 });

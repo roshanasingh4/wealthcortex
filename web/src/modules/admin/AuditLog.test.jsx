@@ -85,6 +85,7 @@ describe('AuditChange', () => {
 
 describe('AuditLog', () => {
   const routes = {
+    'GET /api/meta/resources': [{ name: 'brokers', label: 'Broker', fields: [] }],
     'GET /api/admin/audit-log/entities': ['app_user', 'broker'],
     'GET /api/admin/users/lookup': [{ id: 7, label: 'Test operator (ops)', login: 'ops', name: 'Test operator', active: true }],
     'GET /api/admin/audit-log/actions': ['create', 'delete', 'set_scopes', 'update'],
@@ -111,6 +112,8 @@ describe('AuditLog', () => {
     expect(within(row).getByText('Test operator')).toBeInTheDocument();
     expect(within(row).getByText('Broker')).toBeInTheDocument();
     expect(within(row).getByText('12')).toBeInTheDocument();
+    // A broker is a generic resource: the record id links to its page.
+    expect(await within(row).findByRole('link', { name: 'Open broker 12' })).toHaveAttribute('href', '/r/brokers/12');
 
     await userEvent.click(within(row).getByRole('cell', { name: 'Update' }));
     const dialog = screen.getByRole('dialog', { name: 'Change details' });
@@ -154,7 +157,8 @@ describe('AuditLog', () => {
   it('does not ask for the log when the role cannot read it', () => {
     const fetchMock = mockFetch(routes);
     show({ id: 7, login: 'ops', name: 'Test operator', roles: ['operations'] });
-    expect(screen.getByText('Only administrators and compliance can read the audit log')).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText('You do not have access to the audit log')).toBeInTheDocument();
+    expect(screen.getByText('Only compliance and administrators can read it.')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/admin/'))).toBe(false);
   });
 });

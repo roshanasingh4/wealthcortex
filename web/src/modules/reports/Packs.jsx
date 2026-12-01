@@ -10,6 +10,7 @@ import { CoverageChip, coverageParams } from './CoverageOverride.jsx';
 import { initialParams, ParamForm } from './ParamForm.jsx';
 import { allReports, compact, PACK_ROLES, useCatalogue } from './reportApi.js';
 import './reports.css';
+import { usePermission } from '../../lib/permissions.js';
 
 const OUTPUTS = [
   { value: 'merged', label: 'One PDF' },
@@ -126,6 +127,8 @@ export function Packs() {
   const coverage = useCoverage();
   const catalogue = useCatalogue();
   const canWrite = hasRole(user, PACK_ROLES);
+  // POST /report-packs/:id/run: the roles that may build packs; a viewer may read them only.
+  const canRun = usePermission('reports.packs.run');
   const [editing, setEditing] = useState(null); // a pack, or {} for a new one
   const [asking, setAsking] = useState(null);
   const [output, setOutput] = useState('merged');
@@ -201,7 +204,7 @@ export function Packs() {
           { key: 'items', label: 'In print order', wrap: true, format: (items) => (items || []).map((i) => i.report_name).join(', ') },
           {
             key: 'run', label: <span className="visually-hidden">Run</span>, align: 'right', width: 120,
-            render: (row) => <Button size="sm" icon={Play} onClick={() => run.mutate(row)} busy={run.isPending && run.variables?.id === row.id} aria-label={`Run ${row.name}`}>Run pack</Button>,
+            render: (row) => <Button size="sm" icon={Play} onClick={() => run.mutate(row)} busy={run.isPending && run.variables?.id === row.id} aria-label={`Run ${row.name}`} disabledReason={canRun.reason}>Run pack</Button>,
           },
         ]}
         rows={packs.data?.rows}

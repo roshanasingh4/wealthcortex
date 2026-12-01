@@ -93,7 +93,7 @@ describe('UserForm', () => {
     await userEvent.type(screen.getByLabelText(/^Password/), 'correct-horse-1');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Operations' }));
     await userEvent.click(screen.getByRole('checkbox', { name: 'Checker' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Add user' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save user' }));
 
     expect(await screen.findByText('Use letters, digits, dot, dash or underscore')).toBeInTheDocument();
     const login = screen.getByLabelText(/^Login/);
@@ -112,16 +112,17 @@ describe('UserForm', () => {
     renderAt('/admin/users/new');
     await screen.findByRole('checkbox', { name: 'Viewer' });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add user' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save user' }));
     expect(screen.getByText('Choose at least one role.')).toBeInTheDocument();
-    expect(screen.getByText('Use at least 8 characters.')).toBeInTheDocument();
+    expect(screen.getByText('Enter a password.')).toBeInTheDocument();
+    expect(screen.getByText(/At least 10 characters \(14 for administrators\)/)).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 
     await userEvent.type(screen.getByLabelText(/^Login/), 'dev.viewer');
     await userEvent.type(screen.getByLabelText(/^Name/), 'Dev Sample');
     await userEvent.type(screen.getByLabelText(/^Password/), 'a-long-password');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Viewer' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Add user' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save user' }));
 
     expect(await screen.findByText('User added')).toBeInTheDocument();
     // Lands on the new user's page, where access is set.
@@ -137,7 +138,7 @@ describe('UserForm', () => {
       'GET /api/admin/users': { rows: [user], total: 1, page: 1, pageSize: 1 },
       'PUT /api/admin/users/2': { ...user, roles: ['operations', 'compliance'] },
       'PUT /api/admin/users/2/scopes': [],
-      'POST /api/admin/users/2/reset-password': [400, { error: { code: 'validation', message: 'Some fields are not valid', details: [{ path: 'password', message: 'Use at least 8 characters' }] } }],
+      'POST /api/admin/users/2/reset-password': [400, { error: { code: 'validation', message: 'Some fields are not valid', details: [{ path: 'password', message: 'Use at least 10 characters' }] } }],
     });
     renderAt('/admin/users/2');
 
@@ -151,7 +152,7 @@ describe('UserForm', () => {
     const dialog = screen.getByRole('dialog');
     await userEvent.type(within(dialog).getByLabelText(/^New password/), 'eightchr');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reset password' }));
-    expect(await within(dialog).findByText('Use at least 8 characters')).toBeInTheDocument();
+    expect(await within(dialog).findByText('Use at least 10 characters')).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'POST', '/api/admin/users/2/reset-password')).toEqual({ password: 'eightchr' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 

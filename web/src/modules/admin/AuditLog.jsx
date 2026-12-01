@@ -1,11 +1,14 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useResourceMeta } from '../../crud/useResourceMeta.js';
 import { api } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { CalendarDays, Database, GitCompareArrows, ScrollText, SearchX, ShieldAlert, UserRound, Zap } from 'lucide-react';
+import { ArrowUpRight, CalendarDays, Database, GitCompareArrows, ScrollText, SearchX, UserRound, Zap } from 'lucide-react';
 import { formatDate, formatDateTime, humanize } from '../../lib/format.js';
-import { Avatar, Badge, Button, DataTable, DateInput, Dialog, EmptyState, Field, FilterBar, FilterChip, IconButton, KeyValue, PageHeader, Pagination } from '../../ui';
+import { Avatar, Badge, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, IconButton, KeyValue, LinkButton, NoAccess, PageHeader, Pagination } from '../../ui';
 import { diffAudit, displayValue } from './auditDiff.js';
+import { auditRoute, entityLabel } from './auditRoutes.js';
 import './admin.css';
 
 // Offered until the server's list of recorded actions arrives (GET /admin/audit-log/actions), and if it cannot be read.
@@ -36,6 +39,20 @@ function Actor({ row }) {
   );
 }
 
+/** The record an entry is about: a link to its page where it has one (see auditRoutes.js), else its id. */
+function RecordLink({ row, resources }) {
+  const id = row.entity_id;
+  if (id === null || id === undefined) return '—';
+  const to = auditRoute(row, resources);
+  if (!to) return <span className="mono">{id}</span>;
+  return (
+    <Link className="admin-record" to={to} onClick={(event) => event.stopPropagation()} aria-label={`Open ${entityLabel(row.entity).toLowerCase()} ${id}`}>
+      <span className="mono">{id}</span>
+      <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
+    </Link>
+  );
+}
+
 /** The before and after of one audit entry, as a list of changed fields. */
 export function AuditChange({ row }) {
   const { kind, changes } = diffAudit(row.before, row.after);
@@ -47,7 +64,7 @@ export function AuditChange({ row }) {
         items={[
           { label: 'When', value: formatDateTime(row.at) },
           { label: 'Who', value: who(row) },
-          { label: 'Record', value: `${humanize(row.entity)}${row.entity_id !== null && row.entity_id !== undefined ? ` ${row.entity_id}` : ''}` },
+          { label: 'Record', value: `${entityLabel(row.entity)}${row.entity_id !== null && row.entity_id !== undefined ? ` ${row.entity_id}` : ''}` },
           { label: 'Action', value: <ActionBadge action={row.action} /> },
         ]}
       />
@@ -94,6 +111,7 @@ export function AuditLog() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [open, setOpen] = useState(null);
+  const { resources } = useResourceMeta();
 
   const entities = useQuery({ queryKey: ['admin', 'audit-log', 'entities'], queryFn: () => api.get('/admin/audit-log/entities'), enabled: canView });
   // Names only, readable by compliance as well as administrators.
@@ -112,7 +130,7 @@ export function AuditLog() {
     return (
       <>
         <PageHeader title="Audit log" />
-        <EmptyState icon={ShieldAlert} title="Only administrators and compliance can read the audit log" description="Ask an administrator if you need to see who changed a record." />
+        <NoAccess title="You do not have access to the audit log" reason="Only compliance and administrators can read it." />
       </>
     );
   }
@@ -122,7 +140,7 @@ export function AuditLog() {
     setPage(1);
   };
   const filtered = Object.values(filters).some(Boolean);
-  const entityOptions = (Array.isArray(entities.data) ? entities.data : []).map((value) => ({ value, label: humanize(value) }));
+  const entityOptions = (Array.isArray(entities.data) ? entities.data : []).map((value) => ({ value, label: entityLabel(value) }));
   const userOptions = (Array.isArray(users.data) ? users.data : []).map((u) => ({ value: u.id, label: u.label || u.login }));
   const actionNames = Array.isArray(actions.data) && actions.data.length ? actions.data : COMMON_ACTIONS;
   // Keep the chosen action in the list even when the record type just picked has no such action.
@@ -155,8 +173,8 @@ export function AuditLog() {
           { key: 'at', label: 'When', format: 'datetime', width: 170 },
           { key: 'user_name', label: 'Who', render: (row) => <Actor row={row} /> },
           { key: 'action', label: 'Action', width: 180, format: (v) => <ActionBadge action={v} /> },
-          { key: 'entity', label: 'Record type', format: (v) => humanize(v) },
-          { key: 'entity_id', label: 'Record id', width: 110, mono: true },
+          { key: 'entity', label: 'Record type', format: (v) => entityLabel(v) },
+          { key: 'entity_id', label: 'Record', width: 110, render: (row) => <RecordLink row={row} resources={resources} /> },
         ]}
         rows={log.data?.rows}
         loading={log.isPending}
@@ -180,7 +198,13 @@ export function AuditLog() {
           />
         )}
       />
-      <Dialog open={Boolean(open)} onClose={() => setOpen(null)} title="Change details" size="lg" footer={<Button onClick={() => setOpen(null)}>Close</Button>}>
+      <Dialog open={Boolean(open)} onClose={() => setOpen(null)} title="Change details" size="lg" footer={(
+          <>
+            {open && auditRoute(open, resources) ? <LinkButton variant="ghost" to={auditRoute(open, resources)} iconRight={ArrowUpRight}>Open record</LinkButton> : null}
+            <Button onClick={() => setOpen(null)}>Close</Button>
+          </>
+        )}
+      >
         {open ? <AuditChange row={open} /> : null}
       </Dialog>
     </>

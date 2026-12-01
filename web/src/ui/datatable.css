@@ -20,6 +20,10 @@
 }
 
 .wc-table-wrap {
+  /* The containing block of what is positioned inside the table (a visually hidden caption or
+     header label): it is then clipped with the table when the table scrolls sideways, and
+     adds no scroll width to the page around it. */
+  position: relative;
   overflow: auto;
   max-height: var(--wc-table-max-h, calc(100dvh - 15rem));
   min-height: 0;
@@ -106,12 +110,13 @@
 }
 
 /* Links in a table are quiet until hovered: the data is the content. */
-.wc-table td a {
+/* Not a link drawn as a button (the action of an empty state): that keeps its own colours. */
+.wc-table td a:not(.wc-btn) {
   color: var(--text);
   font-weight: 500;
 }
 
-.wc-table td a:hover {
+.wc-table td a:not(.wc-btn):hover {
   color: var(--accent);
 }
 

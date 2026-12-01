@@ -13,7 +13,7 @@ export { PositionDialog } from './PositionDialog.jsx';
 registerAccountTab({
   key: 'holdings',
   label: 'Holdings',
-  order: 200,
+  order: 11,
   render: ({ account }) => <HoldingsView scope={{ scope_kind: 'account', scope_id: account.id }} showAllocation={false} />,
 });
 

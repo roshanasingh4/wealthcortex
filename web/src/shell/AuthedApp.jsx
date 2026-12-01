@@ -2,6 +2,9 @@ import { Suspense, lazy } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { ResourceForm } from '../crud/ResourceForm.jsx';
 import { ResourceList } from '../crud/ResourceList.jsx';
+import { usePermission } from '../lib/permissions.js';
+import { NoAccess } from '../ui/feedback.jsx';
+import { PageHeader } from '../ui/layout.jsx';
 import { AppShell } from './AppShell.jsx';
 import { getModuleRoutes } from './modules.js';
 import { NotFound } from './NotFound.jsx';
@@ -12,12 +15,32 @@ import { PageSkeleton } from './PageSkeleton.jsx';
 // The style guide is a further chunk: only administrators open it.
 const StyleGuide = lazy(() => import('./StyleGuide.jsx').then((module) => ({ default: module.StyleGuide })));
 
+/**
+ * A page that needs a permission (see lib/permissions.js). Without it the page is not
+ * mounted at all, so none of its requests are sent and refused: the user gets the page title
+ * and the reason instead.
+ */
+function Guarded({ permission, title, children }) {
+  const { allowed, reason } = usePermission(permission, { what: 'open this page' });
+  if (allowed) return children;
+  return (
+    <>
+      <PageHeader title={title || 'No access'} />
+      <NoAccess title="You do not have access to this page" reason={reason} />
+    </>
+  );
+}
+
 export default function AuthedApp() {
   return (
     <Routes>
       <Route element={<AppShell />}>
         {getModuleRoutes().map((route) => (
-          <Route key={route.path} path={route.path} element={route.element} />
+          <Route
+            key={route.path}
+            path={route.path}
+            element={route.permission ? <Guarded permission={route.permission} title={route.title}>{route.element}</Guarded> : route.element}
+          />
         ))}
         <Route
           path="/styleguide"

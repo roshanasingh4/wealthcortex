@@ -49,7 +49,7 @@ export function Users() {
     );
   }
 
-  const newButton = <LinkButton to="/admin/users/new" variant="primary" icon={UserPlus}>Add user</LinkButton>;
+  const newButton = <LinkButton to="/admin/users/new" variant="primary" icon={UserPlus}>New user</LinkButton>;
   return (
     <>
       <PageHeader title="Users" description="Everyone who can sign in, the roles they hold and whether they can sign in now." actions={newButton} />

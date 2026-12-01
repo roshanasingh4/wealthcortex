@@ -31,7 +31,7 @@ export function SecuritySearch() {
   const filtered = Boolean(term || family);
   const add = hasRole(user, WRITE_ROLES) ? (
     <LinkButton to="/securities/new" variant="primary" icon={Plus}>
-      Add security
+      New security
     </LinkButton>
   ) : null;
 
