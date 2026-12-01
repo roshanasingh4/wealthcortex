@@ -1,0 +1,270 @@
+/* Administration screens. Colours, sizes and spacing come from ui/tokens.css. */
+
+.wc-toolbar > .admin-search {
+  width: 260px;
+}
+
+.admin-form {
+  max-width: 760px;
+  padding: var(--wc-5);
+  background: var(--wc-surface);
+  border: 1px solid var(--wc-rule);
+}
+
+.admin-form__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wc-4);
+  margin-top: var(--wc-6);
+  padding-top: var(--wc-4);
+  border-top: 1px solid var(--wc-rule);
+}
+
+.admin-form__actions--flush {
+  gap: var(--wc-2);
+  margin-top: var(--wc-3);
+  padding-top: 0;
+  border-top: 0;
+}
+
+.admin-notice {
+  max-width: 760px;
+  margin-bottom: var(--wc-3);
+  padding: var(--wc-2) var(--wc-3);
+  border-left: 3px solid var(--wc-rule-strong);
+  background: var(--wc-surface);
+  font-size: var(--wc-text-sm);
+}
+
+.admin-notice--error {
+  border-left-color: var(--wc-brick);
+  background: var(--wc-brick-tint);
+  color: var(--wc-brick-strong);
+}
+
+.admin-notice ul {
+  margin-top: var(--wc-1);
+  padding-left: var(--wc-4);
+  list-style: disc;
+}
+
+/* Roles: a checkbox and one line on what the role is for. */
+.admin-roles {
+  margin: var(--wc-5) 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.admin-roles legend {
+  padding: 0;
+  margin-bottom: var(--wc-1);
+  font-size: var(--wc-text-sm);
+  font-weight: 560;
+}
+
+.admin-roles ul {
+  border-top: 1px solid var(--wc-rule);
+}
+
+.admin-roles li {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: var(--wc-1) var(--wc-4);
+  align-items: baseline;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.admin-roles__what {
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.admin-roles__error {
+  margin-top: var(--wc-1);
+  font-size: var(--wc-text-xs);
+  color: var(--wc-brick);
+}
+
+.admin-section {
+  max-width: 760px;
+}
+
+.admin-section h2 {
+  margin-bottom: var(--wc-1);
+}
+
+.admin-section__lede {
+  margin-bottom: var(--wc-3);
+  color: var(--wc-muted);
+}
+
+.admin-subhead {
+  margin-bottom: var(--wc-1);
+}
+
+/* Access rules: kind, record, remove. */
+.admin-rules {
+  border-top: 1px solid var(--wc-rule);
+}
+
+.admin-rules__row {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) auto;
+  gap: var(--wc-2);
+  align-items: center;
+  padding: var(--wc-2) 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.admin-rules__none {
+  padding: var(--wc-2) 0;
+  border-top: 1px solid var(--wc-rule);
+  border-bottom: 1px solid var(--wc-rule);
+  font-size: var(--wc-text-sm);
+}
+
+/* Audit log */
+.admin-daterange {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wc-1);
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.admin-daterange .wc-input {
+  width: 150px;
+}
+
+.admin-diff {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px solid var(--wc-ink);
+  font-size: var(--wc-text-sm);
+}
+
+.admin-diff th,
+.admin-diff td {
+  padding: 6px var(--wc-3) 6px 0;
+  border-bottom: 1px solid var(--wc-rule);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.admin-diff thead th {
+  font-size: var(--wc-text-xs);
+  font-weight: 560;
+  color: var(--wc-muted);
+}
+
+.admin-diff tbody th {
+  width: 28%;
+  font-weight: 400;
+  color: var(--wc-muted);
+}
+
+.admin-diff td {
+  width: 36%;
+}
+
+.admin-diff__old {
+  color: var(--wc-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--wc-rule-strong);
+}
+
+/* Jobs */
+.admin-jobs__live {
+  margin-bottom: var(--wc-2);
+  font-size: var(--wc-text-sm);
+}
+
+.admin-jobs__error {
+  margin-top: var(--wc-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Approvals */
+.admin-approvals__count {
+  font-size: var(--wc-text-sm);
+  color: var(--wc-muted);
+}
+
+.admin-approvals__group {
+  margin-bottom: var(--wc-2);
+}
+
+.admin-approvals__n {
+  margin-left: var(--wc-2);
+  font-size: var(--wc-text-sm);
+  font-weight: 400;
+  color: var(--wc-muted);
+}
+
+.admin-approvals__actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wc-2);
+  font-size: var(--wc-text-xs);
+}
+
+/* Parameters: description on the left, its editor on the right. */
+.admin-params {
+  max-width: 860px;
+}
+
+.admin-params h2 {
+  padding-bottom: var(--wc-1);
+  border-bottom: 1px solid var(--wc-ink);
+}
+
+.admin-params__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: var(--wc-2) var(--wc-6);
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--wc-rule);
+}
+
+.admin-params__label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.admin-params__key {
+  font-size: var(--wc-text-xs);
+  color: var(--wc-muted);
+}
+
+.admin-params__editor .wc-input {
+  width: 100%;
+}
+
+.admin-params__editor--box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.admin-params__error {
+  margin-top: var(--wc-1);
+  font-size: var(--wc-text-xs);
+  color: var(--wc-brick);
+}
+
+@media (max-width: 720px) {
+  .admin-roles li,
+  .admin-rules__row,
+  .admin-params__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

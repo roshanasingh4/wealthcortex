@@ -16,7 +16,7 @@ export function buildNav(moduleNav, resources) {
     if (!groups.get(name).some((existing) => existing.path === link.path)) groups.get(name).push(link);
   };
   for (const item of moduleNav) add(item.group, { label: item.label, path: item.path });
-  const generated = [...resources].sort((a, b) => String(a.labelPlural || a.name).localeCompare(String(b.labelPlural || b.name)));
+  const generated = resources.filter((r) => !r.hidden).sort((a, b) => String(a.labelPlural || a.name).localeCompare(String(b.labelPlural || b.name)));
   for (const resource of generated) add(resource.group, { label: resource.labelPlural || resource.label || resource.name, path: `/r/${resource.name}` });
   return [...groups.entries()].filter(([, links]) => links.length).map(([group, links]) => ({ group, links }));
 }

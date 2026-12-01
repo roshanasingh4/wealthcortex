@@ -56,6 +56,24 @@
   text-decoration: none;
 }
 
+.wc-rail__brand {
+  gap: var(--wc-2);
+  min-width: 0;
+}
+
+/* The firm this installation belongs to, beside the product name. */
+.wc-rail__firm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wc-on-ink-muted);
+  font-size: var(--wc-text-sm);
+  font-weight: 400;
+  font-stretch: 100%;
+  letter-spacing: 0;
+}
+
 .wc-rail__brand:hover {
   color: #fff;
 }
@@ -238,6 +256,11 @@
 
 .wc-bar :focus-visible {
   outline-color: #fff;
+}
+
+/* Dialogs opened from the bar sit on a light surface again. */
+.wc-bar .wc-dialog :focus-visible {
+  outline-color: var(--wc-green);
 }
 
 .wc-bar__menu {

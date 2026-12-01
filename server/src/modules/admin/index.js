@@ -23,13 +23,14 @@ const updateSchema = createSchema.omit({ password: true, login: true }).partial(
 const resources = [
   {
     name: 'parameters', table: 'parameter', label: 'Parameter', group: 'Administration', labelField: 'key', searchFields: ['key', 'category', 'description'],
-    defaultSort: 'category', noDelete: true, writeRoles: ['admin'],
+    defaultSort: 'category', noDelete: true, hidden: true, writeRoles: ['admin'],
     fields: [
       { name: 'category', label: 'Area', type: 'text', readOnly: true },
       { name: 'key', label: 'Parameter', type: 'text', readOnly: true },
       { name: 'value', label: 'Value', type: 'text' },
       { name: 'description', label: 'What it controls', type: 'text', readOnly: true },
       { name: 'data_type', label: 'Type', type: 'text', readOnly: true, list: false },
+      { name: 'options', label: 'Choices', type: 'json', readOnly: true, list: false },
     ],
   },
   {
@@ -161,7 +162,7 @@ function register(router) {
         `select t.id, ${labelExpr(def)} as label, t.updated_at, t.updated_by, u.name as changed_by
          from ${def.table} t left join app_user u on u.id = t.updated_by
          where t.approval_status = 'pending' order by t.updated_at limit 200`);
-      for (const r of rows) out.push({ resource: def.name, resource_label: def.label, ...r, can_decide: r.updated_by !== req.user.id });
+      for (const r of rows) out.push({ resource: def.name, resource_label: def.label, resource_label_plural: def.labelPlural || `${def.label}s`, ...r, can_decide: r.updated_by !== req.user.id });
     }
     out.sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at));
     res.json({ rows: out, total: out.length });

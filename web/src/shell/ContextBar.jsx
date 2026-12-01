@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useAuth } from '../lib/auth.jsx';
 import { scopeKind, useCoverage } from '../lib/coverage.jsx';
+import { useFirmContext } from '../lib/firm.jsx';
 import { formatDate, humanize, today } from '../lib/format.js';
 import { Button, DateInput } from '../ui';
+import { ChangePassword } from './ChangePassword.jsx';
 import { CoveragePicker } from './CoveragePicker.jsx';
 import { usePopover } from './usePopover.js';
 
@@ -31,7 +33,10 @@ function Caret() {
 
 function AsOf() {
   const coverage = useCoverage();
+  const firm = useFirmContext();
   const { open, setOpen, ref } = usePopover();
+  // "Latest processed" is the firm's processing date; say which date that is.
+  const latest = firm.processing_date ? `Latest processed, ${formatDate(firm.processing_date)}` : 'Latest processed';
   const pick = (value) => {
     coverage.setAsOf(value);
     setOpen(false);
@@ -40,7 +45,7 @@ function AsOf() {
     <div className="wc-bar__slot" ref={ref}>
       <button type="button" className="wc-bar__control" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
         <span className="wc-bar__label">As of</span>
-        <span className="wc-bar__value">{coverage.as_of ? formatDate(coverage.as_of) : 'Latest processed'}</span>
+        <span className="wc-bar__value">{coverage.as_of ? formatDate(coverage.as_of) : latest}</span>
         <Caret />
       </button>
       {open ? (
@@ -51,7 +56,7 @@ function AsOf() {
           <DateInput id="wc-asof-date" value={coverage.as_of || ''} max={today()} onChange={(value) => coverage.setAsOf(value || null)} autoFocus />
           <div className="wc-pop__quick">
             <Button size="sm" onClick={() => pick(null)}>
-              Latest processed date
+              {firm.processing_date ? `Latest processed date, ${formatDate(firm.processing_date)}` : 'Latest processed date'}
             </Button>
             <Button size="sm" onClick={() => pick(lastMonthEnd())}>
               Last month end
@@ -69,6 +74,7 @@ function AsOf() {
 function UserMenu() {
   const { user, logout } = useAuth();
   const { open, setOpen, ref } = usePopover();
+  const [changing, setChanging] = useState(false);
   if (!user) return null;
   const name = user.name || user.login;
   return (
@@ -83,12 +89,22 @@ function UserMenu() {
           <p className="wc-pop__meta">Signed in as {user.login}</p>
           {Array.isArray(user.roles) && user.roles.length ? <p className="wc-pop__meta">{user.roles.map(humanize).join(', ')}</p> : null}
           <div className="wc-pop__quick">
+            <Button
+              size="sm"
+              onClick={() => {
+                setOpen(false);
+                setChanging(true);
+              }}
+            >
+              Change password
+            </Button>
             <Button size="sm" onClick={logout}>
               Sign out
             </Button>
           </div>
         </div>
       ) : null}
+      <ChangePassword open={changing} onClose={() => setChanging(false)} />
     </div>
   );
 }

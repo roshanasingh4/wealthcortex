@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
+import { useFirmContext } from '../lib/firm.jsx';
 import { useNav } from './nav.js';
 
 const COLLAPSED_KEY = 'wc_rail_collapsed';
@@ -19,6 +20,7 @@ function readCollapsed() {
  */
 export function Rail({ open, onNavigate }) {
   const { groups, isLoading, error } = useNav();
+  const firm = useFirmContext();
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const filterRef = useRef(null);
@@ -62,7 +64,12 @@ export function Rail({ open, onNavigate }) {
   return (
     <aside className={['wc-rail', open && 'is-open'].filter(Boolean).join(' ')}>
       <Link to="/" className="wc-rail__brand" onClick={onNavigate}>
-        WealthCortex
+        <span>WealthCortex</span>
+        {firm.display_name ? (
+          <span className="wc-rail__firm" title={firm.name || firm.display_name}>
+            {firm.display_name}
+          </span>
+        ) : null}
       </Link>
       <div className="wc-rail__filter">
         <label className="visually-hidden" htmlFor="wc-rail-filter">
