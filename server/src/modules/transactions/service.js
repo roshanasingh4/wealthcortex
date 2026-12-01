@@ -1,0 +1,606 @@
+// Posting service: the only code that writes txn, ledger_entry, tax_lot, lot_closure and capital_flow.
+// See README.md in this folder for the contract other modules rely on.
+
+import { many, one, pool } from '../../db.js';
+import { conflict, HttpError, notFound, rule } from '../../http.js';
+import { audit } from '../../lib/audit.js';
+import { isDate } from '../../lib/dates.js';
+import { D, ZERO } from '../../lib/money.js';
+import {
+  ACQUIRED_DATE_TYPES, allowedSecurityFamilies, applyTxn, canOverrideTreatment, computeAmounts, invalid, newState,
+} from './engine.js';
+
+const DECIMAL_FIELDS = ['quantity', 'price', 'gross_amount', 'brokerage', 'taxes', 'other_charges', 'accrued_interest', 'net_amount', 'cost_override'];
+const ID_FIELDS = ['account_id', 'security_id', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'batch_id'];
+const DATE_FIELDS = ['trade_date', 'settle_date', 'acquired_date'];
+const TEXT_FIELDS = ['external_ref', 'narration', 'source_ref'];
+const SOURCES = ['manual', 'import', 'corporate_action', 'order', 'fee', 'system'];
+const DECIMAL_RE = /^-?\d{1,18}(\.\d{1,10})?$/;
+
+/** Fields accepted by postTransaction, for callers that want to pick them out of a larger object. */
+export const INPUT_FIELDS = ['type', 'source', 'capital_treatment', ...ID_FIELDS, ...DATE_FIELDS, ...DECIMAL_FIELDS, ...TEXT_FIELDS];
+
+const TXN_SELECT = `
+  select t.*, tt.code as type_code, tt.name as type_name, tt.family as type_family, tt.qty_effect, tt.cash_effect, tt.lot_action,
+         tt.income_kind, tt.expense_kind, tt.capital_treatment as native_treatment,
+         a.code as account_code, a.name as account_name, s.code as security_code, s.name as security_name
+  from txn t
+  join txn_type tt on tt.id = t.txn_type_id
+  join account a on a.id = t.account_id
+  left join security s on s.id = t.security_id`;
+
+/** Types whose result depends on what happened earlier in the same account + security. */
+const REPLAYED_SQL = "(tt.lot_action <> 'none' or tt.income_kind = 'interest')";
+const isReplayed = (t) => !!t.security_id && (t.lot_action !== 'none' || t.income_kind === 'interest');
+const pairKey = (t) => `${t.account_id}:${t.security_id}`;
+
+// ---- small helpers ----
+
+function assertTxClient(db) {
+  if (db === pool) throw new Error('Posting needs a transaction client: call it inside withTx(async (tx) => ...) and pass tx');
+}
+
+let savepointSeq = 0;
+/** Run fn so that it either completes or leaves no trace, without ending the caller's transaction. */
+async function atomic(db, fn) {
+  assertTxClient(db);
+  const name = `wc_post_${++savepointSeq}`;
+  try {
+    await db.query(`savepoint ${name}`);
+  } catch (err) {
+    if (err.code === '25P01') throw new Error('Posting needs an open database transaction: call it inside withTx(async (tx) => ...) and pass tx');
+    throw err;
+  }
+  try {
+    const result = await fn();
+    await db.query(`release savepoint ${name}`);
+    return result;
+  } catch (err) {
+    await db.query(`rollback to savepoint ${name}`).catch(() => {});
+    await db.query(`release savepoint ${name}`).catch(() => {});
+    throw err;
+  }
+}
+
+async function insertMany(db, table, cols, rows, returning = null) {
+  const out = [];
+  const size = Math.max(1, Math.floor(5000 / cols.length));
+  for (let i = 0; i < rows.length; i += size) {
+    const chunk = rows.slice(i, i + size);
+    const params = [];
+    const values = chunk.map((r) => `(${cols.map((c) => { params.push(r[c] ?? null); return `$${params.length}`; }).join(', ')})`);
+    const res = await db.query(`insert into ${table} (${cols.map((c) => `"${c}"`).join(', ')}) values ${values.join(', ')}${returning ? ` returning ${returning}` : ''}`, params);
+    out.push(...res.rows);
+  }
+  return out;
+}
+
+let ledgerAccountIds = null;
+async function ledgerAccountId(db, code) {
+  if (!ledgerAccountIds || !ledgerAccountIds.has(code)) {
+    ledgerAccountIds = new Map((await many(db, 'select id, code from ledger_account')).map((r) => [r.code, r.id]));
+  }
+  const id = ledgerAccountIds.get(code);
+  if (!id) throw new Error(`Ledger account ${code} is missing`);
+  return id;
+}
+
+const fix = (v, dp) => D(v).toFixed(dp);
+
+// ---- input ----
+
+function normalize(raw) {
+  if (!raw || typeof raw !== 'object') throw invalid([{ path: '', message: 'Expected a transaction object' }]);
+  const out = {};
+  const errors = [];
+  const blank = (v) => v === undefined || v === null || v === '';
+  for (const k of DECIMAL_FIELDS) {
+    if (blank(raw[k])) continue;
+    const s = typeof raw[k] === 'number' ? String(raw[k]) : raw[k];
+    if (typeof s !== 'string' || !DECIMAL_RE.test(s.trim())) errors.push({ path: k, message: 'Must be a decimal number' });
+    else out[k] = s.trim();
+  }
+  for (const k of ID_FIELDS) {
+    if (blank(raw[k])) continue;
+    const n = Number(raw[k]);
+    if (!Number.isInteger(n) || n <= 0) errors.push({ path: k, message: 'Must be a record id' });
+    else out[k] = n;
+  }
+  for (const k of DATE_FIELDS) {
+    if (blank(raw[k])) continue;
+    if (!isDate(raw[k])) errors.push({ path: k, message: 'Must be a date (YYYY-MM-DD)' });
+    else out[k] = raw[k];
+  }
+  for (const k of TEXT_FIELDS) {
+    if (blank(raw[k])) continue;
+    if (typeof raw[k] !== 'string') errors.push({ path: k, message: 'Must be text' });
+    else out[k] = raw[k].trim() || undefined;
+  }
+  if (blank(raw.type) || typeof raw.type !== 'string') errors.push({ path: 'type', message: 'Required' });
+  else out.type = raw.type.trim().toUpperCase();
+  if (!out.account_id && !errors.some((e) => e.path === 'account_id')) errors.push({ path: 'account_id', message: 'Required' });
+  if (!out.trade_date && !errors.some((e) => e.path === 'trade_date')) errors.push({ path: 'trade_date', message: 'Required' });
+  if (!blank(raw.source)) {
+    if (!SOURCES.includes(raw.source)) errors.push({ path: 'source', message: `Must be one of ${SOURCES.join(', ')}` });
+    else out.source = raw.source;
+  }
+  if (!blank(raw.capital_treatment)) {
+    if (!['cash', 'capital'].includes(raw.capital_treatment)) errors.push({ path: 'capital_treatment', message: 'Must be cash or capital' });
+    else out.capital_treatment = raw.capital_treatment;
+  }
+  if (errors.length) throw invalid(errors);
+  return out;
+}
+
+/** Validate an input against the masters and work out the txn row to insert. Locks the account row. */
+async function prepare(db, raw, user) {
+  const input = normalize(raw);
+  const type = await one(db, 'select * from txn_type where code = $1', [input.type]);
+  if (!type) throw invalid([{ path: 'type', message: `Unknown transaction type "${input.type}"` }]);
+
+  const account = await one(db, `
+    select id, code, status, approval_status, inception_date, default_capital_treatment
+    from account where id = $1 for update`, [input.account_id]);
+  if (!account) throw rule('Account not found', [{ path: 'account_id', message: 'Not found' }]);
+  if (account.approval_status !== 'approved') throw rule(`Account ${account.code} has not been approved yet`, [{ path: 'account_id', message: 'Not approved' }]);
+  if (account.status !== 'active') throw rule(`Account ${account.code} is ${account.status}; only active accounts can transact`, [{ path: 'account_id', message: `Account is ${account.status}` }]);
+  if (account.inception_date && input.trade_date < account.inception_date) {
+    throw rule(`Trade date ${input.trade_date} is before the account's inception date ${account.inception_date}`, [{ path: 'trade_date', message: 'Before inception date' }]);
+  }
+
+  let security = null;
+  if (type.needs_security && !input.security_id) throw rule(`${type.name} needs a security`, [{ path: 'security_id', message: 'Required' }]);
+  if (input.security_id) {
+    security = await one(db, `
+      select s.id, s.code, s.name, s.active, s.approval_status, s.multiplier, st.family
+      from security s join security_type st on st.id = s.security_type_id where s.id = $1`, [input.security_id]);
+    if (!security) throw rule('Security not found', [{ path: 'security_id', message: 'Not found' }]);
+    if (security.approval_status !== 'approved') throw rule(`Security ${security.code} has not been approved yet`, [{ path: 'security_id', message: 'Not approved' }]);
+    if (!security.active) throw rule(`Security ${security.code} is inactive`, [{ path: 'security_id', message: 'Inactive' }]);
+    const families = allowedSecurityFamilies(type);
+    if (families && !families.includes(security.family)) {
+      throw rule(`${type.name} cannot be used with ${security.code} (a ${security.family} security)`, [{ path: 'security_id', message: `Not valid for ${type.name}` }]);
+    }
+  }
+
+  if (input.settle_date && input.settle_date < input.trade_date) throw rule('Settlement date cannot be before the trade date', [{ path: 'settle_date', message: 'Before trade date' }]);
+  if (input.acquired_date) {
+    if (!ACQUIRED_DATE_TYPES.includes(type.code)) throw rule(`An acquisition date is not allowed for ${type.name}`, [{ path: 'acquired_date', message: 'Not allowed for this type' }]);
+    if (input.acquired_date > input.trade_date) throw rule('Acquisition date cannot be after the trade date', [{ path: 'acquired_date', message: 'After trade date' }]);
+  }
+
+  const native = type.capital_treatment;
+  let treatment = native;
+  if (input.capital_treatment && input.capital_treatment !== native) {
+    if (native === 'capital') throw rule(`${type.name} always affects capital`, [{ path: 'capital_treatment', message: 'Cannot be cash for this type' }]);
+    if (!canOverrideTreatment(type)) throw rule(`${type.name} cannot be treated as a capital movement`, [{ path: 'capital_treatment', message: 'Not allowed for this type' }]);
+    treatment = 'capital';
+  } else if (!input.capital_treatment && canOverrideTreatment(type) && account.default_capital_treatment === 'capital') {
+    treatment = 'capital';
+  }
+
+  const amounts = computeAmounts(type, input, security);
+
+  if (input.external_ref) {
+    const dup = await one(db, "select id from txn where account_id = $1 and external_ref = $2 and status = 'posted'", [account.id, input.external_ref]);
+    if (dup) throw conflict(`A transaction with reference "${input.external_ref}" already exists in account ${account.code}`);
+  }
+
+  const overridden = treatment === 'capital' && native !== 'capital';
+  return {
+    account_id: account.id,
+    txn_type_id: type.id,
+    security_id: security?.id ?? null,
+    trade_date: input.trade_date,
+    settle_date: input.settle_date ?? null,
+    quantity: fix(amounts.quantity, 6),
+    price: fix(amounts.price, 6),
+    gross_amount: fix(amounts.gross, 4),
+    brokerage: fix(amounts.brokerage, 4),
+    taxes: fix(amounts.taxes, 4),
+    other_charges: fix(amounts.other_charges, 4),
+    accrued_interest: fix(amounts.accrued_interest, 4),
+    // What actually moved through the account's bank: nothing when the investor funded or received it directly.
+    net_amount: fix(overridden ? ZERO : amounts.consideration, 4),
+    broker_id: input.broker_id ?? null,
+    account_bank_id: input.account_bank_id ?? null,
+    account_custody_id: input.account_custody_id ?? null,
+    exchange_id: input.exchange_id ?? null,
+    counterparty_id: input.counterparty_id ?? null,
+    external_ref: input.external_ref ?? null,
+    narration: input.narration ?? null,
+    source: input.source ?? 'manual',
+    source_ref: input.source_ref ?? null,
+    batch_id: input.batch_id ?? null,
+    capital_treatment: treatment,
+    cost_override: input.cost_override !== undefined ? fix(input.cost_override, 4) : null,
+    acquired_date: input.acquired_date ?? null,
+    status: 'posted',
+    created_by: user?.id ?? null,
+    updated_by: user?.id ?? null,
+  };
+}
+
+async function insertTxn(db, row) {
+  const cols = Object.keys(row);
+  const [{ id }] = await insertMany(db, 'txn', cols, [row], 'id');
+  return one(db, `${TXN_SELECT} where t.id = $1`, [id]);
+}
+
+// ---- lots, ledger and capital flows ----
+
+/**
+ * Holding-period thresholds from the parameter table: gains are long term when holding days exceed them.
+ * @returns { equity, other } in days (defaults 365 and 1095)
+ */
+export async function termThresholds(db) {
+  const params = Object.fromEntries((await many(db, "select key, value from parameter where key in ('equity_long_term_days', 'debt_long_term_days')")).map((p) => [p.key, p.value]));
+  const days = (key, fallback) => (/^\d+$/.test(params[key] ?? '') ? Number(params[key]) : fallback);
+  return { equity: days('equity_long_term_days', 365), other: days('debt_long_term_days', 1095) };
+}
+
+async function pairContext(db, accountId, securityId) {
+  const row = await one(db, `
+    select a.lot_method, coalesce(ss.equity_oriented, false) as equity_oriented
+    from account a cross join security s left join security_subtype ss on ss.id = s.security_subtype_id
+    where a.id = $1 and s.id = $2`, [accountId, securityId]);
+  if (!row) throw notFound('Account or security');
+  const thresholds = await termThresholds(db);
+  return { lotMethod: row.lot_method || 'fifo', longTermDays: row.equity_oriented ? thresholds.equity : thresholds.other };
+}
+
+const lotRow = (lot, accountId, securityId, user) => ({
+  account_id: accountId,
+  security_id: securityId,
+  open_txn_id: lot.open_txn_id,
+  open_date: lot.open_date,
+  acquired_date: lot.acquired_date,
+  side: lot.side,
+  quantity_open: fix(lot.quantity_open, 6),
+  quantity_remaining: fix(lot.quantity_remaining, 6),
+  cost_per_unit: lot.quantity_open.isZero() ? '0' : lot.cost_total.div(lot.quantity_open).toFixed(10),
+  cost_total: fix(lot.cost_total, 4),
+  cost_remaining: fix(lot.cost_remaining, 4),
+  created_by: user?.id ?? null,
+  updated_by: user?.id ?? null,
+});
+const LOT_COLS = ['account_id', 'security_id', 'open_txn_id', 'open_date', 'acquired_date', 'side', 'quantity_open', 'quantity_remaining', 'cost_per_unit', 'cost_total', 'cost_remaining', 'created_by', 'updated_by'];
+
+async function updateLots(db, lots, accountId, securityId, user) {
+  if (!lots.length) return;
+  const rows = lots.map((l) => ({ id: l.id, ...lotRow(l, accountId, securityId, user) }));
+  const col = (k) => rows.map((r) => (r[k] === null ? null : String(r[k])));
+  await db.query(`
+    update tax_lot l set open_date = v.open_date::date, acquired_date = v.acquired_date::date, side = v.side,
+      quantity_open = v.quantity_open::numeric, quantity_remaining = v.quantity_remaining::numeric,
+      cost_per_unit = v.cost_per_unit::numeric, cost_total = v.cost_total::numeric, cost_remaining = v.cost_remaining::numeric,
+      updated_at = now(), updated_by = $10
+    from unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[])
+      as v(id, open_date, acquired_date, side, quantity_open, quantity_remaining, cost_per_unit, cost_total, cost_remaining)
+    where l.id = v.id`,
+  [rows.map((r) => r.id), col('open_date'), col('acquired_date'), col('side'), col('quantity_open'), col('quantity_remaining'), col('cost_per_unit'), col('cost_total'), col('cost_remaining'), user?.id ?? null]);
+}
+
+async function insertLots(db, lots, accountId, securityId, user) {
+  if (!lots.length) return;
+  const rows = await insertMany(db, 'tax_lot', LOT_COLS, lots.map((l) => lotRow(l, accountId, securityId, user)), 'id, open_txn_id');
+  const ids = new Map(rows.map((r) => [r.open_txn_id, r.id]));
+  for (const l of lots) l.id = ids.get(l.open_txn_id);
+}
+
+async function insertClosures(db, closures, accountId, securityId, user) {
+  if (!closures.length) return;
+  await insertMany(db, 'lot_closure',
+    ['tax_lot_id', 'close_txn_id', 'account_id', 'security_id', 'close_date', 'quantity', 'proceeds', 'cost', 'gain', 'holding_days', 'term', 'created_by', 'updated_by'],
+    closures.map((c) => ({
+      tax_lot_id: c.lot.id, close_txn_id: c.close_txn_id, account_id: accountId, security_id: securityId, close_date: c.close_date,
+      quantity: fix(c.quantity, 6), proceeds: fix(c.proceeds, 4), cost: fix(c.cost, 4), gain: fix(c.gain, 4), holding_days: c.holding_days, term: c.term,
+      created_by: user?.id ?? null, updated_by: user?.id ?? null,
+    })));
+}
+
+/** Write the ledger entries and capital flow of each step ({ txn, entries, flow }). */
+async function writeEffects(db, steps, user) {
+  const entries = [];
+  const flows = [];
+  for (const { txn, entries: lines, flow } of steps) {
+    for (const l of lines) {
+      entries.push({
+        txn_id: txn.id, account_id: txn.account_id, ledger_account_id: await ledgerAccountId(db, l.code), date: txn.trade_date,
+        debit: fix(l.debit, 4), credit: fix(l.credit, 4), security_id: txn.security_id, narration: txn.narration,
+        created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      });
+    }
+    if (flow) flows.push({ account_id: txn.account_id, date: txn.trade_date, amount: fix(flow, 4), txn_id: txn.id, created_by: user?.id ?? null, updated_by: user?.id ?? null });
+  }
+  if (entries.length) await insertMany(db, 'ledger_entry', ['txn_id', 'account_id', 'ledger_account_id', 'date', 'debit', 'credit', 'security_id', 'narration', 'created_by', 'updated_by'], entries);
+  if (flows.length) await insertMany(db, 'capital_flow', ['account_id', 'date', 'amount', 'txn_id', 'created_by', 'updated_by'], flows);
+}
+
+/**
+ * Rebuild the tax lots, closures, ledger entries and capital flows of one account + security by replaying
+ * every posted transaction in (trade_date, id) order. The outcome is identical to having posted them in that order.
+ * Lot ids are kept (a lot belongs to its opening txn); closure and ledger entry ids are not.
+ *
+ * @returns { txns, lots, closures } counts
+ * @throws 422 if, in chronological order, a close exceeds the quantity open at that point
+ */
+export async function rebuildLots(db, accountId, securityId, user = null) {
+  assertTxClient(db);
+  await db.query('select id from account where id = $1 for update', [accountId]);
+  const ctx = await pairContext(db, accountId, securityId);
+  const txns = await many(db, `${TXN_SELECT}
+    where t.account_id = $1 and t.security_id = $2 and t.status = 'posted' and ${REPLAYED_SQL}
+    order by t.trade_date, t.id`, [accountId, securityId]);
+  const state = newState();
+  const steps = txns.map((txn) => ({ txn, ...applyTxn(state, txn, ctx) }));
+
+  await db.query('delete from lot_closure where account_id = $1 and security_id = $2', [accountId, securityId]);
+  const existing = new Map((await many(db, 'select id, open_txn_id from tax_lot where account_id = $1 and security_id = $2', [accountId, securityId])).map((r) => [r.open_txn_id, r.id]));
+  const keep = [];
+  const fresh = [];
+  for (const lot of state.lots) {
+    lot.id = existing.get(lot.open_txn_id);
+    (lot.id ? keep : fresh).push(lot);
+  }
+  const keepIds = new Set(keep.map((l) => l.id));
+  const stale = [...existing.values()].filter((id) => !keepIds.has(id));
+  if (stale.length) await db.query('delete from tax_lot where id = any($1)', [stale]);
+  await updateLots(db, keep, accountId, securityId, user);
+  await insertLots(db, fresh, accountId, securityId, user);
+  const closures = steps.flatMap((s) => s.closures);
+  await insertClosures(db, closures, accountId, securityId, user);
+
+  const ids = txns.map((t) => t.id);
+  if (ids.length) {
+    await db.query('delete from ledger_entry where txn_id = any($1)', [ids]);
+    await db.query('delete from capital_flow where txn_id = any($1)', [ids]);
+  }
+  await writeEffects(db, steps, user);
+  return { txns: txns.length, lots: state.lots.length, closures: closures.length };
+}
+
+/** Apply a txn known to be the latest of its pair to the lots as they stand (no replay). */
+async function applyLatest(db, txn, user) {
+  const ctx = await pairContext(db, txn.account_id, txn.security_id);
+  const lots = await many(db, `
+    select id, open_txn_id, open_date, acquired_date, side, quantity_open, quantity_remaining, cost_total, cost_remaining
+    from tax_lot where account_id = $1 and security_id = $2 and quantity_remaining > 0`, [txn.account_id, txn.security_id]);
+  const receivable = await one(db, `
+    select coalesce(sum(le.debit - le.credit), 0) as balance
+    from ledger_entry le join ledger_account la on la.id = le.ledger_account_id join txn t on t.id = le.txn_id
+    where la.code = 'RECEIVABLE' and le.account_id = $1 and le.security_id = $2 and t.status = 'posted'`, [txn.account_id, txn.security_id]);
+  const state = {
+    receivable: D(receivable.balance),
+    lots: lots.map((l) => ({
+      ...l, quantity_open: D(l.quantity_open), quantity_remaining: D(l.quantity_remaining), cost_total: D(l.cost_total), cost_remaining: D(l.cost_remaining),
+    })),
+  };
+  const step = { txn, ...applyTxn(state, txn, ctx) };
+  await updateLots(db, state.lots.filter((l) => l.touched), txn.account_id, txn.security_id, user);
+  if (step.opened) await insertLots(db, [step.opened], txn.account_id, txn.security_id, user);
+  await insertClosures(db, step.closures, txn.account_id, txn.security_id, user);
+  await writeEffects(db, [step], user);
+}
+
+async function hasLaterActivity(db, txn) {
+  return !!(await one(db, `
+    select 1 from txn t join txn_type tt on tt.id = t.txn_type_id
+    where t.account_id = $1 and t.security_id = $2 and t.status = 'posted' and t.trade_date > $3 and ${REPLAYED_SQL} limit 1`,
+  [txn.account_id, txn.security_id, txn.trade_date]));
+}
+
+/** What a posting produced, read back from the database. */
+async function postingResults(db, txnIds) {
+  const txns = await many(db, `${TXN_SELECT} where t.id = any($1)`, [txnIds]);
+  const lots = await many(db, 'select * from tax_lot where open_txn_id = any($1) order by id', [txnIds]);
+  const closures = await many(db, `
+    select c.*, l.open_date, l.acquired_date, l.open_txn_id, l.side
+    from lot_closure c join tax_lot l on l.id = c.tax_lot_id
+    where c.close_txn_id = any($1) order by l.acquired_date, l.open_date, c.id`, [txnIds]);
+  const ledger = await many(db, `
+    select le.id, le.txn_id, le.date, la.code as ledger_account, la.name as ledger_account_name, le.debit, le.credit, le.security_id
+    from ledger_entry le join ledger_account la on la.id = le.ledger_account_id
+    where le.txn_id = any($1) order by le.id`, [txnIds]);
+  const byId = new Map(txns.map((t) => [t.id, t]));
+  return txnIds.map((id) => ({
+    txn: byId.get(id),
+    lots: lots.filter((l) => l.open_txn_id === id),
+    closures: closures.filter((c) => c.close_txn_id === id),
+    ledger: ledger.filter((l) => l.txn_id === id),
+  }));
+}
+
+// ---- public API ----
+
+/**
+ * Post one transaction: validate, compute amounts, insert the txn, write balanced ledger entries,
+ * open or close tax lots and record the capital flow. All or nothing, inside the caller's transaction.
+ *
+ * @param db    a transaction client (from withTx)
+ * @param input see README.md
+ * @param user  { id } or null
+ * @returns { txn, lots, closures, ledger }
+ */
+export async function postTransaction(db, input, user = null) {
+  return atomic(db, async () => {
+    const txn = await insertTxn(db, await prepare(db, input, user));
+    if (!isReplayed(txn)) await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
+    else if (await hasLaterActivity(db, txn)) await rebuildLots(db, txn.account_id, txn.security_id, user);
+    else await applyLatest(db, txn, user);
+    return (await postingResults(db, [txn.id]))[0];
+  });
+}
+
+/**
+ * Post several transactions as one unit (all or nothing). Lots are worked out once per account + security
+ * after every row is in, so the inputs may arrive in any date order.
+ * A failing row is reported as "Row N: ..." with the same status code as postTransaction.
+ *
+ * @returns [{ txn, lots, closures, ledger }] in input order
+ */
+export async function postTransactions(db, inputs, user = null) {
+  if (!Array.isArray(inputs)) throw invalid([{ path: '', message: 'Expected a list of transactions' }]);
+  return atomic(db, async () => {
+    const txns = [];
+    const pairs = new Map();
+    const rowOf = new Map();
+    for (let i = 0; i < inputs.length; i++) {
+      try {
+        const txn = await insertTxn(db, await prepare(db, inputs[i], user));
+        txns.push(txn);
+        rowOf.set(txn.id, i + 1);
+        if (isReplayed(txn)) pairs.set(pairKey(txn), txn);
+        else await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
+      } catch (err) {
+        if (err instanceof HttpError) throw new HttpError(err.status, err.code, `Row ${i + 1}: ${err.message}`, (err.details || []).map((d) => ({ ...d, row: i + 1 })));
+        throw err;
+      }
+    }
+    for (const t of pairs.values()) await rebuildLots(db, t.account_id, t.security_id, user);
+    return postingResults(db, txns.map((t) => t.id));
+  });
+}
+
+/**
+ * Work out what postTransaction would do (amounts, lots that would close, ledger entries) without keeping anything.
+ * @returns { txn, lots, closures, ledger, preview: true }; ids in it are not real
+ */
+export async function previewTransaction(db, input, user = null) {
+  assertTxClient(db);
+  const name = `wc_preview_${++savepointSeq}`;
+  await db.query(`savepoint ${name}`);
+  try {
+    return { ...(await postTransaction(db, input, user)), preview: true };
+  } finally {
+    await db.query(`rollback to savepoint ${name}`).catch(() => {});
+    await db.query(`release savepoint ${name}`).catch(() => {});
+  }
+}
+
+const COPY_COLS = ['account_id', 'txn_type_id', 'security_id', 'trade_date', 'settle_date', 'quantity', 'price', 'gross_amount', 'brokerage', 'taxes',
+  'other_charges', 'accrued_interest', 'fx_rate', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'external_ref',
+  'source', 'source_ref', 'batch_id', 'capital_treatment', 'cost_override', 'acquired_date'];
+
+/** Mark a txn reversed and write its mirror, without touching lots. */
+async function reverseCore(db, txnId, user, reason) {
+  if (typeof reason !== 'string' || !reason.trim()) throw invalid([{ path: 'reason', message: 'Give a reason for the reversal' }]);
+  const found = await one(db, 'select id, account_id from txn where id = $1', [txnId]);
+  if (!found) throw notFound('Transaction');
+  await db.query('select id from account where id = $1 for update', [found.account_id]);
+  const original = await one(db, `${TXN_SELECT} where t.id = $1`, [txnId]);
+  if (original.reverses_txn_id) throw rule('This is a reversal entry and cannot itself be reversed');
+  if (original.status !== 'posted') throw rule(`Transaction ${txnId} is ${original.status === 'reversed' ? 'already reversed' : original.status}`);
+
+  const mirrorRow = Object.fromEntries(COPY_COLS.map((c) => [c, original[c]]));
+  Object.assign(mirrorRow, {
+    net_amount: fix(D(original.net_amount).neg(), 4),
+    narration: `Reversal of transaction ${txnId}: ${reason.trim()}`,
+    reverses_txn_id: txnId,
+    status: 'reversed',
+    created_by: user?.id ?? null,
+    updated_by: user?.id ?? null,
+  });
+  const [{ id: mirrorId }] = await insertMany(db, 'txn', Object.keys(mirrorRow), [mirrorRow], 'id');
+  await db.query(`
+    insert into ledger_entry (txn_id, account_id, ledger_account_id, date, debit, credit, security_id, narration, created_by, updated_by)
+    select $2, account_id, ledger_account_id, date, credit, debit, security_id, $3, $4, $4 from ledger_entry where txn_id = $1 order by id`,
+  [txnId, mirrorId, mirrorRow.narration, user?.id ?? null]);
+  await db.query(`
+    insert into capital_flow (account_id, date, amount, txn_id, created_by, updated_by)
+    select account_id, date, -amount, $2, $3, $3 from capital_flow where txn_id = $1`, [txnId, mirrorId, user?.id ?? null]);
+  await db.query("update txn set status = 'reversed', reversed_by_txn_id = $2, updated_at = now(), updated_by = $3 where id = $1", [txnId, mirrorId, user?.id ?? null]);
+  return { original, mirrorId };
+}
+
+/**
+ * Reverse a posted transaction. A mirror txn is written on the same trade date (linked through reverses_txn_id /
+ * reversed_by_txn_id), both rows end with status 'reversed', the ledger entries are reversed and the lots of the
+ * account + security are rebuilt as if the transaction had never been posted.
+ *
+ * @returns { txn, reversal } (the original after the change, and the mirror)
+ * @throws 404 unknown id; 422 already reversed, or a later sale would exceed the holding without this transaction
+ */
+export async function reverseTransaction(db, txnId, user = null, reason = '') {
+  return atomic(db, async () => {
+    const { original, mirrorId } = await reverseCore(db, txnId, user, reason);
+    if (isReplayed(original)) await rebuildLots(db, original.account_id, original.security_id, user);
+    await audit(db, user, 'txn', txnId, 'reverse', { status: 'posted' }, { status: 'reversed', reversed_by_txn_id: mirrorId, reason: reason.trim() });
+    const rows = await many(db, `${TXN_SELECT} where t.id = any($1)`, [[txnId, mirrorId]]);
+    return { txn: rows.find((r) => r.id === txnId), reversal: rows.find((r) => r.id === mirrorId) };
+  });
+}
+
+/**
+ * Amend a transaction: reverse it and post a replacement in one step. `input` is a complete postTransaction input;
+ * account_id, type, source, source_ref and batch_id default to the original's. Holdings are checked only on the
+ * final state, so an amendment that keeps later sales covered is accepted.
+ *
+ * @returns { txn, lots, closures, ledger, replaced, reversal }
+ */
+export async function amendTransaction(db, txnId, input, user = null, reason = 'Amended') {
+  return atomic(db, async () => {
+    const { original, mirrorId } = await reverseCore(db, txnId, user, reason);
+    const merged = {
+      account_id: original.account_id, type: original.type_code, source: original.source, source_ref: original.source_ref, batch_id: original.batch_id,
+      ...(input || {}),
+    };
+    const txn = await insertTxn(db, await prepare(db, merged, user));
+    const pairs = new Map();
+    if (isReplayed(original)) pairs.set(pairKey(original), original);
+    if (isReplayed(txn)) pairs.set(pairKey(txn), txn);
+    else await writeEffects(db, [{ txn, ...applyTxn(newState(), txn) }], user);
+    for (const t of pairs.values()) await rebuildLots(db, t.account_id, t.security_id, user);
+    await audit(db, user, 'txn', txnId, 'amend', { status: 'posted' }, { status: 'reversed', reversed_by_txn_id: mirrorId, replaced_by_txn_id: txn.id, reason });
+    const rows = await many(db, `${TXN_SELECT} where t.id = any($1)`, [[txnId, mirrorId]]);
+    return { ...(await postingResults(db, [txn.id]))[0], replaced: rows.find((r) => r.id === txnId), reversal: rows.find((r) => r.id === mirrorId) };
+  });
+}
+
+/** One transaction with its ledger entries, the lots it opened and the closures it made. Null when not found. */
+export async function getTransaction(db, id) {
+  const [result] = await postingResults(db, [Number(id)]);
+  if (!result?.txn) return null;
+  return { ...result.txn, ledger_entries: result.ledger, lots: result.lots, closures: result.closures };
+}
+
+const SORTS = { trade_date: 't.trade_date', id: 't.id', net_amount: 't.net_amount', quantity: 't.quantity', created_at: 't.created_at', settle_date: 't.settle_date' };
+
+/**
+ * Search transactions within a set of accounts.
+ * @param filters { account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize, sort, dir }
+ * @returns { rows, total, page, pageSize }
+ */
+export async function listTransactions(db, accountIds, filters = {}) {
+  const where = ['t.account_id = any($1)'];
+  const params = [accountIds];
+  const add = (sql, value) => { params.push(value); where.push(sql.replace('?', `$${params.length}`)); };
+  if (filters.account_id) add('t.account_id = ?', Number(filters.account_id));
+  if (filters.security_id) add('t.security_id = ?', Number(filters.security_id));
+  if (filters.type) add('tt.code = ?', String(filters.type).toUpperCase());
+  if (filters.family) add('tt.family = ?', filters.family);
+  if (filters.from) add('t.trade_date >= ?', filters.from);
+  if (filters.to) add('t.trade_date <= ?', filters.to);
+  if (filters.status) add('t.status = ?', filters.status);
+  if (filters.source) add('t.source = ?', filters.source);
+  if (filters.batch_id) add('t.batch_id = ?', Number(filters.batch_id));
+  if (filters.q) {
+    params.push(`%${String(filters.q).toLowerCase()}%`);
+    where.push(`(lower(t.external_ref) like $${params.length} or lower(t.narration) like $${params.length})`);
+  }
+  const page = Math.max(1, Number(filters.page) || 1);
+  const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
+  const dir = String(filters.dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+  const sort = SORTS[filters.sort] || 't.trade_date';
+  const from = `from txn t join txn_type tt on tt.id = t.txn_type_id where ${where.join(' and ')}`;
+  const { total } = await one(db, `select count(*)::int as total ${from}`, params);
+  const rows = await many(db, `${TXN_SELECT} where ${where.join(' and ')} order by ${sort} ${dir}, t.id ${dir} limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
+  return { rows, total, page, pageSize };
+}
+
+/** Every transaction type with its flags, in entry-screen order. */
+export function listTxnTypes(db) {
+  return many(db, `
+    select id, code, name, family, qty_effect, cash_effect, capital_treatment, lot_action, income_kind, expense_kind, needs_security, manual_entry, sort_order
+    from txn_type order by sort_order, code`);
+}

@@ -1,0 +1,286 @@
+# transactions: the posting service
+
+Everything that changes a portfolio goes through this module. It is the only code that writes
+`txn`, `ledger_entry`, `tax_lot`, `lot_closure` and `capital_flow`. Other modules call the
+functions below and read those tables; they never insert, update or delete rows in them.
+
+```js
+import { withTx } from '../../db.js';
+import { postTransaction } from '../transactions/service.js';
+
+const { txn, lots, closures } = await withTx((tx) => postTransaction(tx, {
+  account_id: 12, type: 'BUY', security_id: 40, trade_date: '2025-01-15',
+  quantity: '100', price: '251.40', brokerage: '25.14', taxes: '30.20',
+}, req.user));
+```
+
+Files: `service.js` (database work, the API below), `engine.js` (pure rules: amounts, lot
+selection, ledger mapping), `index.js` (routes; also re-exports `service.js`).
+
+## Rules every caller must know
+
+- **Pass a transaction client.** Every write function takes `db` = the client from `withTx`.
+  Passing the pool throws. Each call runs inside a savepoint, so a call that throws leaves
+  nothing behind and the caller's transaction stays usable (an import can catch the error for
+  one row and carry on).
+- **Decimals are strings** in and out (`'100'`, `'251.40'`). Numbers are accepted on input.
+  Dates are `'YYYY-MM-DD'`.
+- **`status = 'posted'` is the whole truth.** When a transaction is reversed, both the original
+  and its mirror get `status = 'reversed'`. Any query that sums `txn` rows needs only
+  `where status = 'posted'`. `ledger_entry` and `capital_flow` need no filter at all: a reversed
+  pair nets to zero on the same date.
+- **`net_amount` is the cash that moved through the account's bank**, signed (+ in, − out).
+  Cash balance = sum of `net_amount` of posted rows.
+- **Lots are derived.** A lot belongs to the transaction that opened it (`open_txn_id`) and
+  keeps its id for life. `lot_closure` and `ledger_entry` ids change whenever the account +
+  security is rebuilt, so do not store them.
+- **Order within an account + security is `(trade_date, id)`.** A sell is matched against the
+  lots open at that point in that order.
+- Postings lock the account row, so concurrent postings to one account queue up.
+
+## Service API (`service.js`)
+
+### `postTransaction(db, input, user) → { txn, lots, closures, ledger }`
+
+Validates, computes amounts, inserts the `txn`, writes balanced ledger entries, opens or closes
+lots, records the capital flow.
+
+Input (only `account_id`, `type`, `trade_date` are always required):
+
+| Field | Notes |
+|---|---|
+| `account_id` | Must be approved, `active`, and `trade_date` ≥ its `inception_date` |
+| `type` | `txn_type.code`, see the table below |
+| `security_id` | Required when the type needs a security; must be approved, active and of a family the type allows |
+| `trade_date`, `settle_date` | `settle_date` ≥ `trade_date` |
+| `quantity` | > 0 for types that move quantity; informational otherwise |
+| `price` | Per unit. For futures and options gross = quantity × price × `security.multiplier` |
+| `gross_amount` | Optional. If omitted: quantity × price (× multiplier), or derived from `net_amount` |
+| `brokerage`, `taxes`, `other_charges` | ≥ 0. Not allowed on types that do not move cash |
+| `accrued_interest` | Only on buys and sells of debt, deposit and discounted securities |
+| `net_amount` | Optional check: must agree with the computed net within 0.01 (sign is ignored), else 422 |
+| `broker_id`, `account_bank_id`, `account_custody_id`, `exchange_id`, `counterparty_id` | Stored as given |
+| `external_ref` | Unique per account among posted transactions (409 on a duplicate) |
+| `narration`, `source_ref`, `batch_id` | Stored as given |
+| `source` | `manual` (default), `import`, `corporate_action`, `order`, `fee`, `system` |
+| `capital_treatment` | `'capital'` on a cash-moving type whose own treatment is `cash`: the investor paid or received the money directly. No bank movement (`net_amount` = 0), the cash leg goes to CAPITAL and a capital flow is recorded. Defaults to `account.default_capital_treatment` for such types. Types that are always capital cannot be set to `cash` |
+| `cost_override` | Total cost of the lot. Only `SEC_IN`, `CA_IN`, `IPO_ALLOT`. Default quantity × price |
+| `acquired_date` | Original acquisition date for holding period. Only `SEC_IN`, `CA_IN`; ≤ `trade_date` |
+
+Amounts:
+
+- Buy-side (cash out): net = −(gross + brokerage + taxes + other_charges + accrued_interest).
+- Sell-side (cash in): net = +(gross − brokerage − taxes − other_charges + accrued_interest).
+- Cost of a bought lot = gross + brokerage + taxes + other_charges. Accrued interest paid is
+  not cost: it sits in RECEIVABLE until a coupon (`INTEREST`) or a sale repays it.
+- Sale proceeds for gain = gross − charges, split across the lots closed in proportion to
+  quantity (the last lot takes the rounding remainder, so the parts always add up).
+
+Returns `txn` (the row plus `type_code`, `type_name`, `type_family`, `account_code`,
+`account_name`, `security_code`, `security_name`), `lots` (tax lots this transaction opened),
+`closures` (lot closures it made, each with the lot's `open_date`, `acquired_date`,
+`open_txn_id`, `side`) and `ledger` (its entries with `ledger_account` code).
+
+Errors (`HttpError`): 400 `validation` for malformed input (unknown type, bad number or date,
+missing required field) with `details: [{ path, message }]`; 422 `business_rule` for everything
+in the validation list above, for selling more than is held on the trade date, and for a
+back-dated posting that would leave a later sale short; 409 `conflict` for a duplicate
+`external_ref`.
+
+Back-dated postings are handled automatically: if later lot activity exists for the account +
+security, its lots are rebuilt so the result equals posting everything in date order.
+
+### `postTransactions(db, inputs, user) → [{ txn, lots, closures, ledger }]`
+
+Posts a list as one unit, all or nothing. Lots are worked out once per account + security after
+all rows are in, so rows may arrive in any date order (use this for imports). A failing row
+throws the same error as `postTransaction` with the message prefixed `Row N:` and `row: N` in
+each detail.
+
+### `previewTransaction(db, input, user) → { txn, lots, closures, ledger, preview: true }`
+
+Same computation and validation as `postTransaction`, then rolled back. Ids in the result are
+not real.
+
+### `reverseTransaction(db, txnId, user, reason) → { txn, reversal }`
+
+Writes a mirror transaction on the same trade date (`reverses_txn_id` on the mirror,
+`reversed_by_txn_id` on the original, `net_amount` negated), sets both to `reversed`, writes
+opposite ledger entries and capital flow, rebuilds the lots of the account + security and adds
+an `audit_log` row (`entity = 'txn'`, `action = 'reverse'`). Errors: 404 unknown id; 400 empty
+reason; 422 if already reversed, if it is itself a mirror, or if a later sale would exceed the
+holding without it.
+
+### `amendTransaction(db, txnId, input, user, reason = 'Amended') → { txn, lots, closures, ledger, replaced, reversal }`
+
+Reverse + repost in one step. `input` is a complete `postTransaction` input (it replaces the
+old values, it is not a patch); `account_id`, `type`, `source`, `source_ref` and `batch_id`
+default to the original's. Holdings are checked on the final state only. The replacement gets a
+new id. Same errors as post and reverse.
+
+### `rebuildLots(db, accountId, securityId, user?) → { txns, lots, closures }`
+
+Deletes the closures of the pair, replays every posted transaction in `(trade_date, id)` order,
+updates/inserts/deletes lots to match, and rewrites the ledger entries and capital flows of
+those transactions. Idempotent. Called automatically by the functions above; call it yourself
+only after changing something they cannot see (for example `account.lot_method` or a
+long-term-days parameter). Throws 422 if the replay finds a close larger than the open quantity.
+
+### Read helpers
+
+- `getTransaction(db, id) → txn + { ledger_entries, lots, closures }` or `null`.
+- `listTransactions(db, accountIds, filters) → { rows, total, page, pageSize }`; filters
+  `account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize,
+  sort (trade_date|id|net_amount|quantity|created_at|settle_date), dir`.
+- `listTxnTypes(db)`: all types with flags.
+- `termThresholds(db) → { equity, other }`: long-term holding-day thresholds from `parameter`
+  (`equity_long_term_days`, default 365; `debt_long_term_days`, default 1095).
+- `INPUT_FIELDS`: the input field names.
+
+From `engine.js` (pure): `computeAmounts(type, input, security)`, `considerationOf(txnRow)`,
+`selectLots(lots, quantity, method)`, `applyTxn(state, txnRow, ctx)`, `replay(txns, ctx)`,
+`allowedSecurityFamilies(type)`, `contraAccount(txnRow)`.
+
+## Tax lots
+
+- Method per account (`account.lot_method`): `fifo` (default) and `lifo` order lots by
+  `acquired_date`, then `open_date`, then opening transaction; `highest_cost` takes the highest
+  remaining cost per unit first; `average` consumes every open lot in proportion to its
+  remaining quantity, so the cost of a sale is the average cost of the holding while each lot
+  keeps its own holding period.
+- `lot_closure.holding_days` = close date − `tax_lot.acquired_date`. `term` is `long` when
+  holding days are **greater than** the threshold: `equity_long_term_days` when the security's
+  subtype is `equity_oriented`, otherwise `debt_long_term_days`.
+- Short lots (`side = 'short'`, derivatives only): `cost_total` holds the proceeds received at
+  open. On a closure `proceeds` = that share of the open proceeds, `cost` = cost of buying
+  back, `gain` = proceeds − cost.
+- A long and a short position in the same security cannot be open together.
+
+## Transaction types
+
+Qty / Cash: effect on quantity and bank (+ in, − out, 0 none). Securities: allowed
+`security_type.family` values.
+
+| Code | Name | Qty | Cash | Treatment | Lots | Securities |
+|---|---|---|---|---|---|---|
+| DEPOSIT | Capital deposit | 0 | + | capital | | optional, any |
+| WITHDRAWAL | Capital withdrawal | 0 | − | capital | | optional, any |
+| EXPENSE | Expense paid | 0 | − | cash | | optional, any |
+| OTHER_INCOME | Other income received | 0 | + | cash | | optional, any |
+| TDS | Tax deducted at source | 0 | − | cash | | optional, any |
+| MGMT_FEE / PERF_FEE / CUSTODY_FEE | Fees | 0 | − | cash | | optional, any |
+| BUY | Buy | + | − | cash | open | equity, fund, debt, discounted, other |
+| SELL | Sell | − | + | cash | close | same as BUY |
+| SEC_IN | Security transferred in | + | 0 | capital | open | same as BUY |
+| SEC_OUT | Security transferred out | − | 0 | capital | close | same as BUY |
+| BUYBACK | Buyback or tender | − | + | cash | close | equity, other |
+| SWITCH_IN / SWITCH_OUT | Fund switch | + / − | − / + | cash | open / close | fund |
+| DIV_REINVEST | Dividend reinvested | + | 0 | cash | open | fund |
+| DIVIDEND | Dividend received | 0 | + | cash | | equity, fund, other |
+| INTEREST | Interest received | 0 | + | cash | | debt, deposit, discounted, fund, other |
+| BANK_INTEREST | Bank interest received | 0 | + | cash | | none needed |
+| DEPOSIT_PLACE / DEPOSIT_MATURE | Fixed deposit | + / − | − / + | cash | open / close | deposit |
+| REDEMPTION | Redemption or maturity | − | + | cash | close | debt, discounted, fund, other |
+| BUY_OPEN / SELL_CLOSE | Long derivative | + / − | − / + | cash | open / close | future, option |
+| SELL_OPEN / BUY_CLOSE | Short derivative | − / + | + / − | cash | open_short / close_short | future, option |
+| MARGIN_PAID / MARGIN_RECEIVED | Margin | 0 | − / + | cash | | optional: future, option |
+| IPO_APPLY | IPO or rights application | 0 | − | cash | | equity, fund, debt, other |
+| IPO_REFUND | IPO or rights refund | 0 | + | cash | | same |
+| IPO_ALLOT | IPO or rights allotment | + | 0 | cash | open | same |
+| CA_IN | Corporate action: securities in | + | 0 | cash | open | any but cash |
+| CA_OUT | Corporate action: securities out | − | 0 | cash | close | any but cash |
+| CA_CASH | Corporate action: cash received | 0 | + | cash | | any but cash |
+
+`GET /api/txn-types` returns the same flags. Migration 008 sets `income_kind = 'other'` on
+`CA_CASH`.
+
+## Ledger mapping
+
+Every transaction's entries sum to debit = credit; the code throws if they would not.
+`charges` = brokerage + taxes + other_charges. With `capital_treatment = 'capital'` on a
+cash-treatment type, read CAPITAL wherever BANK appears.
+
+| Transaction | Debit | Credit |
+|---|---|---|
+| BUY, SWITCH_IN, DEPOSIT_PLACE, BUY_OPEN | INVESTMENTS (gross + charges); RECEIVABLE (accrued interest paid) | BANK |
+| SELL, BUYBACK, SWITCH_OUT, DEPOSIT_MATURE, REDEMPTION, SELL_CLOSE | BANK (gross − charges + accrued) | INVESTMENTS (cost of lots closed); REALIZED_GAIN (gain; a loss is a debit); RECEIVABLE (accrued interest received, up to the share of the receivable belonging to the quantity sold); INTEREST_INCOME (the rest of the accrued interest) |
+| SELL_OPEN | BANK (gross − charges) | SHORT_POSITIONS |
+| BUY_CLOSE | SHORT_POSITIONS (open proceeds of lots closed) | BANK (gross + charges); REALIZED_GAIN (gain; a loss is a debit) |
+| DEPOSIT | BANK (net); BROKERAGE (charges) | CAPITAL (gross) |
+| WITHDRAWAL | CAPITAL (gross); BROKERAGE (charges) | BANK |
+| SEC_IN | INVESTMENTS (`cost_override`, else quantity × price) | CAPITAL |
+| SEC_OUT | CAPITAL (quantity × price; at cost when no price is given) | INVESTMENTS (cost); REALIZED_GAIN (difference) |
+| DIVIDEND, BANK_INTEREST, OTHER_INCOME, CA_CASH | BANK (net); TDS_RECEIVABLE (`taxes`); BROKERAGE (brokerage + other_charges) | DIVIDEND_INCOME / INTEREST_INCOME / OTHER_INCOME (gross) |
+| INTEREST (on a security) | BANK (net); TDS_RECEIVABLE (`taxes`); BROKERAGE (other charges) | RECEIVABLE (up to the accrued interest still outstanding for that security); INTEREST_INCOME (the rest) |
+| DIV_REINVEST | INVESTMENTS (gross) | DIVIDEND_INCOME |
+| EXPENSE | OTHER_EXPENSE (gross + charges) | BANK |
+| MGMT_FEE / PERF_FEE / CUSTODY_FEE | MGMT_FEE / PERF_FEE / CUSTODY_FEE (gross + charges, i.e. fee including tax) | BANK |
+| TDS | TDS_RECEIVABLE | BANK |
+| MARGIN_PAID | MARGIN; BROKERAGE (charges) | BANK |
+| MARGIN_RECEIVED | BANK; BROKERAGE (charges) | MARGIN |
+| IPO_APPLY | APPLICATION; BROKERAGE (charges) | BANK |
+| IPO_ALLOT | INVESTMENTS (`cost_override`, else quantity × price) | APPLICATION |
+| IPO_REFUND | BANK; BROKERAGE (charges) | APPLICATION |
+| CA_IN | INVESTMENTS (`cost_override`, else quantity × price, else 0) | CA_CLEARING |
+| CA_OUT | CA_CLEARING (cost of lots closed; quantity × price if a price is given) | INVESTMENTS (cost); REALIZED_GAIN (only when a price is given) |
+
+Brokerage and taxes on trades are part of cost or reduce proceeds; they never reach the
+BROKERAGE account. PAYABLE is not used by this module. CA_CLEARING (added in migration 008)
+should net to zero once both legs of a corporate action are posted.
+
+`capital_flow` (+ capital in, − out): DEPOSIT and WITHDRAWAL at net cash; SEC_IN at quantity ×
+price (the value brought in, even when `cost_override` differs; cost when no price is given);
+SEC_OUT at minus its transfer value; any capital-treated cash type at the amount the investor
+paid in (+) or received (−).
+
+## How other modules should post
+
+- **Corporate actions**: `source: 'corporate_action'`, `source_ref: <your action id>`.
+  - Bonus or split: `CA_IN` with the extra quantity, `cost_override: '0'`, and `acquired_date`
+    if the new units should inherit a holding period.
+  - Merger, demerger, conversion, or anything that must keep each lot's cost and date: read the
+    open lots (`openLots` in the accounting module, or `tax_lot` where `quantity_remaining > 0`),
+    post one `CA_OUT` for the quantity leaving (no price: lots close at cost with zero gain),
+    then one `CA_IN` per original lot with its `cost_override` and `acquired_date`.
+  - Cash dividends and interest: `DIVIDEND` / `INTEREST` with `taxes` = tax deducted. Other
+    cash (fractions, capital returned as income): `CA_CASH`.
+  - A security written off: `SELL` at price 0.
+- **Fees**: `MGMT_FEE` / `PERF_FEE` / `CUSTODY_FEE` with `gross_amount` = fee, `taxes` = GST,
+  `source: 'fee'`, `source_ref: <invoice id>`.
+- **Imports**: `postTransactions` with `source: 'import'`, `batch_id`, and `external_ref` per
+  row so a re-import is rejected with 409.
+- **Orders**: `source: 'order'`, `source_ref: <order or fill id>`.
+- To undo anything, call `reverseTransaction`. To find what you posted, query
+  `txn where source = … and source_ref = … and status = 'posted'`.
+
+## Routes
+
+| Route | Roles | Result |
+|---|---|---|
+| `POST /api/transactions` | admin, operations | 201 `{ txn, lots, closures, ledger }` |
+| `POST /api/transactions/preview` | admin, operations | 200, same shape plus `preview: true`, nothing saved |
+| `POST /api/transactions/batch` `{ transactions: [...] }` | admin, operations | 201 `{ rows: [...] }` |
+| `GET /api/transactions` | any | `{ rows, total, page, pageSize }`; coverage `scope_kind`, `scope_id` plus the `listTransactions` filters |
+| `GET /api/transactions/:id` | any | the transaction with `ledger_entries`, `lots`, `closures` |
+| `POST /api/transactions/:id/reverse` `{ reason }` | admin, operations | `{ txn, reversal }` |
+| `PUT /api/transactions/:id` (full input, optional `reason`) | admin, operations | amend result |
+| `GET /api/txn-types` | any | list of types with flags |
+
+Writes to an account outside the user's coverage return 403; reads return 404.
+
+## Known limits
+
+- One currency: `fx_rate` is stored as 1 and not applied.
+- Futures are booked like any purchase at full notional (quantity × price × multiplier); margin
+  is tracked separately with `MARGIN_PAID` / `MARGIN_RECEIVED`. There is no daily
+  mark-to-market settlement.
+- Types that do not move cash (`SEC_IN`, `IPO_ALLOT`, `CA_IN`, `DIV_REINVEST`, …) cannot carry
+  charges.
+- An amended transaction gets a new id, so on its trade date it sorts after transactions that
+  were entered earlier for the same day. Amending a buy that a same-day sell depends on is
+  rejected for that reason; reverse and re-enter both.
+- `SEC_OUT` with a price records a realized gain (transfer value − cost). Whether that is
+  taxable is for the report to decide; `realizedGains` rows carry `type_code`.
+- If a position bought with accrued interest is sold in full without accrued interest on the
+  sale, the unrecovered part stays in RECEIVABLE.
+- No maker-checker on transactions yet: a posted transaction takes effect immediately.

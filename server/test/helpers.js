@@ -103,3 +103,26 @@ export async function seedBasics() {
 }
 
 export const closeDb = () => pool.end();
+
+// ---- accounting factories ----
+
+/** A corporate bond (not equity oriented: long term after 1095 days). */
+export const makeBond = (o = {}) => makeSecurity({ subtype: 'BOND_CORP', name: 'Sample Bond 8% 2030', face_value: '1000', coupon_rate: '8', coupon_frequency: 2, ...o });
+
+/** A stock future with a contract multiplier. */
+export const makeFuture = (o = {}) => makeSecurity({ subtype: 'FUT_STOCK', name: 'Sample Future', derivative_kind: 'future', multiplier: '50', ...o });
+
+/** Post a transaction through the accounting service in its own database transaction. Returns { txn, lots, closures, ledger }. */
+export async function postTxn(input, user = null) {
+  const { withTx } = await import('../src/db.js');
+  const { postTransaction } = await import('../src/modules/transactions/service.js');
+  return withTx((tx) => postTransaction(tx, input, user));
+}
+
+/** Net ledger movement of one transaction per ledger account code: { BANK: '-1000.0000', INVESTMENTS: '1000.0000' } (debit positive). */
+export async function ledgerOf(txnId) {
+  const { rows } = await query(`
+    select la.code, sum(le.debit - le.credit) as net from ledger_entry le join ledger_account la on la.id = le.ledger_account_id
+    where le.txn_id = $1 group by la.code`, [txnId]);
+  return Object.fromEntries(rows.map((r) => [r.code, r.net]));
+}
