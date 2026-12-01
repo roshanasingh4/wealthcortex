@@ -77,7 +77,7 @@ parameter switches the rule off; only an administrator can change it and the cha
    expose port 4000 or PostgreSQL to the internet. Make the proxy drop `?token=` style parameters from access logs
    if you log query strings (the API no longer accepts tokens there).
 3. **Web app**: serve the built `web/dist` from the same origin as `/api`, with a Content-Security-Policy such as
-   `default-src 'self'; script-src 'self' 'sha256-<hash of the inline theme script in index.html>'; style-src
+   `default-src 'self'; script-src 'self'; style-src
    'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none';
    form-action 'self'; object-src 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 4. **Database role**: run migrations (`npm run db:setup`) as the schema owner, and run the API as a separate role
@@ -106,7 +106,7 @@ parameter switches the rule off; only an administrator can change it and the cha
   `owner.tax_id`, `account_holder.tax_id` and `account_document.content` as a follow-up.
 - **No multi-factor authentication, no single sign-on, no password history or expiry.** Put the application
   behind your identity provider or VPN if you need them.
-- **Tokens are bearer tokens kept by the web app in `localStorage`.** Any script injection in the web app could
+- **Tokens are bearer tokens kept by the web app in memory and `sessionStorage` (per tab).** Any script injection in the web app could
   read them. The web app has no `dangerouslySetInnerHTML`; keep it that way and deploy the CSP above.
   There is no refresh token: sessions end after `JWT_TTL`.
 - **Rate limits and the report scheduler are in-process.** With several API processes each counts on its own;

@@ -50,6 +50,12 @@ export const normalizeLogin = (loginName) => String(loginName ?? '').trim().toLo
  * Check a login and password. Every refusal (unknown login, inactive user, locked user, wrong password) throws the
  * same 401, after the same amount of work. `req` is only used to record the attempt.
  */
+/** Adds `restricted`: true when the user is limited to some clients (has access rules). */
+async function withRestricted(user) {
+  const row = await one({ query }, 'select exists (select 1 from user_scope where user_id = $1) as restricted', [user.id]);
+  return { ...user, restricted: !!row?.restricted };
+}
+
 export async function login(loginName, password, req = null) {
   const name = normalizeLogin(loginName);
   const user = await one({ query }, 'select * from app_user where lower(login) = $1', [name]);
@@ -78,7 +84,7 @@ export async function login(loginName, password, req = null) {
     update app_user set failed_logins = 0, locked_until = null, last_login_at = now()
     where id = $1 and active and (locked_until is null or locked_until <= now()) returning *`, [user.id]);
   if (!fresh) throw await refuse('locked', false);
-  return { token: signToken(fresh), user: publicUser(fresh) };
+  return { token: signToken(fresh), user: await withRestricted(publicUser(fresh)) };
 }
 
 /**
@@ -133,7 +139,7 @@ export function registerAuthRoutes(router) {
     res.json(result);
   }));
 
-  router.get('/auth/me', requireAuth, (req, res) => res.json(req.user));
+  router.get('/auth/me', requireAuth, asyncHandler(async (req, res) => res.json(await withRestricted(req.user))));
 
   // Sign out everywhere: every token of this user stops working.
   router.post('/auth/logout', requireAuth, asyncHandler(async (req, res) => {

@@ -26,7 +26,7 @@ every component live, in both themes.
 Tokens are CSS custom properties without a prefix (`--bg`, `--text`, `--space-4`). Light
 values sit on `:root`; dark values under `[data-theme="dark"]`, and again under
 `prefers-color-scheme: dark` for the moment before the theme script has run. `data-theme`
-is always set on `<html>` to the resolved theme (an inline script in `index.html` does it
+is always set on `<html>` to the resolved theme (a small script file, `public/theme.js`, loaded first in `index.html`, does it
 before first paint); it also works on any element, which renders that subtree in the other
 theme. The user's choice (system, light, dark) is kept in `localStorage` under `wc_theme`
 and read through `useTheme()` in `web/src/lib/theme.jsx`.
