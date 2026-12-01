@@ -1,0 +1,91 @@
+// Small helpers shared by the seeder: bulk inserts, an in-process API client, rounding, logging.
+
+import { signToken } from '../auth.js';
+import { addDays, isWeekend } from '../lib/dates.js';
+
+/** Insert many rows with multi-row VALUES. Returns the inserted rows (`returning`) in input order. */
+export async function bulkInsert(db, table, columns, rows, { returning = 'id', casts = {} } = {}) {
+  const out = [];
+  if (!rows.length) return out;
+  const perChunk = Math.max(1, Math.floor(30000 / columns.length));
+  for (let i = 0; i < rows.length; i += perChunk) {
+    const chunk = rows.slice(i, i + perChunk);
+    const params = [];
+    const tuples = chunk.map((row) => `(${columns.map((c) => {
+      const v = row[c];
+      params.push(v === undefined ? null : (v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date) ? JSON.stringify(v) : v));
+      return `$${params.length}${casts[c] ? `::${casts[c]}` : ''}`;
+    }).join(', ')})`);
+    const sql = `insert into ${table} (${columns.map((c) => `"${c}"`).join(', ')}) values ${tuples.join(', ')}${returning ? ` returning ${returning}` : ''}`;
+    const res = await db.query(sql, params);
+    if (returning) out.push(...res.rows);
+  }
+  return out;
+}
+
+/** Insert objects that all have the same keys; returns them with `id` filled in. */
+export async function insertAll(db, table, objects, extra = {}) {
+  if (!objects.length) return [];
+  const columns = Object.keys({ ...objects[0], ...extra });
+  const rows = await bulkInsert(db, table, columns, objects.map((o) => ({ ...o, ...extra })));
+  return objects.map((o, i) => ({ ...o, id: rows[i].id }));
+}
+
+/** Round a JS number to 2 decimals and return it as a decimal string. */
+export const r2 = (n) => (Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2);
+export const num2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+export const pad = (n, width) => String(n).padStart(width, '0');
+export const inr = (n) => Math.round(n).toLocaleString('en-IN');
+
+/** Weekdays from `from` to `to` that are not in the `holidays` set. */
+export function businessDays(from, to, holidays = new Set()) {
+  const out = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) if (!isWeekend(d) && !holidays.has(d)) out.push(d);
+  return out;
+}
+
+/**
+ * The real application served on a local port, so the seeder can go through the same routes (validation,
+ * maker-checker, role checks) the screens use. `as(user)` returns { get, post, put, delete }.
+ */
+export async function startApi(app) {
+  const server = await new Promise((resolve, reject) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    s.on('error', reject);
+  });
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const call = (user, method) => async (path, body) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${signToken(user)}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const e = data?.error;
+      const details = e?.details?.length ? ` (${e.details.map((d) => `${d.path}: ${d.message}`).join('; ')})` : '';
+      const err = new Error(`${method.toUpperCase()} ${path} -> ${res.status}: ${e?.message ?? text}${details}`);
+      err.status = res.status;
+      err.body = data;
+      throw err;
+    }
+    return data;
+  };
+  return {
+    as: (user) => ({ get: call(user, 'get'), post: call(user, 'post'), put: call(user, 'put'), delete: call(user, 'delete') }),
+    close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }),
+  };
+}
+
+/** Run an optional part of the seed; a failure is recorded as a note instead of stopping the run. */
+export async function optional(S, label, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    S.problems.push(`${label}: ${err.message}`);
+    S.log(`  ! ${label} skipped: ${err.message}`);
+    return null;
+  }
+}
