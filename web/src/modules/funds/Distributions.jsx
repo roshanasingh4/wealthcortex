@@ -4,7 +4,8 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatMoney, today } from '../../lib/format.js';
 import { Banknote, Eye, HandCoins, Megaphone, Users } from 'lucide-react';
-import { Banner, Button, Card, CardBody, CardFooter, CardHeader, ConfirmDialog, DataTable, DateInput, Dialog, Field, FormGrid, NumberInput, Section, SegmentedControl, SkeletonTable, Stepper, useToast } from '../../ui';
+import { Badge, Banner, Button, Card, CardBody, CardFooter, CardHeader, ConfirmDialog, DataTable, DateInput, Dialog, Field, FormGrid, NumberInput, Section, SegmentedControl, SkeletonTable, Stepper, Textarea, useToast } from '../../ui';
+import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { Investor, MappedStatus } from './parts.jsx';
 import { DISTRIBUTION_KINDS, DISTRIBUTION_STATUS, distributionKind, formatNav, formatUnits, isPositive, WRITE_ROLES } from './util.js';
 
@@ -77,14 +78,27 @@ export function Distributions({ fund }) {
   const key = ['funds', String(fund.id)];
   const list = useQuery({ queryKey: [...key, 'distributions'], queryFn: () => api.get(`/funds/${fund.id}/distributions`) });
   const detail = useQuery({ queryKey: [...key, 'distribution', selected], queryFn: () => api.get(`/funds/distributions/${selected}`), enabled: Boolean(selected) });
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
+  // Paying is asked for by one person, with a reason, and done when a different checker or administrator approves.
+  const second = useSecondApproval();
+  const requests = usePendingRequests({ target_table: 'fund_distribution' });
+  const [reason, setReason] = useState('');
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: key });
+    queryClient.invalidateQueries({ queryKey: ['action-requests'] });
+  };
   const act = useMutation({
-    mutationFn: (action) => api.post(`/funds/distributions/${selected}/${action}`),
-    onSuccess: (_data, action) => { setAsking(null); toast.success(action === 'pay' ? 'Distribution paid' : 'Distribution cancelled'); refresh(); },
+    mutationFn: (action) => api.post(`/funds/distributions/${selected}/${action}`, action === 'pay' ? { reason: reason.trim() } : undefined),
+    onSuccess: (data, action) => {
+      setAsking(null);
+      setReason('');
+      toast.success(action !== 'pay' ? 'Distribution cancelled' : isPendingApproval(data) ? ASKED : 'Distribution paid');
+      refresh();
+    },
     onError: (error) => { setAsking(null); toast.error(errorMessage(error)); },
   });
   const canWrite = hasRole(user, ...WRITE_ROLES);
   const d = detail.data;
+  const payRequest = d ? requests.find('distribution_pay', d.id) : undefined;
 
   // One primary action at a time: while a declared distribution is open for review, paying it is the primary.
   const reviewing = Boolean(selected && d && d.status === 'declared');
@@ -102,7 +116,12 @@ export function Distributions({ fund }) {
             { key: 'amount_per_unit', label: 'Per unit', align: 'right', format: (v) => formatNav(v) },
             { key: 'tds_rate', label: 'Tax deducted', format: 'pct' },
             { key: 'total_gross', label: 'Gross paid', format: 'money' },
-            { key: 'status', label: 'Status', render: (row) => <MappedStatus status={row.status} map={DISTRIBUTION_STATUS} /> },
+            {
+              key: 'status', label: 'Status',
+              render: (row) => (row.status === 'declared' && requests.find('distribution_pay', row.id)
+                ? <Badge tone="warning">Payment waiting for approval</Badge>
+                : <MappedStatus status={row.status} map={DISTRIBUTION_STATUS} />),
+            },
             {
               key: 'actions', label: '', align: 'right',
               render: (row) => <Button size="sm" variant={String(selected) === String(row.id) ? 'secondary' : 'ghost'} icon={Eye} onClick={() => setSelected(row.id)}>{row.status === 'declared' ? 'Preview payouts' : 'Show payouts'}</Button>,
@@ -129,6 +148,7 @@ export function Distributions({ fund }) {
           <CardBody>
             <Stepper label="Distribution progress" current={flow(d).current} steps={flow(d).steps} />
           </CardBody>
+          {payRequest && d.status === 'declared' ? <CardBody><PendingRequest request={payRequest} onChanged={refresh} wide /></CardBody> : null}
           <CardBody flush>
             <DataTable
               caption="Distribution payouts" maxHeight="none" frame={false} density="compact"
@@ -148,7 +168,7 @@ export function Distributions({ fund }) {
           {canWrite && d.status === 'declared' ? (
             <CardFooter className="funds-payouts__actions">
               <Button variant="danger" onClick={() => setAsking('cancel')}>Cancel distribution</Button>
-              <Button variant="primary" icon={Banknote} onClick={() => setAsking('pay')} disabled={!d.payouts.length}>Pay distribution</Button>
+              {payRequest ? null : <Button variant="primary" icon={Banknote} onClick={() => setAsking('pay')} disabled={!d.payouts.length}>{second.required ? 'Ask to pay distribution' : 'Pay distribution'}</Button>}
             </CardFooter>
           ) : null}
         </Card>
@@ -156,10 +176,17 @@ export function Distributions({ fund }) {
 
       <DeclareDialog open={declaring} fund={fund} onClose={(saved) => { setDeclaring(false); if (saved) { refresh(); setSelected(saved.id); } }} />
       <ConfirmDialog
-        open={asking === 'pay'} title="Pay this distribution?"
-        message={d ? `${formatMoney(d.totals.gross)} leaves the fund account on ${formatDate(d.payment_date)}: ${formatMoney(d.totals.net)} to ${d.payouts.length} investor${d.payouts.length === 1 ? '' : 's'} and ${formatMoney(d.totals.tds)} of tax deducted. The NAV falls by ${formatNav(d.amount_per_unit)} a unit from that date. This cannot be undone here.` : ''}
-        confirmLabel="Pay distribution" cancelLabel="Not yet" busy={act.isPending} onConfirm={() => act.mutate('pay')} onCancel={() => setAsking(null)}
-      />
+        open={asking === 'pay'} title={second.required ? 'Ask to pay this distribution?' : 'Pay this distribution?'}
+        message={d ? `${formatMoney(d.totals.gross)} leaves the fund account on ${formatDate(d.payment_date)}: ${formatMoney(d.totals.net)} to ${d.payouts.length} investor${d.payouts.length === 1 ? '' : 's'} and ${formatMoney(d.totals.tds)} of tax deducted. The NAV falls by ${formatNav(d.amount_per_unit)} a unit from that date. This cannot be undone here.${second.required ? ' Nothing is paid until someone else with the checker or administrator role approves.' : ''}` : ''}
+        confirmLabel={second.required ? 'Send for approval' : 'Pay distribution'} cancelLabel="Not yet" busy={act.isPending} confirmDisabled={second.required && !reason.trim()}
+        onConfirm={() => act.mutate('pay')} onCancel={() => { setAsking(null); setReason(''); }}
+      >
+        {second.required ? (
+          <Field label="Reason" required help="Shown to the person who approves">
+            <Textarea rows={2} value={reason} onChange={setReason} />
+          </Field>
+        ) : null}
+      </ConfirmDialog>
       <ConfirmDialog
         open={asking === 'cancel'} title="Cancel this distribution?" destructive
         message="Nothing has been paid, so no account is affected. The distribution stays on record as cancelled."

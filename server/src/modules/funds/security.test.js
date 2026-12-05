@@ -214,6 +214,33 @@ describe('input handling', () => {
   });
 });
 
+describe('second approver', () => {
+  it('superseding a NAV and paying a distribution wait for a different checker; a stale request does nothing', async () => {
+    const asked = await manager.post(`/api/funds/navs/${nav.id}/supersede`, { reason: 'Late price', nav_per_unit: '10.02' });
+    expect(asked.status).toBe(202);
+    const request = asked.body.action_request;
+    expect(request).toMatchObject({ kind: 'nav_supersede', target_table: 'fund_nav', target_id: nav.id, status: 'pending', can_withdraw: true });
+    expect((await checker.post(`/api/funds/navs/${nav.id}/supersede`, { reason: 'Me too' })).status).toBe(409);
+    // The fund has an investor outside `limited`'s coverage: the request is not theirs to see or decide.
+    expect((await limited.get('/api/action-requests')).body.rows).toEqual([]);
+    expect((await limited.post(`/api/action-requests/${request.id}/approve`)).status).toBe(404);
+    // A fund manager may ask, but approving is for a checker or an administrator.
+    expect((await strategyManager.post(`/api/action-requests/${request.id}/approve`)).status).toBe(403);
+    expect((await manager.post(`/api/action-requests/${request.id}/withdraw`)).body.status).toBe('withdrawn');
+    expect((await query('select status from fund_nav where id = $1', [nav.id])).rows[0].status).toBe('published');
+
+    const dist = (await ops.post(`/api/funds/${fund.id}/distributions`, { record_date: '2024-04-02', payment_date: '2024-04-22', amount_per_unit: '0.25' })).body;
+    const pay = await ops.post(`/api/funds/distributions/${dist.id}/pay`, { reason: 'Quarterly payout' });
+    expect(pay.status).toBe(202);
+    expect((await ops.post(`/api/funds/distributions/${dist.id}/cancel`)).body.status).toBe('cancelled');
+    const res = await checker.post(`/api/action-requests/${pay.body.action_request.id}/approve`);
+    expect(res.status).toBe(422);
+    expect(res.body.error.message).toMatch(/^This can no longer be done: This distribution is cancelled\. The request was closed as out of date/);
+    expect((await ops.get(`/api/action-requests/${pay.body.action_request.id}`)).body.status).toBe('stale');
+    expect((await auditOf('fund_distribution', dist.id, 'pay')).length).toBe(0);
+  });
+});
+
 describe('unit dealing', () => {
   it('two transfers sent together cannot both move the same units', async () => {
     const body = { from_account_id: mine.id, to_account_id: other.id, date: '2024-04-01', units: '80000' };
@@ -233,8 +260,13 @@ describe('unit dealing', () => {
     expect((await auditOf('fund_unit_txn', pendingOther.id, 'redeem')).map((r) => r.user_id)).toEqual([ops.user.id]);
     const dist = (await ops.post(`/api/funds/${fund.id}/distributions`, { record_date: '2024-04-20', payment_date: '2024-04-25', amount_per_unit: '0.5', notes: 'First payout', status: 'paid', total_net: '1', paid_by: admin.user.id })).body;
     expect(dist).toMatchObject({ status: 'declared', paid_by: null, total_net: null, notes: 'First payout' });
-    const twice = await Promise.all([ops.post(`/api/funds/distributions/${dist.id}/pay`), admin.post(`/api/funds/distributions/${dist.id}/pay`)]);
-    expect(twice.map((r) => r.status).sort()).toEqual([200, 422]);
+    // Two requests to pay sent together: one waits for approval, the other is told so. Two approvals sent together pay once.
+    const twice = await Promise.all([ops.post(`/api/funds/distributions/${dist.id}/pay`, { reason: 'Payout day' }), admin.post(`/api/funds/distributions/${dist.id}/pay`, { reason: 'Payout day' })]);
+    expect(twice.map((r) => r.status).sort()).toEqual([202, 409]);
+    const request = twice.find((r) => r.status === 202).body.action_request;
+    const other = await loginAs('checker');
+    const decided = await Promise.all([checker.post(`/api/action-requests/${request.id}/approve`), other.post(`/api/action-requests/${request.id}/approve`)]);
+    expect(decided.map((r) => r.status).sort()).toEqual([200, 409]);
     expect((await auditOf('fund_distribution', dist.id, 'pay')).length).toBe(1);
     expect((await query('select count(*)::int as n from fund_distribution_payout where fund_distribution_id = $1', [dist.id])).rows[0].n).toBe(2);
   });

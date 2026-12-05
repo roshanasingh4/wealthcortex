@@ -9,6 +9,10 @@
     "start": "node src/server.js",
     "db:setup": "node src/migrate.js",
     "db:seed": "node src/seed/index.js",
+    "anonymise": "node src/cli/anonymise.js",
+    "db:prepare": "node src/cli/db-prepare.js",
+    "admin:create": "node src/cli/create-admin.js",
+    "db:encrypt": "node src/cli/encrypt-data.js",
     "test": "vitest run"
   },
   "dependencies": {

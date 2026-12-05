@@ -37,6 +37,23 @@ export async function seedRegulatory(S) {
   const second = S.api.as(S.users.compliance2);
   const ops = S.api.as(S.users.ops);
 
+  // classifications the regulator's formats need: registration details (plainly invented), how each strategy is reported,
+  // and an investor category for every account whose category cannot be told from the owner
+  for (const [key, value] of [['regulatory_pms_registration_no', 'INP000000000'], ['regulatory_aif_name', 'Northfield Sample Investment Trust'], ['regulatory_aif_registration_no', 'IN/AIF2/00-00/0000'],
+    ['regulatory_aif_category', 'Category-2 AIF'], ['regulatory_ia_registration_no', 'INA000000000']]) await S.db.query('update parameter set value = $2 where key = $1', [key, value]);
+  const REPORTED_AS = { large: 'equity', midsmall: 'equity', multi: 'multi_asset' };
+  for (const st of S.org.strategies.filter((x) => x.kind === 'pms')) await compliance.post('/regulatory-strategy-classes', { strategy_id: st.id, sebi_strategy: REPORTED_AS[st.flavour] ?? 'equity' });
+  await S.db.query(`
+    insert into regulatory_account_class (account_id, investor_category, aif_investor_category, ia_client_category, note)
+    select a.id,
+      case when a.service_type like 'fund%' then null when a.residency <> 'resident' then (case when o.kind in ('individual', 'huf') then 'non_resident' else 'foreign_other' end) when o.kind = 'company' then 'corporate' else 'non_corporate' end,
+      case when a.service_type <> 'fund_investor' then null when a.residency <> 'resident' then (case when o.kind = 'individual' then 'foreign_nris' else 'foreign_others' end)
+        when o.kind = 'individual' then 'domestic_resident_individuals' when o.kind = 'huf' then 'domestic_huf' when o.kind = 'company' then 'domestic_other_corporates' when o.kind = 'partnership' then 'domestic_firm' else 'domestic_ngo_trusts' end,
+      case when a.service_type <> 'advisory' then null when o.kind in ('individual', 'huf') then (case when a.residency = 'resident' then 'ind_resident' else 'ind_non_resident' end)
+        else (case when a.residency = 'resident' then 'non_ind_resident' else 'non_ind_non_resident' end) end,
+      'Set by the demo seeder'
+    from account a join owner o on o.id = a.owner_id where a.service_type <> 'fund_account' and (o.kind not in ('individual', 'huf') or a.residency <> 'resident')`);
+
   // complaints
   const pms = S.clients.accounts.filter((a) => !a.fund && a.state === 'active');
   const defs = S.profile.name === 'tiny' ? TINY.map((k) => COMPLAINTS[k]) : COMPLAINTS;
@@ -48,6 +65,7 @@ export async function seedRegulatory(S) {
     const account = from.length ? from[(k * 3 + 1) % from.length] : null;
     const row = await (k % 3 === 1 ? ops : compliance).post('/complaints', {
       received_date: received, account_id: account?.id ?? null, complainant_name: account ? account.owner.name : 'Prospective client (no account)', category, description,
+      source: ['direct', 'scores', 'direct', 'other'][k % 4], ...(account ? {} : { activity: 'pms', investor_category: 'non_corporate' }),
     });
     const resolved = daysToResolve === null ? null : addDays(received, daysToResolve);
     if (resolved && resolved <= asOf) await compliance.post(`/regulatory/complaints/${row.id}/resolve`, { resolved_date: resolved, resolution });

@@ -1,12 +1,13 @@
 // Every system template on a small realistic file: what validation says, and what posting leaves in the books.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { query } from '../../db.js';
+import { revealRows } from '../../lib/sensitive.js';
 import {
   loginAs, makeAccount, makeBank, makeBenchmark, makeBond, makeBroker, makeCustodian, makeFamilyGroup, makeOwner, makeSecurity, makeStaff, postTxn, resetDb, seedBasics,
 } from '../../../test/helpers.js';
 import { cashBalance, holdingsAsOf } from '../valuation/service.js';
 import { corporateActionsProbe } from './templates/corporateActions.js';
-import { csvOf, loadApproved, rowsOf, uploadBatch } from './testkit.js';
+import { csvOf, loadApproved, rowsOf, uploadBatch, removeBatch } from './testkit.js';
 
 const db = { query };
 let base; let ops; let checker; let acct; let sec;
@@ -36,7 +37,7 @@ describe('benchmark_values', () => {
     expect(post.body).toMatchObject({ status: 'posted', posted_rows: 2, error_rows: 2 });
     const values = () => query('select date, value from benchmark_value where benchmark_id = $1 order by date', [bm.id]).then((r) => r.rows);
     expect(await values()).toEqual([{ date: '2025-01-01', value: '22519.400000' }, { date: '2025-01-02', value: '22600.000000' }]);
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
     expect(await values()).toEqual([{ date: '2025-01-01', value: '100.000000' }]);
   });
 });
@@ -232,14 +233,14 @@ describe('securities', () => {
 
     // Deleting the batch is refused while one of its securities is in use; then nothing is undone.
     await query("insert into price (security_id, date, close) select id, '2025-01-01', 1 from security where code = 'NEWCO'");
-    const refused = await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    const refused = await removeBatch(ops, checker, up.body.id);
     expect(refused.status).toBe(422);
     expect(refused.body.error.details).toEqual([{ path: 'row 2', message: 'Security NEWCO is already used by other records', row_no: 2 }]);
     expect((await query("select count(*)::int as n from security where code in ('NEWCO', 'NCD28', 'FUNDG')")).rows[0].n).toBe(3);
     expect((await query("select name from security where code = 'OLDCO'")).rows[0].name).toBe('Old Company Ltd');
 
     await query("delete from price where security_id = (select id from security where code = 'NEWCO')");
-    expect((await ops.post(`/api/imports/batches/${up.body.id}/delete`)).body).toMatchObject({ status: 'deleted', undone: 4 });
+    expect((await removeBatch(ops, checker, up.body.id)).body).toMatchObject({ status: 'deleted', undone: 4 });
     expect((await query("select count(*)::int as n from security where code in ('NEWCO', 'NCD28', 'FUNDG')")).rows[0].n).toBe(0);
     expect((await query("select name, sector from security where code = 'OLDCO'")).rows[0]).toEqual({ name: 'Old Company', sector: 'Textiles' });
   });
@@ -275,7 +276,8 @@ describe('client masters', () => {
     ]));
     expect(owners).toMatchObject({ posted_rows: 2, error_rows: 2 });
     expect(problems(await rowsOf(ops, owners.id, 'error'))).toEqual([[4, 'family_group: Required'], [5, 'family_group: Unknown family group "FGM9"']]);
-    const o = (await query("select o.code, o.kind, o.tax_id, o.date_of_birth, o.is_head_of_family, fg.code as family from owner o join family_group fg on fg.id = o.family_group_id where o.code ~ '^OWM[0-9]$' order by o.code")).rows;
+    // tax ids are stored encrypted: read them back the way the application does
+    const o = revealRows('owner', (await query("select o.code, o.kind, o.tax_id, o.date_of_birth, o.is_head_of_family, fg.code as family from owner o join family_group fg on fg.id = o.family_group_id where o.code ~ '^OWM[0-9]$' order by o.code")).rows);
     expect(o).toEqual([
       { code: 'OWM1', kind: 'individual', tax_id: 'AAAAA0000A', date_of_birth: '1975-02-14', is_head_of_family: true, family: 'FGM1' },
       { code: 'OWM2', kind: 'company', tax_id: null, date_of_birth: null, is_head_of_family: false, family: 'FGM1' },
@@ -316,22 +318,23 @@ describe('client masters', () => {
       ['ACM1', 'BNK01', '000111222333', '', ''],
     ]));
     expect(banks).toMatchObject({ posted_rows: 2, error_rows: 2 });
-    const b = (await query("select ab.account_no, ab.kind, ab.is_default from account_bank ab join account a on a.id = ab.account_id where a.code = 'ACM1' order by ab.account_no")).rows;
+    const b = revealRows('account_bank', (await query("select ab.account_no, ab.kind, ab.is_default from account_bank ab join account a on a.id = ab.account_id where a.code = 'ACM1'")).rows)
+      .sort((x, y) => x.account_no.localeCompare(y.account_no));
     // the second default took the flag from the first, as on the screen
     expect(b).toEqual([{ account_no: '000111222333', kind: 'savings', is_default: false }, { account_no: '000111222444', kind: 'current', is_default: true }]);
 
     const custody = await loadApproved(ops, checker, 'account_custody', csvOf([['Account', 'DP', 'Demat ID', 'Default'], ['ACM1', 'cus01', '1200000000012345', 'yes'], ['ACM9', 'CUS01', '1', '']]));
     expect(custody).toMatchObject({ posted_rows: 1, error_rows: 1 });
-    const c = (await query("select ac.client_id, ac.is_default from account_custody ac join account a on a.id = ac.account_id where a.code = 'ACM1'")).rows;
+    const c = revealRows('account_custody', (await query("select ac.client_id, ac.is_default from account_custody ac join account a on a.id = ac.account_id where a.code = 'ACM1'")).rows);
     expect(c).toEqual([{ client_id: '1200000000012345', is_default: true }]);
 
     // An owner that now has accounts cannot be undone; the batch says which rows.
-    const refused = await ops.post(`/api/imports/batches/${owners.id}/delete`);
+    const refused = await removeBatch(ops, checker, owners.id);
     expect(refused.status).toBe(422);
     expect(refused.body.error.details.map((d) => d.path)).toEqual(['row 2', 'row 3']);
     expect((await query("select count(*)::int as n from owner where code ~ '^OWM[0-9]$'")).rows[0].n).toBe(2);
     // The custody batch has nothing depending on it.
-    expect((await ops.post(`/api/imports/batches/${custody.id}/delete`)).status).toBe(200);
+    expect((await removeBatch(ops, checker, custody.id)).status).toBe(200);
     expect((await query("select count(*)::int as n from account_custody ac join account a on a.id = ac.account_id where a.code = 'ACM1'")).rows[0].n).toBe(0);
   });
 
@@ -396,7 +399,7 @@ describe('corporate_actions', () => {
       { kind: 'dividend', ex_date: '2025-07-15', record_date: null, ratio_new: null, ratio_old: null, rate: '2.500000', status: 'draft', approval_status: 'pending', created_by: ops.user.id },
     ]);
     await query("update corporate_action set status = 'approved', approval_status = 'approved' where kind = 'bonus'");
-    expect((await ops.post(`/api/imports/batches/${b.id}/delete`)).status).toBe(422); // one is no longer a draft
+    expect((await removeBatch(ops, checker, b.id)).status).toBe(422); // one is no longer a draft
     expect((await query('select count(*)::int as n from corporate_action')).rows[0].n).toBe(2);
   });
 });

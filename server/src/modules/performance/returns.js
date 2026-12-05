@@ -164,7 +164,9 @@ export function xirr(cashflows, { guess = 0.1 } = {}) {
   let flo = f(lo);
   let hi = null;
   let fhi = null;
-  for (const cand of [-0.99, -0.9, -0.5, -0.2, 0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 100, 1000, 1e6]) {
+  // The candidates go very high because a gain over a few days is an enormous annual rate
+  // (10% in one day is about 1.3e15 a year).
+  for (const cand of [-0.99, -0.9, -0.5, -0.2, 0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 100, 1000, 1e6, 1e9, 1e12, 1e15, 1e18]) {
     const c = new Decimal(cand);
     const fc = f(c);
     if (fc.isZero()) return c;

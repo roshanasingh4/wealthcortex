@@ -130,7 +130,7 @@ describe('maker-checker, entitlement, apply and reverse over HTTP', () => {
 });
 
 describe('bonus', () => {
-  it('adds zero-cost lots that inherit the acquisition date, so a later sale is long term', async () => {
+  it('adds zero-cost lots held from the allotment date, so a sale soon after is short term on the bonus units', async () => {
     const equity = await makeSecurity({ name: 'Cobalt Foods' });
     const account = await fundedAccount();
     await buy(account, equity, '2024-04-10', '100', '100');
@@ -141,20 +141,39 @@ describe('bonus', () => {
     expect(res).toMatchObject({ status: 'applied', applied: 1 });
     expect(lotView(await openLotsOf(account.id, equity.id))).toEqual([
       ['100.000000', '10000.0000', '100.0000000000', '2024-04-10'],
-      ['50.000000', '0.0000', '0.0000000000', '2024-04-10'],
       ['51.000000', '6120.0000', '120.0000000000', '2024-12-20'],
-      ['25.000000', '0.0000', '0.0000000000', '2024-12-20'],
+      ['50.000000', '0.0000', '0.0000000000', '2025-01-15'],
+      ['25.000000', '0.0000', '0.0000000000', '2025-01-15'],
     ]);
     const app = (await query('select * from corporate_action_application where corporate_action_id = $1', [ca.id])).rows[0];
     expect(app).toMatchObject({ status: 'applied', entitled_quantity: '75.000000' });
     expect(app.result).toMatchObject({ fraction: '0.500000', fraction_cash: '65.0000' });
 
-    // 20 Apr 2025 is 375 days after 10 Apr 2024: the original lot and its bonus are long term, though the bonus arrived in January.
-    const sale = await postTxn({ account_id: account.id, type: 'SELL', security_id: equity.id, trade_date: '2025-04-20', quantity: '150', price: '60' });
+    // First in, first out by acquisition date: the April 2024 lot (375 days, long term), then the December 2024 lot
+    // (121 days, short term). The bonus units, allotted on 15 January 2025, are the last to go.
+    const sale = await postTxn({ account_id: account.id, type: 'SELL', security_id: equity.id, trade_date: '2025-04-20', quantity: '160', price: '60' });
     expect(sale.closures.map((c) => [c.quantity, c.cost, c.proceeds, c.gain, c.holding_days, c.term])).toEqual([
       ['100.000000', '10000.0000', '6000.0000', '-4000.0000', 375, 'long'],
-      ['50.000000', '0.0000', '3000.0000', '3000.0000', 375, 'long'],
+      ['51.000000', '6120.0000', '3060.0000', '-3060.0000', 121, 'short'],
+      ['9.000000', '0.0000', '540.0000', '540.0000', 95, 'short'],
     ]);
+  });
+
+  it('keeps the original acquisition date on bonus units when the parameter asks for it', async () => {
+    await query("insert into parameter (category, key, value, data_type, description) values ('Accounting', 'bonus_units_inherit_acquisition_date', 'true', 'boolean', 'test') on conflict (key) do update set value = 'true'");
+    try {
+      const equity = await makeSecurity({ name: 'Cobalt Mills' });
+      const account = await fundedAccount();
+      await buy(account, equity, '2024-04-10', '100', '100');
+      const ca = await makeCorporateAction({ security_id: equity.id, kind: 'bonus', ex_date: '2025-01-15', ratio_old: 2, ratio_new: 1 });
+      await applyCorporateAction(pool, ca.id, user());
+      expect(lotView(await openLotsOf(account.id, equity.id))).toEqual([
+        ['100.000000', '10000.0000', '100.0000000000', '2024-04-10'],
+        ['50.000000', '0.0000', '0.0000000000', '2024-04-10'],
+      ]);
+    } finally {
+      await query("update parameter set value = 'false' where key = 'bonus_units_inherit_acquisition_date'");
+    }
   });
 });
 

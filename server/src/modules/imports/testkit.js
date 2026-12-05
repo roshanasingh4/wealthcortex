@@ -33,3 +33,15 @@ export async function loadApproved(client, checker, template, content, extra = {
   }
   return null;
 }
+
+/**
+ * Delete a batch as `maker`. A batch that was never posted is discarded at once. A posted one needs a second
+ * approver: the request is made by `maker` and approved by `checker`. Returns { status, body } like a response:
+ * the deleted batch (with `undone`) on success, the error body otherwise.
+ */
+export async function removeBatch(maker, checker, batchId, reason = 'Loaded by mistake') {
+  const asked = await maker.post(`/api/imports/batches/${batchId}/delete`, { reason });
+  if (asked.status !== 202) return asked;
+  const decided = await checker.post(`/api/action-requests/${asked.body.action_request.id}/approve`);
+  return { status: decided.status, body: decided.status === 200 ? decided.body.result : decided.body };
+}

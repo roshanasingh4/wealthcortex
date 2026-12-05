@@ -9,6 +9,7 @@ import { AppShell } from './AppShell.jsx';
 import { getModuleRoutes } from './modules.js';
 import { NotFound } from './NotFound.jsx';
 import { PageSkeleton } from './PageSkeleton.jsx';
+import { Security } from './Security.jsx';
 
 // Everything behind the sign-in: the frame, every module's routes and the generic CRUD
 // screens. App.jsx loads this file on demand, so the sign-in page ships without it.
@@ -50,6 +51,7 @@ export default function AuthedApp() {
             </Suspense>
           }
         />
+        <Route path="/account/security" element={<Security />} />
         <Route path="/r/:resource" element={<ResourceList />} />
         <Route path="/r/:resource/new" element={<ResourceForm />} />
         <Route path="/r/:resource/:id" element={<ResourceForm />} />

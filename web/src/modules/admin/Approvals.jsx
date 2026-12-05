@@ -6,6 +6,9 @@ import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { Check, CircleCheck } from 'lucide-react';
 import { LinkButton, Avatar, Badge, Button, Card, DataTable, EmptyState, ErrorState, Field, PageHeader, Popover, SkeletonTable, Textarea, useToast } from '../../ui';
 import { exactTime, relativeTime } from './relativeTime.js';
+import { approvalLabel } from './approvalLabel.js';
+import { usePendingRequests } from '../../crud/secondApproval.jsx';
+import { ActionRequests } from './ActionRequests.jsx';
 import './admin.css';
 
 const NOT_CHECKER = 'Only a checker or an administrator can decide';
@@ -75,13 +78,15 @@ export function Approvals() {
   const pending = useQuery({ queryKey: ['approvals', 'pending'], queryFn: () => api.get('/approvals/pending') });
   const rows = pending.data?.rows;
   const groups = useMemo(() => groupByResource(rows || []), [rows]);
+  // Actions that wait for a second approver (credit notes, cancelled fee runs, NAV corrections...) share this inbox.
+  const requests = usePendingRequests();
 
   const decide = useMutation({
     mutationFn: ({ row, action, body }) => api.post(`/${row.resource}/${row.id}/${action}`, body),
     onSuccess: (_data, { row, action }) => {
       queryClient.invalidateQueries({ queryKey: ['approvals'] });
       queryClient.invalidateQueries({ queryKey: ['resource', row.resource] });
-      toast.success(`${row.resource_label || 'Record'} ${row.label || row.id} ${action === 'approve' ? 'approved' : 'rejected'}`);
+      toast.success(`${row.resource_label || 'Record'} ${approvalLabel(row.label) || row.id} ${action === 'approve' ? 'approved' : 'rejected'}`);
     },
     onError: (error) => {
       // Someone else may have decided it already; show what is waiting now.
@@ -92,7 +97,7 @@ export function Approvals() {
 
   const header = <PageHeader title="Approvals" description="Changes waiting for a second person. Nothing here is used in processing until it is approved." />;
 
-  if (pending.isPending) {
+  if (pending.isPending || requests.isPending) {
     return (
       <>
         {header}
@@ -112,7 +117,8 @@ export function Approvals() {
     return (
       <>
         {header}
-        <EmptyState icon={CircleCheck} title="Nothing is waiting for approval" description="When someone adds or edits a record that needs a second person, it appears here until a checker approves or rejects it." />
+        {requests.rows.length || requests.error ? <div className="admin-approvals"><ActionRequests requests={requests} /></div> : null}
+        {requests.rows.length ? null : <EmptyState icon={CircleCheck} title="Nothing is waiting for approval" description="When someone adds or edits a record that needs a second person, it appears here until a checker approves or rejects it." />}
       </>
     );
   }
@@ -128,6 +134,7 @@ export function Approvals() {
         {!isChecker ? ` ${NOT_CHECKER}, so you can open each record but not approve it.` : ''}
       </p>
       <div className="admin-approvals">
+        <ActionRequests requests={requests} />
         {groups.map((group) => (
           <Card key={group.resource} title={group.label} flush actions={<Badge tone="warning">{group.rows.length} waiting</Badge>}>
             <DataTable
@@ -136,7 +143,7 @@ export function Approvals() {
               rowKey="id"
               caption={`${group.label}: changes waiting for approval`}
               columns={[
-                { key: 'label', label: group.label, width: '100%', render: (row) => <Link to={`/r/${row.resource}/${row.id}`}>{row.label || `${group.label} ${row.id}`}</Link> },
+                { key: 'label', label: group.label, width: '100%', render: (row) => <Link to={`/r/${row.resource}/${row.id}`}>{approvalLabel(row.label) || `${group.label} ${row.id}`}</Link> },
                 {
                   key: 'changed_by', label: 'Changed by', className: 'admin-approvals__extra',
                   render: (row) => <span className="admin-actor admin-approvals__who">{row.changed_by ? <><Avatar name={row.changed_by} size={20} /><span>{row.changed_by}</span></> : '—'}</span>,
@@ -147,7 +154,7 @@ export function Approvals() {
                   label: <span className="visually-hidden">Decide</span>,
                   align: 'right',
                   render: (row) => {
-                    const name = row.label || `${group.label} ${row.id}`;
+                    const name = approvalLabel(row.label) || `${group.label} ${row.id}`;
                     // Someone who is not a checker cannot decide anything here (the line above the
                     // cards says so once): the row offers the record, not two dead buttons.
                     if (!isChecker) {

@@ -81,12 +81,60 @@ describe('fee run review', () => {
     expect(screen.queryByRole('button', { name: 'Post to ledger' })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => String(url).split('/api')[1])).toEqual(['/fees/runs/3/approve', '/fees/runs/3/post']);
 
-    // cancelling a posted run says what is reversed and needs a reason
+    // cancelling a posted run says what is reversed, needs a reason and goes to a second person
     await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Cancel run' }));
-    dialog = screen.getByRole('dialog', { name: 'Cancel this fee run?' });
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Ask to cancel run' }));
+    dialog = screen.getByRole('dialog', { name: 'Ask to cancel this fee run?' });
     expect(dialog).toHaveTextContent('Every transaction this run posted is reversed');
-    expect(within(dialog).getByRole('button', { name: 'Cancel fee run' })).toBeDisabled();
+    expect(dialog).toHaveTextContent('Nothing changes until someone else with the checker or administrator role approves.');
+    expect(within(dialog).getByRole('button', { name: 'Send for approval' })).toBeDisabled();
+  });
+
+  it('asks a second person to cancel a posted run, shows the request waiting and lets a checker approve it', async () => {
+    const request = {
+      id: 31, kind: 'fee_run_cancel', kind_label: 'Cancel a posted fee run', target_table: 'fee_run', target_id: 3, target_label: 'Fee run 3', summary: 'Reverse 1 posted invoice, 3,782.47 in all',
+      reason: 'Billed on the wrong template', status: 'pending', requested_by: 9, requested_by_name: 'Test operator', requested_at: new Date().toISOString(), can_decide: false, can_withdraw: true,
+    };
+    let waiting = [];
+    let status = 'posted';
+    const fetchMock = mockFetch({
+      'GET /api/fees/runs/3': () => runWith(status),
+      'GET /api/action-requests/settings': { required: true, kinds: [] },
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
+      'POST /api/fees/runs/3/cancel': () => { waiting = [request]; return [202, { pending_approval: true, action_request: request }]; },
+      'POST /api/action-requests/31/approve': () => { waiting = []; status = 'cancelled'; return { request: { ...request, status: 'approved' }, result: runWith('cancelled') }; },
+    });
+    const view = show({ id: 9, login: 'ops', name: 'Test operator', roles: ['operations'] });
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Ask to cancel run' }));
+    const dialog = screen.getByRole('dialog', { name: 'Ask to cancel this fee run?' });
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Billed on the wrong template');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }));
+    expect(await screen.findByText('Sent for approval. It happens when someone else approves it.')).toBeInTheDocument();
+    const sent = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/fees/runs/3/cancel') && init?.method === 'POST');
+    expect(JSON.parse(sent[1].body)).toEqual({ reason: 'Billed on the wrong template' });
+
+    // The run is still posted; the page says who asked and why, and offers the person who asked a way back.
+    const banner = (await screen.findByText('Waiting for approval: cancel a posted fee run')).closest('.wc-banner');
+    expect(banner).toHaveTextContent('Test operator asked just now: Reverse 1 posted invoice, 3,782.47 in all. Reason: Billed on the wrong template');
+    expect(banner).toHaveTextContent('Someone else with the checker or administrator role has to approve it.');
+    expect(within(banner).getByRole('button', { name: 'Withdraw request' })).toBeInTheDocument();
+    expect(within(banner).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument(); // cannot be asked for twice
+    view.unmount();
+
+    // A checker who did not ask sees Approve and Reject on the same banner.
+    waiting = [{ ...request, can_decide: true, can_withdraw: false }];
+    show({ id: 2, login: 'chk', name: 'Test checker', roles: ['checker'] });
+    const forChecker = (await screen.findByText('Waiting for approval: cancel a posted fee run')).closest('.wc-banner');
+    expect(within(forChecker).getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+    await userEvent.click(within(forChecker).getByRole('button', { name: 'Approve' }));
+    const confirm = screen.getByRole('dialog', { name: 'Approve this request?' });
+    expect(confirm).toHaveTextContent('Reverse 1 posted invoice, 3,782.47 in all. This is done as soon as you approve');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Approve and do it' }));
+    expect(await screen.findByText('Approved and done: Cancel a posted fee run')).toBeInTheDocument();
+    expect(await screen.findByText(/This run was cancelled/)).toBeInTheDocument();
+    expect(screen.queryByText('Waiting for approval: cancel a posted fee run')).not.toBeInTheDocument();
   });
 
   it('does not offer approval to the person who created the run', async () => {
@@ -137,14 +185,21 @@ describe('fee runs list', () => {
 
 describe('invoices', () => {
   const posted = { ...invoice, status: 'posted', open_to_credit: '3205.4800' };
-  it('lists, filters, opens an invoice and issues a credit note', async () => {
+  it('lists, filters, opens an invoice and asks for a credit note, which then waits for a second person', async () => {
+    const request = {
+      id: 41, kind: 'fee_credit_note', kind_label: 'Fee credit note', target_table: 'invoice', target_id: 5, target_label: 'Invoice INV/2024-25/0001 (AC001)',
+      summary: 'Credit 1,000.00 of fees and 180.00 of tax back to the account', reason: 'Goodwill', status: 'pending', requested_by: 7, requested_by_name: 'Test operator',
+      requested_at: new Date().toISOString(), can_decide: false, can_withdraw: true,
+    };
+    let waiting = [];
     const fetchMock = mockFetch({
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
       'GET /api/fees/invoices': (url) => ({
         rows: url.includes('status=cancelled') ? [] : [posted], total: url.includes('status=cancelled') ? 0 : 1, page: 1, pageSize: 50,
         totals: { subtotal: '3205.4800', tax: '576.9900', total: '3782.4700' },
       }),
       'GET /api/fees/invoices/5': posted,
-      'POST /api/fees/invoices/5/credit-notes': [201, { id: 1, number: 'CN/2024-25/0001', amount: '1000.0000', tax: '180.0000', total: '1180.0000' }],
+      'POST /api/fees/invoices/5/credit-notes': () => { waiting = [request]; return [202, { pending_approval: true, action_request: request }]; },
     });
     render(<Providers route="/fees/invoices"><Invoices /></Providers>);
     const row = (await screen.findByText('INV/2024-25/0001')).closest('tr');
@@ -158,15 +213,37 @@ describe('invoices', () => {
     expect(within(dialog).getByText(/Up to 3,205.48 of fees can still be credited/)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/^Fee to credit/), '1000');
     await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Goodwill');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Issue credit note' }));
-    expect(await screen.findByText('Credit note CN/2024-25/0001 issued')).toBeInTheDocument();
+    expect(within(dialog).getByText(/The note is issued when someone else with the checker or administrator role approves it/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }));
+    expect(await screen.findByText('Sent for approval. It happens when someone else approves it.')).toBeInTheDocument();
     const sent = fetchMock.mock.calls.find(([url, init]) => String(url).includes('/credit-notes') && init?.method === 'POST');
     expect(JSON.parse(sent[1].body)).toEqual({ amount: '1000', reason: 'Goodwill' });
+    // The invoice now shows the request waiting, and the form is gone until it is decided.
+    const banner = (await within(dialog).findByText('Waiting for approval: fee credit note')).closest('.wc-banner');
+    expect(banner).toHaveTextContent('Test operator asked just now: Credit 1,000.00 of fees and 180.00 of tax back to the account. Reason: Goodwill');
+    expect(within(banner).getByRole('button', { name: 'Withdraw request' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Send for approval' })).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getAllByRole('button', { name: 'Close' }).pop());
 
     await userEvent.click(screen.getByRole('button', { name: 'Filter by status' }));
     await userEvent.click(screen.getByRole('menuitemradio', { name: 'Cancelled' }));
     expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('status=cancelled'))).toBe(true);
+  });
+
+  it('opens the invoice named in the address, and issues at once when the firm has switched the second approver off', async () => {
+    mockFetch({
+      'GET /api/fees/invoices': { rows: [posted], total: 1, page: 1, pageSize: 50, totals: { subtotal: '3205.4800', tax: '576.9900', total: '3782.4700' } },
+      'GET /api/fees/invoices/5': posted,
+      'GET /api/action-requests/settings': { required: false, kinds: [] },
+      'GET /api/action-requests': { rows: [], total: 0 },
+      'POST /api/fees/invoices/5/credit-notes': [201, { id: 1, number: 'CN/2024-25/0001', amount: '1000.0000', tax: '180.0000', total: '1180.0000' }],
+    });
+    render(<Providers route="/fees/invoices?invoice=5"><Invoices /></Providers>);
+    const dialog = await screen.findByRole('dialog', { name: 'Invoice INV/2024-25/0001' });
+    await userEvent.type(await within(dialog).findByLabelText(/^Fee to credit/), '1000');
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Goodwill');
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Issue credit note' }));
+    expect(await screen.findByText('Credit note CN/2024-25/0001 issued')).toBeInTheDocument();
   });
 });

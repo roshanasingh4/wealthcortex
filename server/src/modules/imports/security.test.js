@@ -6,7 +6,7 @@ import { insert, query } from '../../db.js';
 import { loginAs, makeAccount, makeBank, resetDb, seedBasics } from '../../../test/helpers.js';
 import { FILE_LIMITS, inspectXlsxContainer, readCsv, readFile } from './files.js';
 import { ParseError, matchHeaders, normalizeHeader, parseBoolean, parseChoice, parseDate, parseNumber } from './parse.js';
-import { csvOf, rowsOf, sendFile, uploadBatch } from './testkit.js';
+import { csvOf, rowsOf, sendFile, uploadBatch, removeBatch, loadApproved } from './testkit.js';
 
 const db = { query };
 let base; let ops; let checker; let viewer; let both; let acct; let sec;
@@ -86,7 +86,7 @@ describe('roles', () => {
       expect((await ops.post(`/api/imports/batches/${id}/${step}`, { reason: 'x' })).status).toBe(403);
     }
     expect((await query('select status from import_batch where id = $1', [id])).rows[0].status).toBe('validated');
-    await ops.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(ops, checker, id);
   });
 
   it('the import batch register report is not for every role', async () => {
@@ -118,7 +118,7 @@ describe('per-client isolation', () => {
     expect((await query('select status from import_batch where id = $1', [id])).rows[0].status).toBe('validated');
     // Reference data stays readable.
     expect((await scoped.get('/api/imports/templates')).status).toBe(200);
-    await ops.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(ops, checker, id);
   });
 
   it('a row id only works together with its own batch, and unknown ids are 404', async () => {
@@ -143,7 +143,7 @@ describe('maker-checker', () => {
     expect((await checker.post(`/api/imports/batches/${id}/approve`)).status).toBe(200);
     // A decision is taken once: the batch is no longer waiting.
     expect((await checker.post(`/api/imports/batches/${id}/approve`)).status).toBe(422);
-    await both.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(both, checker, id);
   });
 
   it('whoever corrects a row of somebody else\'s batch cannot approve it afterwards', async () => {
@@ -167,7 +167,45 @@ describe('maker-checker', () => {
       await query('update app_user set roles = $2 where id = $1', [ops.user.id, ['operations']]);
     }
     expect((await opsChecker.post(`/api/imports/batches/${id}/approve`)).status).toBe(200);
-    await ops.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(ops, checker, id);
+  });
+});
+
+describe('second approver', () => {
+  it('a posted batch is deleted only when a second person approves; an unposted one is discarded at once', async () => {
+    const draft = await uploadBatch(ops, 'prices', priceFile([[sec, '2025-06-02', '51']]), { fileName: 'second-draft.csv' });
+    expect((await ops.post(`/api/imports/batches/${draft.body.id}/delete`)).body).toMatchObject({ status: 'deleted', undone: 0 });
+
+    const { id, status } = await loadApproved(ops, checker, 'prices', priceFile([[sec, '2025-06-03', '52']]), { fileName: 'second-posted.csv' });
+    expect(status).toBe('posted');
+    const price = async () => (await query("select count(*)::int as n from price where security_id = $1 and date = '2025-06-03'", [base.equity.id])).rows[0].n;
+    expect((await ops.post(`/api/imports/batches/${id}/delete`)).status).toBe(400); // a reason is needed
+    const asked = await ops.post(`/api/imports/batches/${id}/delete`, { reason: 'Wrong price file for the day' });
+    expect(asked.status).toBe(202);
+    expect(asked.body).toMatchObject({ id, status: 'posted', pending_approval: true, action_request: { kind: 'import_batch_delete', target_id: id, status: 'pending', summary: 'Undo the 1 row this batch posted' } });
+    expect(await price()).toBe(1);
+    expect((await ops.post(`/api/imports/batches/${id}/delete`, { reason: 'Again' })).status).toBe(409);
+    const request = asked.body.action_request;
+    expect((await ops.post(`/api/action-requests/${request.id}/approve`)).status).toBe(403);
+    // `both` loads and checks, and did not ask: they may approve.
+    const done = await both.post(`/api/action-requests/${request.id}/approve`);
+    expect(done.status).toBe(200);
+    expect(done.body.result).toMatchObject({ id, status: 'deleted', undone: 1, deleted_by: both.user.id });
+    expect(await price()).toBe(0);
+    expect(await auditActions('action_request', request.id)).toEqual([{ action: 'request', user_id: ops.user.id }, { action: 'approve', user_id: both.user.id }]);
+    expect((await auditActions('import_batch', id)).at(-1)).toEqual({ action: 'delete', user_id: both.user.id });
+  });
+
+  it('a user limited to some clients never sees or decides a request about a batch', async () => {
+    const up = { body: await loadApproved(ops, checker, 'prices', priceFile([[sec, '2025-06-04', '53']]), { fileName: 'second-scoped.csv' }) };
+    const request = (await ops.post(`/api/imports/batches/${up.body.id}/delete`, { reason: 'Duplicate of the vendor feed' })).body.action_request;
+    const scoped = await loginAs('operations', 'checker');
+    await query("insert into user_scope (user_id, scope_kind, scope_id) values ($1, 'account', $2)", [scoped.user.id, base.account.id]);
+    expect((await scoped.get('/api/action-requests')).body.rows).toEqual([]);
+    expect((await scoped.get(`/api/action-requests/${request.id}`)).status).toBe(404);
+    expect((await scoped.post(`/api/action-requests/${request.id}/approve`)).status).toBe(404);
+    expect((await removeBatch(ops, checker, up.body.id)).status).toBe(409); // already waiting
+    expect((await checker.post(`/api/action-requests/${request.id}/approve`)).status).toBe(200);
   });
 });
 
@@ -190,7 +228,7 @@ describe('mass assignment and audit', () => {
     ]);
     const change = (await query("select before, after from audit_log where entity = 'import_batch' and entity_id = $1 and action = 'update_row'", [id])).rows[0];
     expect(change).toEqual({ before: { row_no: 2, amount: 'x' }, after: { row_no: 2, amount: '25' } });
-    await ops.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(ops, checker, id);
   });
 
   it('a saved mapping takes its three fields only and is audited', async () => {
@@ -252,7 +290,7 @@ describe('uploads', () => {
     // prices never need approval: the uploader cannot switch a stored option by sending it.
     expect(ok.body.options).toEqual({ dry_run: false, sheet: 'x', requires_approval: false });
     expect(ok.body.status).toBe('validated');
-    await ops.post(`/api/imports/batches/${ok.body.id}/delete`);
+    await removeBatch(ops, checker, ok.body.id);
   });
 
   it('stores a tidy file name and survives headings named like object internals', async () => {
@@ -266,7 +304,7 @@ describe('uploads', () => {
     expect(rows[0].raw).toMatchObject({ 'constructor (column)': 'a', '__proto__ (column)': 'b', 'toString (column)': 'c' });
     const csv = await ops.get(`/api/imports/batches/${up.body.id}/errors.csv`);
     expect(csv.text.split('\n')[1]).toBe('NOPE,2025-02-05,10,a,b,c,"Security code or ISIN: Unknown security ""NOPE"""');
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
   });
 
   it('caps rows, columns and cell length of a CSV', async () => {
@@ -346,7 +384,7 @@ describe('exports', () => {
     const sample = await viewer.get('/api/imports/templates/prices/sample.csv');
     expect(sample.headers['content-disposition']).toBe('attachment; filename="prices-sample.csv"');
     expect(sample.headers['x-content-type-options']).toBe('nosniff');
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
   });
 
   it('shows bank account numbers in full only to the people who load and approve batches', async () => {
@@ -365,7 +403,7 @@ describe('exports', () => {
     expect(csv.text).not.toContain('000987654321');
     expect(csv.text).toContain('••••••••4321');
     expect((await ops.get(`/api/imports/batches/${up.body.id}/errors.csv`)).text).toContain('000987654321');
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
   });
 
   it('treats % and _ in the file name search as text', async () => {
@@ -374,7 +412,7 @@ describe('exports', () => {
     expect((await ops.get('/api/imports/batches', { q: 'plain_name' })).body.rows).toEqual([]);
     expect((await ops.get('/api/imports/batches', { q: 'plain-name' })).body.rows.map((b) => b.id)).toEqual([up.body.id]);
     expect((await ops.get('/api/imports/batches?q=a&q=b&status=validated&status=posted')).status).toBe(200);
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
   });
 });
 

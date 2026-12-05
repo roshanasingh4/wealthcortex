@@ -1,0 +1,205 @@
+# WealthCortex in production on one server: the application, PostgreSQL 16 and (optionally) a TLS proxy.
+# Read docs/deploy.md first. Needs Docker Compose 2.24 or later.
+#
+#   ./scripts/init-env.sh                      writes .env.production with freshly generated secrets
+#   ./scripts/compose.sh build                 builds the image
+#   ./scripts/compose.sh up -d db              starts the database
+#   ./scripts/compose.sh run --rm migrate      applies migrations and grants the application role  (every release)
+#   ./scripts/compose.sh up -d                 starts the application (add "--profile tls" for the bundled proxy)
+#
+# scripts/compose.sh is `docker compose --env-file .env.production -f docker-compose.prod.yml`.
+# Nothing here has a default password: a missing secret stops the command with a message.
+name: wealthcortex
+
+x-image: &image
+  image: ${WC_IMAGE:-wealthcortex:local}
+  build:
+    context: .
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      # The OWNER role: it owns the schema and runs migrations. The application never signs in with it.
+      POSTGRES_USER: ${WC_DB_OWNER:-wc_owner}
+      POSTGRES_PASSWORD: ${WC_DB_OWNER_PASSWORD:?Set WC_DB_OWNER_PASSWORD in the env file (./scripts/init-env.sh writes one)}
+      POSTGRES_DB: ${WC_DB_NAME:-wealthcortex}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
+    volumes:
+      - wc-db-data:/var/lib/postgresql/data
+    # No "ports": the database is reachable only from the application's private network, never from the host's
+    # network interfaces or the internet. Reach it for maintenance with `./scripts/compose.sh exec db psql ...`.
+    networks:
+      - backend
+    shm_size: 256mb
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+
+  # One-shot step, run by hand for every release: `./scripts/compose.sh run --rm migrate`.
+  # Signs in as the owner, applies pending migrations, then creates or updates the application role and grants
+  # it row access only (server/src/cli/db-prepare.js). It is in a profile so that `up` never runs it by itself.
+  migrate:
+    <<: [*image, *hardening]
+    profiles: ["tools"]
+    restart: "no"
+    command: ["node", "src/cli/db-prepare.js"]
+    environment:
+      NODE_ENV: production
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${WC_DB_OWNER:-wc_owner}
+      PGPASSWORD: ${WC_DB_OWNER_PASSWORD:?Set WC_DB_OWNER_PASSWORD in the env file}
+      PGDATABASE: ${WC_DB_NAME:-wealthcortex}
+      WC_APP_DB_USER: ${WC_APP_DB_USER:-wc_app}
+      WC_APP_DB_PASSWORD: ${WC_APP_DB_PASSWORD:?Set WC_APP_DB_PASSWORD in the env file}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+
+  app:
+    <<: [*image, *hardening]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      HOST: 0.0.0.0
+      # The least-privilege role created by the migrate step. Not the owner.
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${WC_APP_DB_USER:-wc_app}
+      PGPASSWORD: ${WC_APP_DB_PASSWORD:?Set WC_APP_DB_PASSWORD in the env file}
+      PGDATABASE: ${WC_DB_NAME:-wealthcortex}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the env file}
+      WC_DATA_KEY: ${WC_DATA_KEY:?Set WC_DATA_KEY in the env file}
+      WC_DATA_KEYS_OLD: ${WC_DATA_KEYS_OLD:-}
+      # One proxy in front (the bundled one or your own). Set to 0 only if browsers connect to the port directly.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-120000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Optional settings from .env.example are passed through when the env file sets them.
+      JWT_TTL:
+      HSTS:
+      LOGIN_MAX_FAILED:
+      LOGIN_LOCK_MINUTES:
+      LOGIN_RATE_PER_IP:
+      LOGIN_RATE_PER_LOGIN:
+      PASSWORD_MIN_LENGTH:
+      PASSWORD_ADMIN_MIN_LENGTH:
+      SESSION_IDLE_MINUTES:
+      MFA_ISSUER:
+      OIDC_ISSUER:
+      OIDC_CLIENT_ID:
+      OIDC_CLIENT_SECRET:
+      OIDC_REDIRECT_URI:
+      OIDC_ALLOWED_DOMAINS:
+      OIDC_LABEL:
+      OIDC_SCOPES:
+      OIDC_LOGIN_URL:
+      OIDC_MFA_AT_PROVIDER:
+    depends_on:
+      db:
+        condition: service_healthy
+    # Published on this machine only, for the TLS proxy (the bundled one reaches it over the private network;
+    # your own nginx or load balancer agent on this host uses 127.0.0.1). Never publish it on a public interface.
+    ports:
+      - "${WC_BIND:-127.0.0.1}:${WC_PORT:-4000}:4000"
+    networks:
+      - backend
+      - frontend
+    stop_grace_period: 40s
+    healthcheck:
+      # Ready = the database answers and its migrations match this image.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
+
+  # Optional: `--profile tls`. Caddy obtains and renews a certificate for WC_DOMAIN by itself (the name must
+  # resolve to this server and ports 80 and 443 must be reachable), redirects HTTP to HTTPS and compresses.
+  caddy:
+    profiles: ["tls"]
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      WC_DOMAIN: ${WC_DOMAIN:-localhost}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    ports:
+      - "${WC_HTTP_PORT:-80}:80"
+      - "${WC_HTTPS_PORT:-443}:443"
+    volumes:
+      - wc-caddy-data:/data
+      - wc-caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - frontend
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+configs:
+  caddyfile:
+    content: |
+      {$$WC_DOMAIN} {
+        encode zstd gzip
+        # Larger than the biggest upload the application accepts; the application enforces the exact limits.
+        request_body {
+          max_size 30MB
+        }
+        reverse_proxy app:4000 {
+          # Stop sending requests to an instance that is starting, migrating or shutting down.
+          health_uri /api/ready
+          health_interval 10s
+          health_timeout 4s
+        }
+        # No access log here: the application writes one line per request (without query strings).
+      }
+
+networks:
+  # Database and application only. "internal" also means no route out to the internet from the database.
+  backend:
+    internal: true
+  frontend:
+
+volumes:
+  wc-db-data:
+  wc-caddy-data:
+  wc-caddy-config:

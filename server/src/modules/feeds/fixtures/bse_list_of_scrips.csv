@@ -1,0 +1,5 @@
+Security Code,Issuer Name,Security Id,Security Name,Status,Group,Face Value,ISIN No,Industry,Instrument,Sector Name,Industry New Name,Igroup Name,ISubgroup Name
+500325,Reliance Industries Ltd,RELIANCE,RELIANCE INDUSTRIES LTD.,Active,A,10.00,INE002A01018,Refineries,Equity,Energy,Oil Gas & Consumable Fuels,Petroleum Products,Refineries & Marketing
+590001,Alpha Industries Ltd,ALPHAIND,ALPHA INDUSTRIES LTD.,Active,B,2.00,INE000X01015,Industrial Products,Equity,Industrials,Capital Goods,Industrial Products,Other Industrial Products
+590009,Gamma Textiles Ltd,GAMMATEX,GAMMA TEXTILES LTD.,Active,X,10.00,INE000Z01010,Textiles,Equity,Consumer Discretionary,Textiles,Textiles & Apparels,Other Textile Products
+590010,Delta Finance Ltd,DELTAFIN,DELTA FINANCE LTD.,Suspended,Z,10.00,INE000W01017,Finance,Equity,Financial Services,Financial Services,Finance,Non Banking Financial Company

@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown } from 'lucide-react';
 import { formatDate, formatDateTime, formatMoney, formatPct, formatQty, signClass, EMPTY } from '../lib/format.js';
 import { cx } from './cx.js';
@@ -78,6 +78,37 @@ function totalCell(column, value) {
   return formatted;
 }
 
+/**
+ * Whether the scrolling box has been scrolled sideways (`start`) and whether more lies to
+ * the right (`end`), for `scrollHint`. `rerun` is anything that swaps the box for another.
+ */
+function useScrollEdges(enabled, rerun) {
+  const ref = useRef(null);
+  const [edges, setEdges] = useState({ start: false, end: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!enabled || !el) return undefined;
+    const measure = () => {
+      const max = el.scrollWidth - el.clientWidth;
+      const start = el.scrollLeft > 1;
+      const end = max > 1 && el.scrollLeft < max - 1;
+      setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
+    measure();
+    el.addEventListener('scroll', measure, { passive: true });
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    if (observer) {
+      observer.observe(el);
+      if (el.firstElementChild) observer.observe(el.firstElementChild);
+    }
+    return () => {
+      el.removeEventListener('scroll', measure);
+      if (observer) observer.disconnect();
+    };
+  }, [enabled, rerun]);
+  return [ref, edges];
+}
+
 function keyOf(row, rowKey, index) {
   if (typeof rowKey === 'function') return rowKey(row);
   return row[rowKey] ?? index;
@@ -153,6 +184,9 @@ function groupRows(list, groupBy) {
  * frame        false drops the border and radius, for a table inside a <Card flush>
  * maxHeight    caps the scrolling area so the header stays visible ('none' to disable)
  * skeletonRows how many placeholder rows to show while loading with no rows yet
+ * scrollHint   for a table that may be wider than its frame (the user chose many columns):
+ *              the divider of a pinned column shows only once the table has been scrolled,
+ *              with a soft shadow, and the edge that has more to show carries one too.
  * mobileCard   (row, { cell, column, index }) => node. Under 640px the rows are then
  *              shown as a stacked list of cards instead of a table: return the card's
  *              content (a <RowCard> does the usual layout). `cell(key)` gives a column's
@@ -195,10 +229,12 @@ export function DataTable({
   expanded,
   onExpandedChange,
   canExpand,
+  scrollHint = false,
   className,
 }) {
   const phone = useMediaQuery(PHONE_QUERY);
   const asCards = Boolean(mobileCard) && phone;
+  const [wrapRef, edges] = useScrollEdges(scrollHint, asCards);
   const list = Array.isArray(rows) ? rows : [];
   const expandable = Boolean(renderExpanded);
   const span = columns.length + (selectable ? 1 : 0) + (rowActions ? 1 : 0) + (expandable ? 1 : 0);
@@ -409,7 +445,7 @@ export function DataTable({
   const bulk = picked && bulkActions ? (typeof bulkActions === 'function' ? bulkActions(selected) : bulkActions) : null;
 
   return (
-    <div className={cx('wc-table-frame', !frame && 'wc-table-frame--bare', density === 'compact' && 'wc-table-frame--compact', actionsAlwaysVisible && 'wc-table-frame--actions', className)}>
+    <div className={cx('wc-table-frame', !frame && 'wc-table-frame--bare', density === 'compact' && 'wc-table-frame--compact', actionsAlwaysVisible && 'wc-table-frame--actions', scrollHint && 'wc-table-frame--scrollhint', className)}>
       {selectable && picked ? (
         <div className="wc-table__bulk" role="status">
           <span className="wc-table__bulkcount">{picked === 1 ? '1 row selected' : `${picked} rows selected`}</span>
@@ -480,7 +516,7 @@ export function DataTable({
           ) : null}
         </div>
       ) : (
-        <div className="wc-table-wrap" style={wrapStyle} aria-busy={loading || undefined}>
+        <div ref={wrapRef} className={cx('wc-table-wrap', edges.start && 'is-scrolled-x', edges.end && 'has-more-x')} style={wrapStyle} aria-busy={loading || undefined}>
           <table className={cx('wc-table', loading && list.length ? 'is-refreshing' : '')}>
             {caption ? <caption className="visually-hidden">{caption}</caption> : null}
             <colgroup>

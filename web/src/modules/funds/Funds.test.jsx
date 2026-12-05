@@ -106,21 +106,34 @@ describe('NAV compute and publish', () => {
     expect(screen.queryByText('Someone else has to publish')).not.toBeInTheDocument();
   });
 
-  it('asks for a reason before superseding a published NAV', async () => {
+  it('asks for a reason before superseding a published NAV, and the correction waits for a second person', async () => {
+    const request = {
+      id: 51, kind: 'nav_supersede', kind_label: 'Supersede a published NAV', target_table: 'fund_nav', target_id: 21, target_label: 'Sample Growth Fund: NAV of 2024-04-30',
+      summary: 'Replace the published NAV per unit of 10.500000 with one recomputed from the books', reason: 'Late price', status: 'pending', requested_by: 5, requested_by_name: 'Test checker',
+      requested_at: new Date().toISOString(), can_decide: false, can_withdraw: true,
+    };
+    let waiting = [];
     const fetchMock = mockFetch({
       'GET /api/funds/4/summary': summary(), 'GET /api/funds/4/nav': { rows: [navRow({ status: 'published', published_by_name: 'Other User' })] }, 'GET /api/funds/4/nav-series': { rows: [] },
-      'POST /api/funds/navs/21/supersede': [201, navRow({ id: 22, status: 'published' })],
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
+      'POST /api/funds/navs/21/supersede': () => { waiting = [request]; return [202, { pending_approval: true, action_request: request }]; },
     });
     show('/funds/4?tab=nav', checker);
     await userEvent.click(await screen.findByRole('button', { name: 'Supersede' }));
-    const dialog = screen.getByRole('dialog', { name: 'Supersede this NAV' });
+    const dialog = screen.getByRole('dialog', { name: 'Ask to supersede this NAV' });
     expect(dialog).toHaveTextContent('Nothing is re-priced');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Supersede NAV' }));
+    expect(dialog).toHaveTextContent('The correction is made when someone else with the checker or administrator role approves it.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }));
     expect(within(dialog).getByText('Give the reason for superseding this NAV.')).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Late price');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Supersede NAV' }));
-    expect(await screen.findByText('NAV superseded')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }));
+    expect(await screen.findByText('Sent for approval. It happens when someone else approves it.')).toBeInTheDocument();
     expect(posts(fetchMock)).toEqual([['/funds/navs/21/supersede', { reason: 'Late price' }]]);
+    // The NAV stays published, marked as waiting, and cannot be asked for again.
+    expect(await screen.findByText('Waiting for approval: supersede a published nav')).toBeInTheDocument();
+    expect(screen.getByText('Correction waiting for approval')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Supersede' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeInTheDocument();
   });
 });
 
@@ -207,12 +220,20 @@ describe('distributions', () => {
       totals: { units: '140000.0000', gross: '70000.00', tds: '7000.00', net: '63000.00' },
     });
     let status = null;
+    const request = {
+      id: 61, kind: 'distribution_pay', kind_label: 'Pay a fund distribution', target_table: 'fund_distribution', target_id: 8, target_label: 'Sample Growth Fund: distribution with record date 2024-06-28',
+      summary: 'Pay 70,000.00 from the fund account to 2 investors on 2024-06-29, tax included', reason: 'Approved by the committee', status: 'pending', requested_by: 7, requested_by_name: 'Test operator',
+      requested_at: new Date().toISOString(), can_decide: false, can_withdraw: true,
+    };
+    let waiting = [];
     const fetchMock = mockFetch({
       'GET /api/funds/4/summary': summary(),
       'GET /api/funds/4/distributions': () => ({ rows: status ? [dist(status)] : [] }),
       'POST /api/funds/4/distributions': () => { status = 'declared'; return [201, dist('declared')]; },
       'GET /api/funds/distributions/8': () => dist(status),
-      'POST /api/funds/distributions/8/pay': () => { status = 'paid'; return dist('paid'); },
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
+      'POST /api/funds/distributions/8/pay': () => { waiting = [request]; return [202, { pending_approval: true, action_request: request }]; },
+      'POST /api/action-requests/61/withdraw': () => { waiting = []; return { ...request, status: 'withdrawn', can_withdraw: false }; },
     });
     show('/funds/4?tab=distributions');
     await userEvent.click(await screen.findByRole('button', { name: 'Declare distribution' }));
@@ -235,13 +256,28 @@ describe('distributions', () => {
     expect(within(payouts).getByText('63,000.00')).toBeInTheDocument();
     expect(screen.getByText('Declared, not paid')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Pay distribution' }));
-    const confirm = screen.getByRole('dialog', { name: 'Pay this distribution?' });
+    // Paying is asked for with a reason; nothing is paid until someone else approves.
+    await userEvent.click(screen.getByRole('button', { name: 'Ask to pay distribution' }));
+    const confirm = screen.getByRole('dialog', { name: 'Ask to pay this distribution?' });
     expect(confirm).toHaveTextContent('70,000.00 leaves the fund account on 29 Jun 2024: 63,000.00 to 2 investors and 7,000.00 of tax deducted. The NAV falls by 0.5000 a unit from that date.');
-    await userEvent.click(within(confirm).getByRole('button', { name: 'Pay distribution' }));
-    expect(await screen.findByText('Distribution paid')).toBeInTheDocument();
-    expect(await screen.findByText('Paid')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Pay distribution' })).not.toBeInTheDocument();
+    expect(confirm).toHaveTextContent('Nothing is paid until someone else with the checker or administrator role approves.');
+    expect(within(confirm).getByRole('button', { name: 'Send for approval' })).toBeDisabled();
+    await userEvent.type(within(confirm).getByLabelText(/^Reason/), 'Approved by the committee');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Send for approval' }));
+    expect(await screen.findByText('Sent for approval. It happens when someone else approves it.')).toBeInTheDocument();
+    expect(posts(fetchMock).at(-1)).toEqual(['/funds/distributions/8/pay', { reason: 'Approved by the committee' }]);
+    expect(await screen.findByText('Payment waiting for approval')).toBeInTheDocument();
+    const banner = (await screen.findByText('Waiting for approval: pay a fund distribution')).closest('.wc-banner');
+    expect(banner).toHaveTextContent('Reason: Approved by the committee');
+    expect(screen.queryByRole('button', { name: 'Ask to pay distribution' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel distribution' })).toBeInTheDocument();
+
+    // The person who asked can take the request back; the distribution is then as it was.
+    await userEvent.click(within(banner).getByRole('button', { name: 'Withdraw request' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Withdraw this request?' })).getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Ask to pay distribution' })).toBeInTheDocument();
+    expect(screen.queryByText('Payment waiting for approval')).not.toBeInTheDocument();
   });
 });
 

@@ -2,10 +2,11 @@
 import multer from 'multer';
 import { requireRole } from '../../auth.js';
 import { many, pool, withTx } from '../../db.js';
-import { asyncHandler, badRequest, HttpError } from '../../http.js';
+import { asyncHandler, badRequest, HttpError, rule } from '../../http.js';
 import { requireUnrestricted } from '../../lib/access.js';
 import { registerReport } from '../../lib/reports.js';
 import { downloadHeaders } from '../../lib/safeCell.js';
+import { registerActionKind, secondApprovalRequired, submitAction } from '../../lib/secondApproval.js';
 import {
   approveBatch, createBatch, deleteBatch, deleteMapping, errorsCsv, getBatch, inspectFile, listBatches, listMappings, listRows, listTemplates,
   postBatch, rejectBatch, revalidateBatch, sampleCsv, saveMapping, submitBatch, syncTemplates, updateMapping, updateRow,
@@ -55,6 +56,28 @@ const csv = (res, name, text) => {
   res.set(downloadHeaders(name, 'text/csv; charset=utf-8'));
   res.send(text);
 };
+
+export const BATCH_DELETE = 'import_batch_delete';
+
+/** Deleting a posted batch needs a second approver (lib/secondApproval.js): asked for with a reason, done on approval. */
+function registerActions() {
+  registerActionKind({
+    kind: BATCH_DELETE,
+    label: 'Delete a posted import batch',
+    targetTable: 'import_batch',
+    async target(db, id) {
+      const batch = await getBatch(db, id);
+      // A file holds many clients' rows: like every import route, not for users limited to some clients.
+      return { label: `${batch.template_name}: ${batch.file_name || `batch ${batch.id}`} (batch ${batch.id})`, accountIds: null, what: 'Import batch', path: `/imports/batches/${batch.id}` };
+    },
+    async check(db, { targetId }) {
+      const batch = await getBatch(db, targetId);
+      if (batch.status !== 'posted') throw rule(`This batch is ${batch.status.replace('_', ' ')}; only a posted batch needs a second approver to delete`);
+      return { payload: {}, summary: `Undo the ${batch.posted_rows} ${batch.posted_rows === 1 ? 'row' : 'rows'} this batch posted` };
+    },
+    execute: (tx, request, user) => deleteBatch(tx, request.target_id, user),
+  });
+}
 
 function registerReports() {
   registerReport({
@@ -107,6 +130,7 @@ export default {
       if (err?.code !== '42P01') throw err;
     });
     registerReports();
+    registerActions();
 
     // Templates and their sample files are reference data: every signed-in user may read them.
     router.get('/imports/templates', asyncHandler(async (req, res) => res.json(await listTemplates(req.db))));
@@ -180,6 +204,18 @@ export default {
     action('reject', CHECK, (req) => withTx((tx) => rejectBatch(tx, req.params.id, req.body?.reason, req.user)));
     // Posting writes transactions, prices and masters for every row of the file and records a job_run.
     action('post', WRITE, (req) => postBatch(req.params.id, req.user));
-    action('delete', WRITE, (req) => withTx((tx) => deleteBatch(tx, req.params.id, req.user)));
+    // Discarding a batch that was never posted changes nothing in the books and is done at once. Deleting a posted
+    // batch undoes everything it posted, so it waits for a second approver: 202 with the batch as it stands and the
+    // request; the data is deleted when someone else approves.
+    router.post('/imports/batches/:id/delete', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
+      const batch = await getBatch(req.db, req.params.id, req.user);
+      const second = await secondApprovalRequired(req.db);
+      if (batch.status !== 'posted' || !second) {
+        const out = await withTx((tx) => deleteBatch(tx, batch.id, req.user, { unpostedOnly: second }));
+        return res.json({ ...(await getBatch(req.db, batch.id, req.user)), undone: out.undone });
+      }
+      const out = await submitAction(req.db, req.user, { kind: BATCH_DELETE, targetId: batch.id, reason: req.body?.reason });
+      res.status(202).json({ ...batch, pending_approval: true, action_request: out.request });
+    }));
   },
 };

@@ -55,6 +55,8 @@ modifiedDietz(beginValue, endValue, flows, from, to)     // flows: [{ date, amou
 twrDaily(days, { base = 100 })                           // days: [{ date, value, flow, addBack? }], days[0] = opening valuation
   // -> { return, index, days: [{ date, open, flow, close, return, index, flagged, empty }], flagged: [date] }
 xirr(cashflows, { guess = 0.1 })                         // [{ date, amount }], Actual/365; Newton then bisection; null without a sign change
+  // several sign changes can mean several roots: the one Newton reaches from `guess` is returned (as in Excel);
+  // null when no rate between -99.9999% and 1e18 solves it
 navReturn(startNav, endNav)
 annualize(ret, days, { method: 'compound' | 'simple', threshold = 365 })   // unchanged unless days > threshold
 linkReturns([r1, r2, ...])                               // (1 + r1)(1 + r2)... - 1, nulls skipped
@@ -78,7 +80,8 @@ computeReturns(db, accountIds, { from, to, method, beforeExpenses = false })
 //                return, annualized_return, annualized, return_pct, flagged_days }],
 //      total: { the same fields without the account } }
 // `days` is the length used for annualization: from the later of `from` and the day before the
-// account's start date. XIRR: `return` is the rate compounded over the period, `annualized_return` the rate itself.
+// account's start date. XIRR: `return` is the rate compounded from the first cash flow to the last (the closing value
+// counts as one; an account emptied before `to` stops at its last withdrawal), `annualized_return` the rate itself.
 // Throws 400 for a missing or reversed range or an unknown method.
 
 periodTable(db, accountIds, asOf, { method, beforeExpenses = false })

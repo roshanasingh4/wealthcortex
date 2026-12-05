@@ -612,11 +612,16 @@ export async function postBatch(id, user) {
  * Delete a batch. Before posting this only discards it. For a posted batch every posted row is
  * undone (transactions reversed, prices removed, created masters deleted); if any row cannot be
  * undone nothing is changed and a 422 lists those rows.
+ *
+ * This function does the deleting; it does not ask for a second approver. The route does: deleting a posted batch
+ * goes through lib/secondApproval.js (kind `import_batch_delete`, see index.js) and reaches this function on
+ * approval. `unpostedOnly` refuses a posted batch (409), for callers that may only discard an unposted one.
  */
-export async function deleteBatch(db, id, user) {
+export async function deleteBatch(db, id, user, { unpostedOnly = false } = {}) {
   const batch = await lockBatch(db, id);
   if (batch.status === 'deleted') throw rule('This batch has already been deleted');
   if (batch.status === 'posting') throw conflict('This batch is being posted right now. Wait for it to finish.');
+  if (unpostedOnly && batch.status === 'posted') throw conflict('This batch has been posted in the meantime. Deleting posted data needs a second approver: ask again.');
   const handler = handlerFor(batch.template_code);
   let undone = 0;
   if (batch.status === 'posted') {

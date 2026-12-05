@@ -12,6 +12,7 @@ import {
   Banner, Button, ConfirmDialog, DataTable, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem,
   MenuSeparator, MetricCard, MetricRow, PageHeader, Pagination, Skeleton, SkeletonTable, StatusBadge, Stepper, TextInput, Textarea, Tooltip, cx, useToast,
 } from '../../ui';
+import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { ACTION_LABELS, FLOW_STEPS, batchActions, consequence, statusLabel } from './util.js';
 import './imports.css';
 
@@ -128,7 +129,13 @@ export function BatchDetail() {
     queryFn: () => api.get(`/imports/batches/${id}/rows`, { status: filter, page, pageSize }),
     enabled: Boolean(batch),
   });
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['imports'] });
+  // Deleting what a batch posted is asked for by one person and done when another approves.
+  const second = useSecondApproval();
+  const requests = usePendingRequests({ target_table: 'import_batch', target_id: id });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['imports'] });
+    queryClient.invalidateQueries({ queryKey: ['action-requests'] });
+  };
 
   const PAST = { validate: 'Batch validated again', submit: 'Batch submitted for approval', approve: 'Batch approved', reject: 'Batch rejected', post: 'Batch posted', delete_posted: 'Posted data deleted', discard: 'Batch discarded' };
   const act = useMutation({
@@ -138,7 +145,8 @@ export function BatchDetail() {
       setReason('');
       setRefusal(null);
       refresh();
-      if (action === 'post') toast.success(`Batch posted: ${out.posted_rows} posted, ${out.skipped_rows} skipped, ${out.error_rows} with errors`);
+      if (isPendingApproval(out)) toast.success(ASKED);
+      else if (action === 'post') toast.success(`Batch posted: ${out.posted_rows} posted, ${out.skipped_rows} skipped, ${out.error_rows} with errors`);
       else toast.success(PAST[action]);
       if (action === 'discard') navigate('/imports/batches');
     },
@@ -168,7 +176,12 @@ export function BatchDetail() {
   }
   if (batchQuery.error) return <ErrorState error={batchQuery.error} onRetry={batchQuery.refetch} />;
 
-  const actions = batchActions(batch, user);
+  const deleteRequest = batch.status === 'posted' ? requests.find('import_batch_delete', batch.id) : undefined;
+  const askToDelete = second.required;
+  // While a request to delete the posted data waits, it cannot be asked for again.
+  const actions = batchActions(batch, user).filter((a) => !(a === 'delete_posted' && deleteRequest));
+  const labelOf = (a) => (a === 'delete_posted' && askToDelete ? 'Ask to delete posted data' : ACTION_LABELS[a]);
+  const needsReason = asking === 'reject' || (asking === 'delete_posted' && askToDelete);
   const primary = ['approve', 'submit', 'post', 'reconcile'].find((a) => actions.includes(a));
   const editable = actions.includes('validate');
   const headings = headingFor(batch);
@@ -212,9 +225,9 @@ export function BatchDetail() {
 
   const confirmTitle = {
     submit: 'Submit this batch for approval?', approve: 'Approve this batch?', reject: 'Reject this batch?',
-    post: `Post ${count(batch.valid_rows)} ${batch.valid_rows === 1 ? 'row' : 'rows'}?`, delete_posted: 'Delete what this batch posted?', discard: 'Discard this batch?',
+    post: `Post ${count(batch.valid_rows)} ${batch.valid_rows === 1 ? 'row' : 'rows'}?`, delete_posted: askToDelete ? 'Ask to delete what this batch posted?' : 'Delete what this batch posted?', discard: 'Discard this batch?',
   };
-  const confirmLabel = { submit: 'Submit for approval', approve: 'Approve batch', reject: 'Reject batch', post: 'Post batch', delete_posted: 'Delete posted data', discard: 'Discard batch' };
+  const confirmLabel = { submit: 'Submit for approval', approve: 'Approve batch', reject: 'Reject batch', post: 'Post batch', delete_posted: askToDelete ? 'Send for approval' : 'Delete posted data', discard: 'Discard batch' };
   const cancelLabel = { delete_posted: 'Keep posted data', discard: 'Keep batch', reject: 'Keep batch' };
   const lifecycle = [
     { label: 'Approval', value: !batch.postable ? 'Not posted' : batch.requires_approval ? 'Needed before posting' : 'Not needed' },
@@ -245,7 +258,7 @@ export function BatchDetail() {
                 ))}
                 {overflow.some((a) => a !== 'delete_posted' && a !== 'discard') && overflow.some((a) => a === 'delete_posted' || a === 'discard') ? <MenuSeparator /> : null}
                 {overflow.filter((a) => a === 'delete_posted' || a === 'discard').map((a) => (
-                  <MenuItem key={a} icon={ACTION_ICONS[a]} danger onSelect={() => run(a)}>{ACTION_LABELS[a]}</MenuItem>
+                  <MenuItem key={a} icon={ACTION_ICONS[a]} danger onSelect={() => run(a)}>{labelOf(a)}</MenuItem>
                 ))}
               </DropdownMenu>
             ) : null}
@@ -282,6 +295,7 @@ export function BatchDetail() {
         {batch.status === 'rejected' ? <Banner tone="error" role="note" title={`Rejected by ${batch.rejected_by_name || 'a checker'}`}>{batch.rejection_reason}</Banner> : null}
         {ownPending ? <Banner tone="info">You uploaded this batch, so another checker has to approve or reject it.</Banner> : null}
         {!batch.postable && batch.status === 'validated' ? <Banner tone="info">This is a statement. It is compared with the books in Reconciliation and never posted.</Banner> : null}
+        {deleteRequest ? <PendingRequest request={deleteRequest} onChanged={refresh} /> : null}
         {refusal ? (
           <Banner tone="error" title={refusal.message} onDismiss={() => setRefusal(null)}>
             <ul className="imports-refusal">
@@ -340,17 +354,17 @@ export function BatchDetail() {
       <ConfirmDialog
         open={Boolean(asking)}
         title={asking ? confirmTitle[asking] : ''}
-        message={asking ? consequence(asking, batch) : ''}
+        message={asking ? `${consequence(asking, batch)}${asking === 'delete_posted' && askToDelete ? ' Nothing changes until someone else with the checker or administrator role approves.' : ''}` : ''}
         confirmLabel={asking ? confirmLabel[asking] : ''}
         cancelLabel={(asking && cancelLabel[asking]) || 'Cancel'}
-        destructive={asking === 'delete_posted' || asking === 'discard' || asking === 'reject'}
+        destructive={(asking === 'delete_posted' && !askToDelete) || asking === 'discard' || asking === 'reject'}
         busy={act.isPending}
-        confirmDisabled={asking === 'reject' && !reason.trim()}
-        onConfirm={() => act.mutate({ action: asking, body: asking === 'reject' ? { reason: reason.trim() } : undefined })}
+        confirmDisabled={needsReason && !reason.trim()}
+        onConfirm={() => act.mutate({ action: asking, body: needsReason ? { reason: reason.trim() } : undefined })}
         onCancel={() => { setAsking(null); setReason(''); }}
       >
-        {asking === 'reject' ? (
-          <Field label="Reason" required help="Shown to the person who uploaded the file">
+        {needsReason ? (
+          <Field label="Reason" required help={asking === 'reject' ? 'Shown to the person who uploaded the file' : 'Shown to the person who approves'}>
             <Textarea value={reason} onChange={setReason} rows={3} />
           </Field>
         ) : null}

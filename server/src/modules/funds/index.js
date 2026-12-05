@@ -4,11 +4,13 @@ import { requireRole } from '../../auth.js';
 import { asyncHandler, badRequest, notFound } from '../../http.js';
 import { assertAccountVisible, filterVisible } from '../../lib/access.js';
 import { isDate } from '../../lib/dates.js';
+import { submitAction } from '../../lib/secondApproval.js';
+import { DISTRIBUTION_PAY, NAV_SUPERSEDE, registerFundActions } from './actions.js';
 import './reports.js';
 import {
   assertFundVisible, allotPending, cancelDistribution, cancelUnitTxn, checkFund, commitmentStatus, computeNav, declareDistribution, fundInvestors, fundSummary, fundVisible, getDistribution, getFund,
-  investorHoldings, investorStatement, listClasses, listDistributions, listFunds, listNavs, listUnitTxns, navSeries, netAssetStatement, payDistribution, publishNav, redeem,
-  subscribe, subscribeFromDrawdownPayment, supersedeNav, transferUnits, unitRegister,
+  investorHoldings, investorStatement, listClasses, listDistributions, listFunds, listNavs, listUnitTxns, navSeries, netAssetStatement, publishNav, redeem,
+  subscribe, subscribeFromDrawdownPayment, transferUnits, unitRegister,
 } from './service.js';
 
 export * from './service.js';
@@ -92,6 +94,8 @@ export default {
   name: 'funds',
   resources,
   register(router) {
+    registerFundActions();
+
     // The list with headline figures (the CRUD list at /funds stays for pickers and plain rows).
     router.get('/funds/overview', asyncHandler(async (req, res) => res.json({ rows: await listFunds(req.db, req.user) })));
 
@@ -116,8 +120,13 @@ export default {
       res.json({ rows: await navSeries(req.db, fund.id, { from: dateParam(req.query.from, 'from'), to: dateParam(req.query.to, 'to') }) });
     }));
     router.post('/funds/navs/:navId/publish', requireRole(...NAV_PUBLISH), asyncHandler(async (req, res) => res.json(await publishNav(req.db, req.params.navId, req.user))));
+    // Asked for by one person, done when another approves: 202 with the request (201 with the new row only when an
+    // administrator has switched the second approver off).
     router.post('/funds/navs/:navId/supersede', requireRole(...NAV_PUBLISH), asyncHandler(async (req, res) => {
-      res.status(201).json(await supersedeNav(req.db, req.params.navId, pick(req.body, ['reason', 'nav_per_unit']), req.user));
+      const { reason, ...payload } = pick(req.body, ['reason', 'nav_per_unit']);
+      const out = await submitAction(req.db, req.user, { kind: NAV_SUPERSEDE, targetId: req.params.navId, payload, reason });
+      if (out.pending) return res.status(202).json({ pending_approval: true, action_request: out.request });
+      res.status(201).json(out.result);
     }));
 
     // Unit transactions (the list is cut down to the user's own clients)
@@ -174,7 +183,12 @@ export default {
       if (!(await fundVisibleTo(req, dist.fund_id))) throw notFound('Distribution');
       res.json(dist);
     }));
-    router.post('/funds/distributions/:distId/pay', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await payDistribution(req.db, req.params.distId, req.user))));
+    // Paying takes cash out of the fund account, so it waits for a second approver: 202 with the request.
+    router.post('/funds/distributions/:distId/pay', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const out = await submitAction(req.db, req.user, { kind: DISTRIBUTION_PAY, targetId: req.params.distId, reason: req.body?.reason });
+      if (out.pending) return res.status(202).json({ pending_approval: true, action_request: out.request });
+      res.json(out.result);
+    }));
     router.post('/funds/distributions/:distId/cancel', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await cancelDistribution(req.db, req.params.distId, req.user))));
   },
 };

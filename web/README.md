@@ -121,7 +121,11 @@ maker-checker approval (a banner with Approve and Reject for eligible users). Th
 groups its fields into titled sections: by the `section` a field names when the server
 sends one, otherwise by what the fields are (identity; contact and address; dates; amounts;
 settings; notes last; see `crud/fieldGroups.js`). Booleans are switches and a picked
-reference has an Open link. On a phone the list is a stack of cards. Link to them (`<Link to="/r/brokers">`); only write a custom
+reference has an Open link. On a phone the list is a stack of cards. The list shows as many
+columns as fit the page (the record's name and codes first, then status, then the rest; a
+field's `priority` in the resource definition overrides its place, see
+`docs/architecture.md`), and its Columns menu shows, hides and reorders them, remembered per
+resource and user in `localStorage` (`crud/columns.js`, `crud/ColumnsMenu.jsx`). Link to them (`<Link to="/r/brokers">`); only write a custom
 screen when the generic one cannot do the job. `useResourceMeta('brokers')` from
 `crud/useResourceMeta.js` gives you a resource definition if you need its fields.
 
@@ -174,6 +178,28 @@ when the page already has a primary button.
 Checkers and administrators decide, and never on their own change unless the firm's
 `allow_self_approval` parameter is on (`useFirmContext().allow_self_approval`; the server
 applies the same rule).
+
+**Second approver** (`crud/secondApproval.jsx`) is for an action, not a record: something one
+person asks for with a reason and a different checker or administrator approves (a fee credit
+note, cancelling a posted fee run, superseding a NAV, deleting a posted import batch, paying a
+fund distribution). The action's own route answers 202 with `pending_approval: true`.
+
+```jsx
+const second = useSecondApproval();                 // second.required: the firm setting (on unless an administrator switched it off)
+const requests = usePendingRequests({ target_table: 'fee_run', target_id: run.id });
+const request = requests.find('fee_run_cancel', run.id);
+
+{request ? <PendingRequest request={request} onChanged={refetch} /> : null}   // "Waiting for approval": who asked, when, why
+<Button onClick={ask} disabled={Boolean(request)}>{second.required ? 'Ask to cancel run' : 'Cancel run'}</Button>
+
+onSuccess: (data) => toast.success(isPendingApproval(data) ? ASKED : 'Fee run cancelled')
+```
+
+`PendingRequest` offers Withdraw to the person who asked and Approve and Reject to a checker
+or administrator who did not; the server sends `can_decide` and `can_withdraw` on every request.
+Word the button as asking ("Ask to…", "Send for approval") while `second.required`, hide it
+while a request is waiting, and collect the reason before sending. The approvals inbox lists
+every waiting request (`modules/admin/ActionRequests.jsx`) and links to `target_path`.
 
 ## Talking to the server: `lib/api.js`
 
@@ -240,10 +266,23 @@ Two things follow from how the server ends sessions:
 - **Changing your password** ends every session of the user and answers `200 { token }`.
   `ChangePassword` stores the new token at once, so this tab carries on; other tabs and
   devices are signed out at their next request.
-- **Signing out** forgets this tab's token. It does not call `POST /api/auth/logout`, because
-  that route signs the user out *everywhere* (it bumps `token_version`), which would end the
-  sessions in the user's other tabs as well. The token of the tab that signed out therefore
-  stays valid on the server until it expires; it exists nowhere in the browser any more.
+- **Signing out** ends this tab's session on the server (`POST /api/auth/logout`, sent by
+  `endSessionOnServer()` in `api.js` without waiting for the answer) and forgets the token.
+  The token is dead at once, wherever a copy of it may be. Other tabs and devices have
+  sessions of their own and carry on; "Sign out everywhere" on the Security page
+  (`POST /api/auth/logout-all`) ends them all.
+
+Signing in can take two steps (`lib/auth.jsx`): `login()` resolves to the user, or to
+`{ mfaRequired, challenge }` when the server wants a code, which `verifyCode(challenge, code)`
+then trades for the session. A user whose role requires two-step sign-in and who has not set
+it up arrives with `user.mfa_setup_required`; `App.jsx` shows the set-up screen
+(`shell/MfaRequired.jsx`) in place of the application until `refresh()` says it is done.
+Single sign-on leaves for the provider with `startSso()` and comes back to `/login` with a
+one-time code in the URL fragment, which `Login` removes from the address and hands to
+`completeSso()`. The key that makes that code usable is kept in `sessionStorage` for the
+round trip only. The user's own settings are at `/account/security` (`shell/Security.jsx`):
+password, two-step sign-in (`shell/MfaEnrol.jsx`; the QR code is drawn by `lib/qr.js`, no
+library and no network) and signed-in devices.
 
 ### Content-Security-Policy
 
@@ -1080,6 +1119,9 @@ under 1100px and 900px, always two on a phone. The row keeps 16px under it.
   `actionsAlwaysVisible` keeps them on show. `rowClassName(row)` adds a class to a row.
 - `renderExpanded(row)` gives each row a chevron that opens a full-width panel under it
   (`expanded` / `onExpandedChange` to control it, `canExpand(row)` to limit it).
+- `scrollHint` is for a table the user may make wider than its frame (a column chooser):
+  a pinned column's divider shows only once the table is scrolled sideways, with a soft
+  shadow, and the edge that has more to show carries a shadow too.
 - **Phones.** Under 640px a table scrolls sideways in its frame, with a fade at the edge
   that has more to show, and the row actions become an ordinary last column. Better: pass
   `mobileCard={(row, { cell }) => <RowCard title={row.name} subtitle={row.code} status={cell('status')} fields={[{ label: 'Amount', value: cell('amount') }]} />}`

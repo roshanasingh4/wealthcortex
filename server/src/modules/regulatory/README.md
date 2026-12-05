@@ -4,9 +4,15 @@ Complaints register, related-party register, ten working reports for portfolio m
 and a filing workflow that stores the figures of a period, has them reviewed by a second person and freezes them
 once filed.
 
-**Everything here is an internal working report prepared to assist regulatory filing.** The content follows what
-portfolio managers and funds commonly disclose; it is not an official format and reproduces no regulator's form.
-Every report and pack says so in a footnote (`WORKING_NOTE`).
+Two things live here and must not be confused:
+
+- **Working reports and filing packs** (`builders.js`, `service.js`): internal reports prepared to assist a filing.
+  Their content follows what portfolio managers and funds commonly disclose; they are not an official format and
+  every one says so in a footnote (`WORKING_NOTE`).
+- **Regulatory formats** (`formats/`): output that reproduces the layout of a regulator's annexure or published
+  template, with validation, cross-checks and a filing register. See "Regulatory formats" below, including the
+  table of how far each layout was verified. **The firm's compliance officer must review every output against the
+  regulator's current requirements before it is filed**; the screens and every generated file say so.
 
 Files: `builders.js` (one function per report; read-only), `reports.js` (report registrations), `service.js`
 (filings, export, comparison, complaints), `index.js` (routes and the two CRUD resources; re-exports
@@ -129,13 +135,146 @@ Age bands: 0-7, 8-21, 22-30 days, over 30 days.
 | `POST /api/regulatory/complaints/:id/resolve` `{ resolved_date, resolution }` | admin, compliance, operations | the complaint |
 | `POST /api/regulatory/disclosure/generate-all` `{ scope_kind, scope_id, from, to }` | admin, compliance, operations | 201 `{ job_run_id, accounts, generated, failed, runs }`: one stored PDF per account of the coverage through the reports module's `generateRun`; records a `job_run` named `investor_disclosure_statements` |
 
+## Regulatory formats (`formats/`)
+
+Files: `templates/` (one file per format and version, plus `index.js`, the catalogue), `engine.js` (fills a template
+and renders Excel and CSV), `calc.js` (the calculation rules, pure), `classify.js` (category lists and how a category is
+derived), `data/` (one builder per format family; read-only), `service.js` (catalogue, validation, generation, register).
+Migrations `097_regulatory_classifications.sql` and `098_regulatory_format_filings.sql`.
+
+### Verification table
+
+Sources were fetched and read in December 2026. "Verified" means the headings, rows and order were checked against the
+published annexure or template itself. It does not mean the regulator or anyone else has accepted the output.
+
+| Format (code) | Regulator source | Template version | Verification level | Known gaps |
+|---|---|---|---|---|
+| Portfolio manager monthly report to SEBI (`pms-monthly-sebi`) | Master Circular for Portfolio Managers, SEBI/HO/IMD/IMD-POD-1/P/CIR/2025/104, 16 Jul 2025, para 5.1 and Annexure 5A | 2025.07 | verified against the published annexure I fetched (the section E table is an image and was read from a page render) | Portal entry screens and the association's upload file not seen (login needed), so this is for transcription, not upload. Foreign corporates of section L not separated. One-year turnover of section J has no stated formula. No rounding or annualisation rule is stated. The IA-wise turnover "Table 2" of the 16 Dec 2022 circular is not in Annexure 5A and is not produced. New regulations take effect 1 Apr 2027 and the formats are due to be revised |
+| Portfolio manager quarterly report to client (`pms-client-quarterly`) | Same master circular, paras 5.5 and 5.6.2 and Annexure 5D; Regulation 31 of the 2020 regulations | 2025.07 | verified against the published annexure I fetched | Section E statements (deviations, defaults, collateral, receivables, passive breaches, ratings, co-investment) are left for the manager to write. Client money-weighted return and the minimum, maximum and median of para 5.6.2 not produced. Tax number, contact details, distributor and commission not printed. Unrealised gain is a balancing figure |
+| Portfolio manager complaint data for the website (`pms-complaints-website`) | Same master circular, para 7.2 and Annexure 7A | 2025.07 | verified against the published annexure I fetched | Number of years in the annual table is not stated (four shown). Precision of the average resolution time is not stated (one decimal) |
+| Disclosure document data tables (`pms-disclosure-tables`) | SEBI/HO/IMD/IMD-RAC-3/P/CIR/2025/125, 9 Sep 2025; master circular Annexure 4C and para 4.7.2 | 2025.09 | verified against the published annexure I fetched | Only items 12(i), 14 and 16. No year-by-year layout is prescribed for 12(i). Related-party transactions under accounting standards, financial statements and audit observations are not produced |
+| Alternative fund quarterly activity report (`aif-quarterly-activity`) | SEBI circular HO/19/28/(1)2026-AFD-SEC3/I/6176/2026, 4 Mar 2026; quarterly reporting workbook published by the industry association, 5 Mar 2026 | 2026.03 | verified against the published template I fetched (workbook and PDF) | How the portal takes the report is not public. Re-investment drawdowns not recorded (zero). Distributions are capital distributions only. Investments and divestments are derived from the fund account's trades. Not filed for the March quarter |
+| Alternative fund investor complaints data (`aif-complaints`) | Master Circular for AIFs, HO/19/34/11(6)2025-AFD-POD1/I/12928/2026, 3 Jun 2026, paras 2.3.3-2.3.4 and Annexure 5 | 2026.06 | verified against the published annexure I fetched | The annexure is per scheme; complaints are not recorded per scheme, so one table covers all schemes |
+| Investment adviser complaint data for the website (`ia-complaints-website`) | Master Circular for Investment Advisers, HO/38/12/11(2)2026-MIRSD-POD/I/4300/2026, 6 Feb 2026, para 7.5 and Annexure C | 2026.02 | verified against the published annexure I fetched | Only complaints marked as about investment advice are counted. Number of years in the annual table is not stated |
+| Investment adviser half-yearly periodic report, parts 2 and 3 (`ia-periodic-half-yearly`) | SEBI/HO/MIRSD/MIRSD-PoD-2/P/CIR/2024/38, 7 May 2024, Annexure I; IA master circular para 30 | 2024.05 | built from the regulation text: the 2024 annexure was read, but the master circular now points to the supervisory body's own form, which is behind a login and was not seen. **Not to be presented as the current official form** | Part 1 not produced. Complaint types and fee modes not held. Agreements are taken from account opening and closing dates. Assets under advice cover every advisory account |
+
+Not produced, and said so on the catalogue screen (`NOT_COVERED`): the alternative fund **annual** activity report
+(29 tables), the portfolio manager offsite inspection XML, benchmarking-agency data (templates not public), the
+adviser's annual audit report (no public data template found), and the portfolio manager's annual certificates.
+No XML or XBRL is produced: no public schema was found for the monthly or the fund reports.
+
+### Templates
+
+A template is data: `{ code, name, version, effective_from, source: { reference, date, title }, verification,
+verification_note, known_gaps, frequency, period: 'month' | 'quarter' | 'half_year', subject: 'firm' | 'account',
+unit: 'crore' | 'lakh' | 'rupee', decimals, title, builder, options?, sheets: [{ name, heading?, tables: [...] }] }`.
+A table has `key`, `title`, `columns: [{ key, label, group?, type }]` and either fixed `rows: [{ key, label, type? }]`
+or `dynamic: true` (with `totalLabel`). Column types: `text`, `serial`, `date`, `amount`, `count`, `percent`,
+`ratio`, `days`, `quantity`, `price`. Titles, headings and notes take `{period_to}`, `{month}`, `{fy}` and the like.
+**A revised format is a new file with the same `code`, a new `version` and its `effective_from`**, added to
+`templates/index.js`; `templateFor(code, date)` picks the version in force on the last day of the period. Only
+headings and field names are kept in the repository, with the citation; no regulation text.
+
+Builders return amounts in rupees; the engine converts to the template's unit (`toUnit`, half up, two decimals of a
+crore). A missing return prints `NA`; a missing amount is left empty. Each cell is rounded on its own and totals are
+the rounded true total; a footing difference is reported as a warning and nothing is adjusted.
+
+### Calculation rules (`calc.js`, unit-tested with hand-checked numbers)
+
+| Rule | Where it comes from | Function |
+|---|---|---|
+| Portfolio turnover ratio = **higher** of purchases and sales / daily average assets (a ratio, 4 dp) | Annexure 5A, D.3 and note | `turnoverRatio`, `dailyAverage` |
+| TWRR: sub-period (end - begin - contribution + withdrawal) / (begin + contribution - withdrawal), linked; after all fees and expenses; cash and liquid funds included | Master circular para 4.5.3; regulator's FAQ | `twrr`; the reports use `computeReturns(..., { method: 'twr_daily' })` on the approach's accounts together |
+| Returns over one year (365 days) are annualised by compounding | Not stated in any source read; industry convention | `annualise` |
+| Complaints: pending at start + received - resolved = pending at end; pending over three months; average resolution time | Complaint data annexures | `complaintTally`, `complaintAgeing` |
+| Amounts in Rs. crore, AUM on the last calendar day | Para 5.1.3; fund template headings | `toUnit` |
+
+Differences from the existing services (they were not changed):
+
+- **Turnover.** The working report `portfolioTurnover` uses the *lesser* of purchases and sales, as a percent. The
+  monthly report needs the *higher*, as a ratio. `calc.turnoverRatio` implements the regulator's rule; a test pins
+  both figures on the same data (5.82% against 0.0699).
+- **TWRR.** The performance service's daily linking gives the same result as the regulator's formula (flows at the
+  start of the day), so it is reused. It annualises beyond the `annualize_after_days` parameter; the formats always use
+  365 days, so the two differ only if that parameter is changed.
+- **Assets on a date** are `valuationAsOf` net values (holdings at the latest price on or before the date, cash,
+  accruals, less payables). Cash, accruals and payables are reported under "Others" so that every row adds up.
+
+### Validation and cross-checks
+
+`prepareFormat` returns findings `{ level: 'error' | 'warning' | 'info', code, message, ref }`. Errors stop generation.
+Examples: an account whose investor category cannot be told (`investor_category_missing`), a strategy with no reported
+strategy or no benchmark (`strategy_missing`, `benchmark_missing`), an account with no strategy, a complaint with no
+activity or type of client, missing fund registration details, a period that is not a calendar month. Warnings: a
+category derived from the owner's type and residency, an unpriced holding, missing benchmark values, a registration
+number not set, a layout that took effect after the period.
+
+Cross-checks compare the report with the valuation service's daily record (`account_value_daily`, through
+`ensureDaily`): assets on the last day, net capital flows for the financial year, the fund account's net assets; and
+internal identities (complaints roll forward, categories add up to totals, approach totals equal category totals).
+A failed cross-check is an error (`cross_check_failed`); a rounding difference is a warning.
+
+### Classifications
+
+| Table / column | Used for | Derived when empty |
+|---|---|---|
+| `regulatory_account_class.investor_category` | Monthly report investor columns, complaints by type of client | Resident company: corporates; resident individual, HUF, partnership, trust: non-corporates; non-resident individual or HUF: non-residents; otherwise an error |
+| `.aif_investor_category` | Fund investor tables (31 columns) | Resident individual, HUF, partnership; non-resident individual; otherwise an error |
+| `.ia_client_category` | Adviser client table | Individual or not, resident or non-resident; a foreign entity is an error |
+| `.is_associate` | Disclosure document client representation | Not an associate |
+| `regulatory_strategy_class` (`sebi_strategy`, `approach_name`, `benchmark_id`) | Investment approach rows, benchmark rows | Name and benchmark from the strategy; the reported strategy is never derived |
+| `regulatory_security_class` (`pms_asset_bucket`, `aif_*`, `temporary_investment`) | Asset columns; fund holdings table | From the security type; debt is listed when the security has an exchange; fund sector from the security's sector when it matches the list, else "Others" with a warning |
+| `complaint.source`, `.activity`, `.investor_category`, `.impersonation` | Complaint tables | Source: direct. Activity: from the account (fund investor: fund; other: portfolio management); none without an account |
+| Parameters `regulatory_pms_registration_no`, `regulatory_aif_name`, `regulatory_aif_registration_no`, `regulatory_aif_category`, `regulatory_ia_registration_no` | Printed on the formats | |
+
+CRUD resources (group "Compliance", writes: admin, compliance): `regulatory-account-classes`,
+`regulatory-strategy-classes`, `regulatory-security-classes`. The complaint fields are on the `complaints` resource.
+No other module's table was changed.
+
+### Functions and routes
+
+```js
+catalogue(asOf?)                                             // { formats, not_covered, review_line, verification_levels }
+prepareFormat(db, code, { period_from, period_to, subject_id? }, user)
+// -> { format, period_from, period_to, subject_id, subject_label, document, validation, cross_checks, errors, warnings, can_generate, figures, review_line }
+generateFormat(db, code, input, user)                        // 422 while validation has errors; else the register entry
+listFormatFilings(db, { format_code?, status? })   getFormatFiling(db, id)   downloadFormatFiling(db, id, 'xlsx' | 'csv')
+reviewFormatFiling(db, id, user)   fileFormatFiling(db, id, { filed_on, filing_reference? }, user)   deleteFormatFiling(db, id, user)
+```
+
+| Route | Roles | Result |
+|---|---|---|
+| `GET /api/regulatory/formats?as_of` | admin, compliance, operations, checker, fund_manager | the catalogue |
+| `POST /api/regulatory/formats/:code/validate` `{ period_from, period_to, subject_id? }` | as above | `prepareFormat` (stores nothing in the register) |
+| `POST /api/regulatory/formats/:code/generate` (+ `notes`) | admin, compliance, operations | 201 the register entry |
+| `GET /api/regulatory/format-filings?format_code&status`, `/:id` | as the catalogue | list (no document); one entry with `document`, `validation`, `cross_checks` |
+| `GET /api/regulatory/format-filings/:id/download?format=xlsx\|csv` | as the catalogue | the stored file, byte for byte; `X-Content-SHA256` |
+| `POST /api/regulatory/format-filings/:id/review` | admin, compliance; not the user who generated it | the entry |
+| `POST /api/regulatory/format-filings/:id/file` `{ filed_on, filing_reference? }` | admin, compliance | the entry |
+| `DELETE /api/regulatory/format-filings/:id` | admin, compliance, operations | 204 (only while not reviewed) |
+
+Register entry (`regulatory_format_filing`): format code, template version, period, subject (firm or account), status
+`generated` → `reviewed` → `filed`, the filled layout, validation and cross-checks as generated, both files with their
+SHA-256, who generated, reviewed and filed it and when, filing reference, notes. Files are stored, so a download is the
+file that was hashed. A filed entry cannot change or be deleted. Generating again makes a new entry. Every route needs a
+user whose access is not limited to some clients (403 otherwise), as for the filing packs. Text cells that start with
+`=`, `+`, `-` or `@` get a leading apostrophe in both files.
+
+The Excel workbook has one worksheet per sheet of the layout, in order, then "About this file" (template version,
+source, verification level, known gaps, who generated it, the review line). The CSV has every table in the same order.
+
 ## Tests
 
 ```
-WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,transactions,accounting,valuation,performance,fees,reports,funds,regulatory WC_MIGRATION_PREFIXES=00,02,06,07 npx vitest run src/modules/regulatory
+WC_TEST_DB=wealthcortex_p3_regulatory npx vitest run src/modules/regulatory
 ```
 
 ## Known limits
+
+- Regulatory formats: see the verification table and each template's `known_gaps`. Nothing is uploaded anywhere; the
+  files are for review and transcription. One currency. Figures follow the daily valuation record, so rebuild it after
+  back-dated postings (a stale record shows up as a failed cross-check).
+- The register stores each file in the database (a monthly report is a few tens of kilobytes).
 
 - The packs are fixed lists of builders per kind; there is no editor for choosing sections.
 - Complaints and the related-party register are firm-wide and not limited by `user_scope`.

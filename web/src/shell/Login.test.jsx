@@ -100,3 +100,135 @@ describe('Login', () => {
     expect(waitText(600)).toBe('10 minutes');
   });
 });
+
+describe('Login: second step', () => {
+  const typePassword = async () => {
+    await userEvent.type(screen.getByLabelText('Login'), 'ops');
+    await userEvent.type(screen.getByLabelText('Password'), 'not-a-real-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  };
+
+  it('asks for a code after the password when the server says so, and signs in with it', async () => {
+    const login = vi.fn().mockResolvedValue({ mfaRequired: true, challenge: 'chal-1' });
+    const verifyCode = vi.fn().mockResolvedValue({ id: 1 });
+    at('/login', { login, verifyCode });
+    await typePassword();
+    expect(await screen.findByRole('heading', { name: 'Enter your code' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+    const field = screen.getByLabelText('Code');
+    expect(field).toHaveAttribute('autocomplete', 'one-time-code');
+    expect(field).toHaveAttribute('inputmode', 'numeric');
+    await userEvent.type(field, '123 456');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+    expect(verifyCode).toHaveBeenCalledWith('chal-1', '123 456');
+  });
+
+  it('asks for the code before calling the server, and shows what the server says about a wrong one', async () => {
+    const login = vi.fn().mockResolvedValue({ mfaRequired: true, challenge: 'chal-1' });
+    const verifyCode = vi.fn().mockRejectedValue(Object.assign(new Error('That code is not right. After 5 failed attempts a user is locked for 15 minutes'), { status: 401, code: 'invalid_code' }));
+    at('/login', { login, verifyCode });
+    await typePassword();
+    await userEvent.click(await screen.findByRole('button', { name: 'Verify and sign in' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter the 6-digit code from your authenticator app.');
+    expect(verifyCode).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByLabelText('Code'), '000000');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('That code is not right. After 5 failed attempts a user is locked for 15 minutes.');
+    expect(screen.getByLabelText('Code')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Verify and sign in' })).toBeEnabled();
+  });
+
+  it('takes a recovery code instead, and lets the user start again', async () => {
+    const login = vi.fn().mockResolvedValue({ mfaRequired: true, challenge: 'chal-1' });
+    const verifyCode = vi.fn().mockResolvedValue({ id: 1 });
+    at('/login', { login, verifyCode });
+    await typePassword();
+    await userEvent.click(await screen.findByRole('button', { name: 'Use a recovery code' }));
+    await userEvent.type(screen.getByLabelText('Recovery code'), 'abcd-efgh-ijkl-mnop');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+    expect(verifyCode).toHaveBeenCalledWith('chal-1', 'abcd-efgh-ijkl-mnop');
+    await userEvent.click(screen.getByRole('button', { name: 'Start again' }));
+    expect(screen.getByRole('heading', { name: 'Sign in to WealthCortex' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+  });
+
+  it('goes back to the password when the code step took too long', async () => {
+    const login = vi.fn().mockResolvedValue({ mfaRequired: true, challenge: 'chal-1' });
+    const verifyCode = vi.fn().mockRejectedValue(Object.assign(new Error('That took too long. Sign in again'), { status: 401, code: 'challenge_expired' }));
+    at('/login', { login, verifyCode });
+    await typePassword();
+    await userEvent.type(await screen.findByLabelText('Code'), '123456');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in to WealthCortex' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('That took too long. Sign in again.');
+  });
+});
+
+describe('Login: single sign-on', () => {
+  const config = (enabled) => vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ sso: { enabled, label: enabled ? 'Sign in with Example ID' : null } }),
+  })));
+
+  it('offers it only when the server says it is set up', async () => {
+    try {
+      config(false);
+      const off = at('/login', {});
+      await act(async () => {});
+      expect(screen.queryByRole('button', { name: /Example ID|single sign-on/i })).not.toBeInTheDocument();
+      off.unmount();
+
+      config(true);
+      const startSso = vi.fn().mockResolvedValue(undefined);
+      at('/login?return_to=%2Freports', { startSso });
+      await userEvent.click(await screen.findByRole('button', { name: 'Sign in with Example ID' }));
+      expect(startSso).toHaveBeenCalledWith('/reports');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('trades the one-time code from the address for a session and takes it out of the address', async () => {
+    const replace = vi.spyOn(window.history, 'replaceState');
+    try {
+      const completeSso = vi.fn().mockResolvedValue({ id: 1 });
+      at('/login#sso_code=one-time-code-1', { completeSso });
+      await act(async () => {});
+      expect(completeSso).toHaveBeenCalledTimes(1);
+      expect(completeSso).toHaveBeenCalledWith('one-time-code-1');
+      expect(replace.mock.calls.at(-1).slice(1)).toEqual(['', '/login']);
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
+  it('asks for the code as well when single sign-on is followed by a second step', async () => {
+    const completeSso = vi.fn().mockResolvedValue({ mfaRequired: true, challenge: 'chal-sso' });
+    const verifyCode = vi.fn().mockResolvedValue({ id: 1 });
+    at('/login#sso_code=one-time-code-2', { completeSso, verifyCode });
+    await userEvent.type(await screen.findByLabelText('Code'), '654321');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+    expect(verifyCode).toHaveBeenCalledWith('chal-sso', '654321');
+  });
+
+  it('says in plain words why single sign-on did not work', async () => {
+    const completeSso = vi.fn();
+    const cases = {
+      no_account: /not linked to a user here\. Ask an administrator/,
+      expired: /took too long or was already used/,
+      domain: /Use your work account/,
+      something_new: /Single sign-on did not work\. Try again/,
+    };
+    for (const [reason, text] of Object.entries(cases)) {
+      const view = at(`/login#sso_error=${reason}`, { completeSso });
+      expect(await screen.findByRole('alert')).toHaveTextContent(text);
+      view.unmount();
+    }
+    expect(completeSso).not.toHaveBeenCalled();
+  });
+
+  it('shows an expired one-time code as something to try again', async () => {
+    const completeSso = vi.fn().mockRejectedValue(Object.assign(new Error('This sign-in has expired. Start again'), { status: 401, code: 'sso_expired' }));
+    at('/login#sso_code=stale', { completeSso });
+    expect(await screen.findByRole('alert')).toHaveTextContent('That sign-in took too long or was already used. Try again.');
+  });
+});

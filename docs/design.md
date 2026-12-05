@@ -219,7 +219,17 @@ matchWidth })` from `ui`; it does all of the above.
   is back on the page they were on (`return_to`, in-app paths only).
 - **Sign-in**: one centred 380px card (the mark, "Sign in to WealthCortex", login,
   password, a full-width primary button, errors in a banner) on `--bg-subtle` with a faint
-  24px dot grid that fades towards the edges.
+  24px dot grid that fades towards the edges. The same card asks for the second step ("Enter
+  your code": one mono field, the primary button, and two quiet buttons for a recovery code
+  and for starting again). When single sign-on is set up, a secondary full-width button sits
+  under an "or" rule. Setting up two-step sign-in when a role requires it uses the card at
+  460px: three numbered steps, the QR code (always black on white, 164px) beside the key as
+  text, the code field, then the recovery codes in a two-column mono block that cannot be
+  left before "I have saved these codes" is ticked.
+- **Security page** (`/account/security`, from the user menu): three stacked cards capped at
+  the form width, one action per row with a one-line consequence under its name (Password,
+  Two-step sign-in), then the table of signed-in devices with "This device" as a badge and
+  "Sign out" as the row action.
 
 ## Components and patterns
 
@@ -263,6 +273,16 @@ matchWidth })` from `ui`; it does all of the above.
   selected and holds the bulk actions. Totals are 600 on `--bg-subtle` (no double rule).
   Loading shows skeleton rows. A compact density (30px rows) is for tables inside cards.
   Links inside a table are primary text at 500 and turn accent on hover.
+- **Table columns**: a table does not scroll sideways unless the user asked for more
+  columns than fit. A generic list shows the columns that fit its width, by priority: the
+  record's name and codes, then status, then the rest. A Columns button at the right of the
+  filter bar opens a panel with a tick and up and down arrows per column and Reset to
+  default; the choice applies at once and is remembered per list and per user. When the
+  chosen columns are wider than the page the table scrolls in its frame: the first column
+  stays pinned, its divider and a soft shadow appear once scrolled, and the edge with more
+  to show carries a shadow (`scrollHint` on `DataTable`). Fields not on show are on the
+  record's page. Numbers are right-aligned and tabular, dates share one width, long text is
+  cut with an ellipsis and has the whole value as its tooltip. Phones keep their cards.
 - **Badges**: pill, 20px high, 12/500, subtle tinted background with matching text and a
   6px leading dot. Mapping: active, approved, posted, done, published → positive;
   pending, draft, awaiting, part filled → warning; rejected, failed, error, overdue →

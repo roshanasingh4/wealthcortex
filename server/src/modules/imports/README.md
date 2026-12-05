@@ -150,7 +150,7 @@ unless noted.
 | `POST /batches/:id/approve` | `checker`; not the uploader |
 | `POST /batches/:id/reject` `{ reason }` | `checker`; not the uploader |
 | `POST /batches/:id/post` | posts; the batch with final counts |
-| `POST /batches/:id/delete` | discards, or undoes a posted batch; adds `undone` |
+| `POST /batches/:id/delete` `{ reason? }` | a batch that was never posted is discarded at once (adds `undone: 0`). A posted batch needs `reason` and a second approver: 202 with the batch as it stands plus `pending_approval: true` and `action_request`; it is undone when a different checker or administrator approves at `POST /api/action-requests/:id/approve` (`result` is the deleted batch with `undone`) |
 | `GET /batches/:id/errors.csv` | the error rows as they were in the file plus an `Errors` column |
 
 Report (`registerReport`, category Operations): `import-batch-register`.
@@ -171,7 +171,8 @@ approveBatch(db, batchId, user)             // -> batch
 rejectBatch(db, batchId, reason, user)      // -> batch
 postBatch(batchId, user)                    // -> batch. Opens its own transactions and writes the job_run; do not call inside withTx
 postBatchRows(db, batchId, user)            // the posting itself, for a batch already set to 'posting'
-deleteBatch(db, batchId, user)              // -> batch + { undone }
+deleteBatch(db, batchId, user, { unpostedOnly? })   // -> batch + { undone }. Does not ask for a second approver (the route does, kind
+                                            // `import_batch_delete` in lib/secondApproval.js); unpostedOnly: 409 for a posted batch
 getBatch(db, id, user?)                         // (pool ok) batch with names, columns, first_errors; 404
 listBatches(db, filters)                    // (pool ok)
 listRows(db, batchId, { status, page, pageSize }, user?)   // (pool ok) with `user`, identifiers are masked unless they load or approve batches
@@ -242,6 +243,18 @@ Roles (admin always passes; the guard runs before anything is read from the requ
 - **Audit.** `upload`, `update_row` (before and after of the corrected fields), `revalidate`, `submit`,
   `approve`, `reject`, `post`, `post_failed`, `delete` on `import_batch`; `save`, `update`, `delete` on
   `import_mapping`. Each is written in the transaction of the change, with the acting user.
+
+### Second approver for deleting posted data
+
+Deleting a posted batch reverses everything it posted, so one person cannot do it alone (`lib/secondApproval.js`,
+kind `import_batch_delete`, target `import_batch`, registered in `index.js`). An operations user asks with a reason;
+a different checker or administrator approves, and `deleteBatch` runs inside the approval's transaction as the
+approver. The person who asked can withdraw the request and can never approve it. One open request per batch (409).
+If a row can no longer be undone when the request is approved, nothing is changed, the approver gets the 422 that
+lists the rows, and the request is closed as `stale`. Requests about batches span the firm: like every import
+route they are not shown to, and cannot be decided by, a user limited to some clients. Discarding a batch that was
+never posted stays a single step. While the admin-only parameter `second_approval_required` is `false` the route
+deletes at once. `testkit.js` has `removeBatch(maker, checker, batchId)` for tests.
 
 ## Adding a template
 

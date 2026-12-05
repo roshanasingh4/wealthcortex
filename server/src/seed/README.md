@@ -27,6 +27,11 @@ Sign-ins: `admin`, `ops` (operations), `checker`, `fm` (fund manager and dealer)
 (relationship manager, limited to the first five families through `user_scope`), `compliance`,
 `compliance2` (a second compliance officer: a regulatory filing is reviewed by a different compliance
 user from the one who prepared it), `viewer`. The list is `DEMO_USERS` in `masters.js`.
+Each signs in with the login and `SEED_PASSWORD` alone: two-step sign-in is optional until the
+parameter `mfa_required_roles` names a role, and it is empty in a seeded database. The demo tax ids,
+KYC references, bank account numbers and custody ids are stored encrypted like real ones, with
+`WC_DATA_KEY` (the public development key when it is not set). A database seeded by an older version
+holds them in clear: `npm run db:encrypt -w server` encrypts them in place.
 
 ## Safe to run
 
@@ -64,12 +69,12 @@ Masters are inserted directly (many rows per statement; prices and benchmark val
 | Fees | `saveTemplate` → `decideTemplate` → `assignTemplate`, then `createFeeRun` → `approveFeeRun` (checker) → `postFeeRun` each quarter end; the performance fee is its own run for the financial year on 31 March |
 | Accruals, valuations, returns | `accrueInterest`, `accrueFees`, `runPerformanceBatch` for the history, then `runRange` for the last three weeks so the processing calendar and step history are real |
 | Drawdowns | `generateDrawdownPayments`, `receiveDrawdownPayment` |
-| Funds | `POST /api/funds` and `/fund-classes`; `POST /funds/drawdown-payments/:id/subscribe` after each receipt, `/funds/:id/subscribe`, `/redeem`, `/transfer`, `/distributions` and `/pay` as `ops`; each NAV `…/nav/compute` as `ops` (or `fm`), `/funds/navs/:id/publish` as `checker` (or `fm`, never the user who computed it), then `/allot-pending` |
+| Funds | `POST /api/funds` and `/fund-classes`; `POST /funds/drawdown-payments/:id/subscribe` after each receipt, `/funds/:id/subscribe`, `/redeem`, `/transfer`, `/distributions` as `ops`, `/distributions/:id/pay` asked for by `ops` and approved by `checker` (`POST /action-requests/:id/approve`); each NAV `…/nav/compute` as `ops` (or `fm`), `/funds/navs/:id/publish` as `checker` (or `fm`, never the user who computed it), then `/allot-pending` |
 | Imports, reconciliation | CSV files built in memory → `createBatch` / `submitBatch` / `approveBatch` / `rejectBatch` / `postBatch`, `runRecon`, `setBreakStatus` |
 | Alerts | `POST /api/alert-rules`, `evaluateAlerts` on two earlier dates and the as-of date, `/alerts/acknowledge`, `/alerts/:id/close` |
 | Reports | `savePack`, `POST /api/report-schedules`, `generateRun`, `generatePackRuns` |
 | Compliance | `POST /api/complaints`, `/regulatory/complaints/:id/resolve`, `/related-parties`; `POST /regulatory/filings` as `compliance`, `/review` as `compliance2`, `/file` as `compliance` |
-| Composites, credit note, reversal | `POST /api/composites`, `/composite-members` as `fm`; `POST /fees/invoices/:id/credit-notes`; `POST /corporate-actions/:id/reverse` |
+| Composites, credit note, reversal | `POST /api/composites`, `/composite-members` as `fm`; `POST /fees/invoices/:id/credit-notes` asked for by `ops` and approved by `checker`; `POST /corporate-actions/:id/reverse` |
 | Failed sign-ins | `POST /api/auth/login` with a wrong password (three for `viewer`, one for a login that does not exist), then a correct sign-in, which clears the count: nobody is locked out |
 | Models, constraints, orders, plans | Their routes (`trading.js`). Each of the three modules is found with a guarded dynamic `import()`; a missing module or function is skipped with a line in the log |
 

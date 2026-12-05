@@ -207,13 +207,20 @@ describe('distribution', () => {
   });
 
   it('pays the cash out and the NAV falls by the amount per unit', async () => {
-    const paid = await ops.post(`/api/funds/distributions/${dist.id}/pay`);
-    expect(paid.status).toBe(200);
-    expect(paid.body).toMatchObject({ status: 'paid', preview: false, total_gross: '70000.0000', total_tds: '7000.0000', total_net: '63000.0000' });
+    // Paying is asked for with a reason and happens when someone else approves.
+    expect((await ops.post(`/api/funds/distributions/${dist.id}/pay`)).status).toBe(400);
+    const asked = await ops.post(`/api/funds/distributions/${dist.id}/pay`, { reason: 'Board approved the payout' });
+    expect(asked.status).toBe(202);
+    expect(asked.body.action_request).toMatchObject({ kind: 'distribution_pay', status: 'pending', summary: expect.stringContaining('70,000.00') });
+    expect((await ops.get(`/api/funds/distributions/${dist.id}`)).body.status).toBe('declared');
+    const approved = await checker.post(`/api/action-requests/${asked.body.action_request.id}/approve`);
+    expect(approved.status).toBe(200);
+    const paid = { body: approved.body.result };
+    expect(paid.body).toMatchObject({ status: 'paid', paid_by: checker.user.id, preview: false, total_gross: '70000.0000', total_tds: '7000.0000', total_net: '63000.0000' });
     expect(paid.body.payouts).toHaveLength(2);
     const out = (await query("select net_amount from txn where source_ref = $1 and status = 'posted' order by id", [`fund_distribution:${dist.id}`])).rows.map((r) => r.net_amount);
     expect(out).toEqual(['-63000.0000', '-7000.0000']);
-    expect((await ops.post(`/api/funds/distributions/${dist.id}/pay`)).status).toBe(422);
+    expect((await ops.post(`/api/funds/distributions/${dist.id}/pay`, { reason: 'Again' })).status).toBe(422);
 
     const nav = await computeAndPublish('2024-06-29');
     expect(nav).toMatchObject({ nav_per_unit: '10.695000', net_assets: '1497297.9000' });
@@ -261,9 +268,16 @@ describe('superseding a NAV', () => {
     const id = navIds['2024-04-30'];
     expect((await checker.post(`/api/funds/navs/${id}/supersede`, {})).status).toBe(400);
     expect((await ops.post(`/api/funds/navs/${id}/supersede`, { reason: 'Late price' })).status).toBe(403);
-    const res = await checker.post(`/api/funds/navs/${id}/supersede`, { reason: 'Late price for Alpha', nav_per_unit: '10.51' });
-    expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ status: 'published', supersedes_id: id, supersede_reason: 'Late price for Alpha', nav_per_unit: '10.510000', date: '2024-04-30' });
+    const asked = await checker.post(`/api/funds/navs/${id}/supersede`, { reason: 'Late price for Alpha', nav_per_unit: '10.51' });
+    expect(asked.status).toBe(202);
+    expect(asked.body.action_request).toMatchObject({ kind: 'nav_supersede', payload: { nav_per_unit: '10.51' }, reason: 'Late price for Alpha' });
+    expect((await query('select status from fund_nav where id = $1', [id])).rows[0].status).toBe('published'); // nothing yet
+    // The checker who asked cannot approve it; another checker or an administrator can.
+    expect((await checker.post(`/api/action-requests/${asked.body.action_request.id}/approve`)).status).toBe(403);
+    const approved = await admin.post(`/api/action-requests/${asked.body.action_request.id}/approve`);
+    expect(approved.status).toBe(200);
+    const res = { body: approved.body.result };
+    expect(res.body).toMatchObject({ status: 'published', published_by: admin.user.id, supersedes_id: id, supersede_reason: 'Late price for Alpha', nav_per_unit: '10.510000', date: '2024-04-30' });
     expect((await query('select status, nav_per_unit from fund_nav where id = $1', [id])).rows[0]).toEqual({ status: 'superseded', nav_per_unit: '10.500000' });
     // The subscription dealt at the old NAV keeps its units and price.
     const dealt = (await query("select units, nav_per_unit from fund_unit_txn where investor_account_id = $1 and kind = 'subscription'", [i2.id])).rows[0];

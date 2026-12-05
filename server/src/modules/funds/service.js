@@ -61,7 +61,7 @@ export async function getFund(db, id) {
 }
 
 /** Every account a fund is made of: the fund account that holds the assets, and each investor (see fundInvestors). */
-async function fundAccountIds(db, fund) {
+export async function fundAccountIds(db, fund) {
   const investors = await many(db, `
     select a.id from account a where (a.service_type = 'fund_investor' and a.strategy_id = $2)
        or a.id in (select investor_account_id from fund_unit_txn where fund_id = $1 and status <> 'cancelled')`, [fund.id, fund.strategy_id]);
@@ -249,14 +249,24 @@ export async function publishNav(db, navId, user) {
   });
 }
 
+/** The inputs of a supersede: 400 without a reason or with a corrected NAV that is not a positive number. Returns the corrected NAV or null. */
+export function checkSupersede({ reason, nav_per_unit: navOverride = null } = {}) {
+  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for superseding this NAV', field('reason', 'Required'));
+  return navOverride === null || navOverride === undefined || navOverride === '' ? null : needPositive(navOverride, 'nav_per_unit');
+}
+
+export { mayPublish };
+
 /**
+ * This function does the correction; it does not ask for a second approver. The route does, through
+ * lib/secondApproval.js (kind `nav_supersede`, see actions.js), and reaches this function on approval.
+ *
  * Record a corrected NAV for a date that is already published. The old row is kept as 'superseded' and the new one
  * is published in its place with the reason. Nothing is re-priced: unit transactions already allotted keep the NAV
  * they were dealt at. Without `nav_per_unit` the figures are recomputed from the books as they stand now.
  */
 export async function supersedeNav(db, navId, { reason, nav_per_unit: navOverride = null } = {}, user) {
-  if (!reason || !String(reason).trim()) throw badRequest('Give the reason for superseding this NAV', field('reason', 'Required'));
-  const override = navOverride === null || navOverride === undefined || navOverride === '' ? null : needPositive(navOverride, 'nav_per_unit');
+  const override = checkSupersede({ reason, nav_per_unit: navOverride });
   return inTx(db, async (tx) => {
     const old = await one(tx, 'select * from fund_nav where id = $1 for update', [Number(navId) || 0]);
     if (!old) throw notFound('NAV');
@@ -838,6 +848,22 @@ export const listDistributions = (db, fundId) => many(db, `
   select d.*, c.code as class_code from fund_distribution d left join fund_class c on c.id = d.fund_class_id where d.fund_id = $1 order by d.record_date desc, d.id desc`, [fundId]);
 
 /**
+ * The payouts a declared distribution would make now. 422 when it is not declared, nobody held units on the record
+ * date, or a NAV is already published on or after the payment date.
+ */
+export async function payablePayouts(db, fund, dist) {
+  if (dist.status !== 'declared') throw rule(`This distribution is ${dist.status}`);
+  const payouts = await payoutsFor(db, fund, dist);
+  if (!payouts.length) throw rule(`Nobody held units on the record date ${dist.record_date}`);
+  const published = await one(db, "select 1 from fund_nav where fund_id = $1 and date >= $2 and status = 'published' limit 1", [fund.id, dist.payment_date]);
+  if (published) throw rule(`A NAV is already published on or after the payment date ${dist.payment_date}; it would not show this distribution`);
+  return payouts;
+}
+
+/**
+ * This function pays; it does not ask for a second approver. The route does, through lib/secondApproval.js
+ * (kind `distribution_pay`, see actions.js), and reaches this function on approval.
+ *
  * Pay a declared distribution: store the payouts and take the cash out of the fund account on the payment date
  * (one withdrawal for the net paid to investors, one for the tax deducted). The NAV falls by the amount per unit
  * from the payment date because the cash is gone.
@@ -849,11 +875,7 @@ export async function payDistribution(db, id, user = null) {
     const fund = await getFund(tx, locked.fund_id);
     await assertFundVisible(tx, user, fund, 'Distribution');
     await lockFund(tx, fund.id);
-    if (locked.status !== 'declared') throw rule(`This distribution is ${locked.status}`);
-    const payouts = await payoutsFor(tx, fund, locked);
-    if (!payouts.length) throw rule(`Nobody held units on the record date ${locked.record_date}`);
-    const published = await one(tx, "select 1 from fund_nav where fund_id = $1 and date >= $2 and status = 'published' limit 1", [fund.id, locked.payment_date]);
-    if (published) throw rule(`A NAV is already published on or after the payment date ${locked.payment_date}; it would not show this distribution`);
+    const payouts = await payablePayouts(tx, fund, locked);
     for (const p of payouts) {
       await insert(tx, 'fund_distribution_payout', {
         fund_distribution_id: locked.id, investor_account_id: p.investor_account_id, fund_class_id: p.fund_class_id, units: p.units, gross: p.gross, tds: p.tds, net: p.net,

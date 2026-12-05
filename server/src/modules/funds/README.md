@@ -88,7 +88,9 @@ fundSummary(db, fundId)
 fundNetAssets(db, fund, date, { afterDealing = false })   // the NAV basis above, with its parts and the holdings
 computeNav(db, fundId, date, user)                  // -> { fund_id, date, navs: [fund_nav row] } as drafts (one per class); 409 if published
 publishNav(db, navId, user)                         // draft -> published; 403 for the maker or a wrong role; 409 if not a draft
-supersedeNav(db, navId, { reason, nav_per_unit? }, user)   // -> the new published row; without nav_per_unit it is recomputed from the books
+supersedeNav(db, navId, { reason, nav_per_unit? }, user)   // -> the new published row; without nav_per_unit it is recomputed from the books.
+                                                            // Does not ask for a second approver: see "Second approver" below.
+checkSupersede({ reason, nav_per_unit? })           // the input checks alone -> corrected NAV or null; 400
 listNavs(db, fundId, { status, from, to, class_id })
 navSeries(db, fundId, { from, to })                 // published NAVs in date order
 navOn(db, fundId, classId, date)                    // the published NAV in force on a date | null
@@ -118,7 +120,10 @@ netAssetStatement(db, fundId, asOf)                 // assets by asset class and
 
 declareDistribution(db, { fund_id, record_date, payment_date, kind: 'income' | 'capital', amount_per_unit, tds_rate?, class?, notes? }, user)
 getDistribution(db, id)                             // with payouts: a preview from the record-date register until paid, the stored rows after
-payDistribution(db, id, user)   cancelDistribution(db, id, user)   listDistributions(db, fundId)
+payDistribution(db, id, user)   // does not ask for a second approver: see below
+payablePayouts(db, fund, dist)  // the payouts a declared distribution would make now; 422 when it cannot be paid
+cancelDistribution(db, id, user)   listDistributions(db, fundId)
+fundAccountIds(db, fund)        // the fund account and every investor account
 checkFund(db, data, { existing })                   // CRUD hook
 ```
 
@@ -145,7 +150,7 @@ transfer counts as money out (in) at the NAV value of the units, and a distribut
 | `GET :id/nav?status&from&to` | any | `{ rows }` newest first, with `created_by_name`, `published_by_name` |
 | `GET :id/nav-series?from&to` | any | `{ rows }` published, oldest first |
 | `POST navs/:navId/publish` | admin, checker, fund_manager | the published row |
-| `POST navs/:navId/supersede` `{ reason, nav_per_unit? }` | admin, checker, fund_manager | 201 the new row |
+| `POST navs/:navId/supersede` `{ reason, nav_per_unit? }` | admin, checker, fund_manager | 202 `{ pending_approval: true, action_request }`; the correction is published when a second person approves |
 | `GET :id/unit-transactions?status&kind&investor_account_id&from&to` | any | `{ rows }` |
 | `POST :id/subscribe`, `:id/redeem`, `:id/transfer` | admin, operations | 201 |
 | `POST :id/allot-pending` `{ date }` | admin, operations | `{ date, allotted, skipped }` |
@@ -156,7 +161,8 @@ transfer counts as money out (in) at the NAV value of the units, and a distribut
 | `GET investor-holdings/:accountId` | any | `{ rows }` |
 | `GET :id/distributions`, `POST :id/distributions` | any / admin, operations | list / 201 declared with its payout preview |
 | `GET distributions/:distId` | any | the distribution with payouts (`preview: true` until paid) |
-| `POST distributions/:distId/pay`, `.../cancel` | admin, operations | the distribution |
+| `POST distributions/:distId/pay` `{ reason }` | admin, operations | 202 `{ pending_approval: true, action_request }`; paid when a second person approves |
+| `POST distributions/:distId/cancel` | admin, operations | the distribution |
 
 ## Reports (category "Fund", none uses coverage; each takes `fund_id`)
 
@@ -213,8 +219,19 @@ Per-client isolation (users with access rules, see `lib/access.js`):
   like an account that does not exist.
 
 Maker-checker: while `funds_nav_maker_checker` is on, the user who computed a draft NAV last cannot publish it,
-whatever roles they hold (the admin-only parameter `allow_self_approval` lifts this). Superseding a published NAV is a
-one-step correction by a checker or fund manager and has no second approval.
+whatever roles they hold (the admin-only parameter `allow_self_approval` lifts this).
+
+Second approver (`lib/secondApproval.js`, registered in `actions.js`): superseding a published NAV (`nav_supersede`,
+target `fund_nav`) and paying a declared distribution (`distribution_pay`, target `fund_distribution`) are asked for
+by one user with a reason and done when a different checker or administrator approves at
+`POST /api/action-requests/:id/approve`; the new NAV row or the paid distribution comes back as `result`, published
+or paid by the approver. The person who asked can withdraw and can never approve (a fund manager may ask to
+supersede, but approving needs the checker or admin role). One open request per NAV or distribution (409). A request
+that the books have overtaken (the NAV was superseded, the distribution cancelled, a NAV published on or after the
+payment date) is closed as `stale` on approval with the service's 422. Both are about the fund as a whole, so asking,
+seeing and deciding follow `fundVisible`. While the admin-only parameter `second_approval_required` is `false` the
+routes act at once (201 the new row; the paid distribution). `supersedeNav` and `payDistribution` themselves do not
+ask: call `submitAction` from new routes or jobs.
 
 Request bodies: routes pass only the named fields to the services, so `status`, `units`, `nav_per_unit`,
 `drawdown_payment_id`, `created_by` and the like cannot be supplied. Amounts and units must fit the columns and load

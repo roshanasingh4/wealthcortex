@@ -5,7 +5,7 @@ import { audit } from './audit.js';
 import { forgetVisibility, visibility } from './coverage.js';
 import { isDate } from './dates.js';
 import { everApproved, makersSinceApproval, mayDecideOn } from './params.js';
-import { isMasked, mask } from './sensitive.js';
+import { bidxColumn, encryptedColumns, isMasked, mask, revealRow, revealValue, searchKeys } from './sensitive.js';
 
 const registry = new Map();
 
@@ -184,24 +184,38 @@ function listQuery(def, rawQuery, vis) {
   };
   const fieldNames = new Set(def.fields.map((f) => f.name));
   const sensitive = new Set(def.sensitiveFields.map((f) => f.name));
+  const encrypted = new Set(def.encryptedFields);
+  // An encrypted column is found through its blind index: the whole value, ignoring case and surrounding spaces.
+  // Rows that are not encrypted yet (no index) are compared as text, so a search works before and after db:encrypt.
+  const matchEncrypted = (f, value) => {
+    const text = String(value).slice(0, 200);
+    return `(t."${bidxColumn(f)}" = any(${add(searchKeys(def.table, f, text))}::text[]) or (t."${bidxColumn(f)}" is null and lower(t."${f}"::text) = ${add(text.trim().toLowerCase())}))`;
+  };
   if (q.q && def.searchFields?.length) {
     const term = String(q.q).slice(0, 200);
-    const p = add(`%${escapeLike(term)}%`);
+    let like = null;
+    let exact = null;
     // A masked column is only ever matched in full, so that it cannot be read out one character at a time.
-    const exact = def.searchFields.some((f) => sensitive.has(f)) ? add(term.trim().toLowerCase()) : null;
-    where.push(`(${def.searchFields.map((f) => (sensitive.has(f) ? `lower(t."${f}"::text) = ${exact}` : `t."${f}"::text ilike ${p}`)).join(' or ')})`);
+    where.push(`(${def.searchFields.map((f) => {
+      if (encrypted.has(f)) return matchEncrypted(f, term);
+      if (sensitive.has(f)) return `lower(t."${f}"::text) = ${(exact ??= add(term.trim().toLowerCase()))}`;
+      return `t."${f}"::text ilike ${(like ??= add(`%${escapeLike(term)}%`))}`;
+    }).join(' or ')})`);
   }
   for (const [k, v] of Object.entries(q)) {
     if (v === '' || v === undefined) continue;
     if (k === 'approval_status' && def.approval) where.push(`t.approval_status = ${add(v)}`);
     else if (k === 'id') where.push(`t.id = ${add(Number.isSafeInteger(Number(v)) ? Number(v) : 0)}`);
+    else if (encrypted.has(k)) where.push(matchEncrypted(k, v));
     else if (fieldNames.has(k)) where.push(`t."${k}" = ${add(v)}`);
   }
   if (def.baseWhere) where.push(def.baseWhere);
   const scoped = scopeCondition(def, vis, add);
   if (scoped) where.push(scoped);
   const sortable = new Set(['id', 'created_at', 'updated_at', ...[...fieldNames].filter((f) => !sensitive.has(f))]);
-  const sort = sortable.has(q.sort) ? q.sort : def.defaultSort || def.labelField || 'id';
+  const fallbackSort = def.defaultSort || def.labelField || 'id';
+  // Encrypted text has no meaningful order.
+  const sort = sortable.has(q.sort) ? q.sort : encrypted.has(fallbackSort) ? 'id' : fallbackSort;
   const dir = String(q.dir).toLowerCase() === 'desc' ? 'desc' : 'asc';
   return { where: where.length ? `where ${where.join(' and ')}` : '', params, order: `order by t."${sort}" ${dir}, t.id ${dir}` };
 }
@@ -228,6 +242,13 @@ export function registerResource(router, def) {
   if (registry.has(def.name)) throw new Error(`Duplicate resource "${def.name}"`);
   checkDefinition(def);
   def.sensitiveFields = def.fields.filter((f) => f.sensitive);
+  // Sensitive text is stored encrypted (lib/sensitive.js). A new sensitive text field must be added there, with its
+  // blind-index column, before it can be used: this stops one from being stored in clear by oversight.
+  def.encryptedFields = def.sensitiveFields.filter((f) => f.type === 'text' || f.type === 'textarea').map((f) => f.name);
+  for (const name of def.encryptedFields) {
+    if (!encryptedColumns(def.table).includes(name)) throw new Error(`Resource "${def.name}": sensitive field "${name}" is not listed in ENCRYPTED_COLUMNS (lib/sensitive.js)`);
+  }
+  const reveal = (row) => revealRow(def.table, row);
   registry.set(def.name, def);
   const writeRoles = def.writeRoles || DEFAULT_WRITE;
   const outsideCoverage = () => forbidden('This is outside your coverage');
@@ -245,9 +266,12 @@ export function registerResource(router, def) {
   const selectWithLabels = () => {
     const cols = ['t.*'];
     const joins = [];
+    const hiddenLabels = []; // labels that come from an encrypted column of the referenced table
     refJoins.forEach((f, i) => {
       const target = registry.get(f.resource);
       if (!target) return;
+      const labelColumn = target.labelField || 'name';
+      if (!target.labelSql && target.encryptedFields?.includes(labelColumn)) hiddenLabels.push({ field: f.name, table: target.table, column: labelColumn });
       // `<field>_label` is what the frontend reads; `<field>__label` is kept for older callers.
       cols.push(`${labelExpr(target, `r${i}`)} as "${f.name}_label"`);
       cols.push(`${labelExpr(target, `r${i}`)} as "${f.name}__label"`);
@@ -256,7 +280,18 @@ export function registerResource(router, def) {
     // `computed: { name: 'sql using t.' }` adds read-only columns to list and single reads (e.g. a label for a
     // reference that is not a plain `ref`, such as a scope that may point at different tables).
     for (const [name, sql] of Object.entries(def.computed || {})) cols.push(`(${sql}) as "${name}"`);
-    return { cols: cols.join(', '), joins: joins.join(' ') };
+    return { cols: cols.join(', '), joins: joins.join(' '), hiddenLabels };
+  };
+  /** A row as read from the database, made readable: own columns decrypted, labels of encrypted columns masked. */
+  const readable = (row, hiddenLabels = []) => {
+    if (!row) return row;
+    reveal(row);
+    for (const { field, table, column } of hiddenLabels) {
+      const label = mask(revealValue(table, column, row[`${field}_label`]));
+      row[`${field}_label`] = label;
+      row[`${field}__label`] = label;
+    }
+    return row;
   };
 
   // `readRoles` limits who may read a resource at all (default: every signed-in user).
@@ -266,18 +301,21 @@ export function registerResource(router, def) {
     const db = req.db;
     const { where, params, order } = listQuery(def, req.query, await visibility(db, req.user));
     if (req.query.lookup) {
-      const { rows } = await db.query(`select t.id, ${labelExpr(def)} as label from ${def.table} t ${where} order by 2 limit 50`, params);
-      if (!def.labelSql && def.sensitiveFields.some((f) => f.name === (def.labelField || 'name'))) rows.forEach((r) => { r.label = mask(r.label); });
+      const labelColumn = def.labelField || 'name';
+      const hidden = !def.labelSql && def.encryptedFields.includes(labelColumn);
+      const { rows } = await db.query(`select t.id, ${labelExpr(def)} as label from ${def.table} t ${where} order by ${hidden ? 1 : 2} limit 50`, params);
+      if (hidden) rows.forEach((r) => { r.label = revealValue(def.table, labelColumn, r.label); });
+      if (!def.labelSql && def.sensitiveFields.some((f) => f.name === labelColumn)) rows.forEach((r) => { r.label = mask(r.label); });
       return res.json(rows);
     }
     const { page, pageSize } = paging(req.query);
-    const { cols, joins } = selectWithLabels();
+    const { cols, joins, hiddenLabels } = selectWithLabels();
     const total = (await db.query(`select count(*)::int as n from ${def.table} t ${where}`, params)).rows[0].n;
     const { rows } = await db.query(
       `select ${cols} from ${def.table} t ${joins} ${where} ${order} limit ${pageSize} offset ${(page - 1) * pageSize}`,
       params,
     );
-    rows.forEach((r) => maskRow(def, r, { list: true }));
+    rows.forEach((r) => maskRow(def, readable(r, hiddenLabels), { list: true }));
     res.json({ rows, total, page, pageSize });
   }));
 
@@ -285,9 +323,9 @@ export function registerResource(router, def) {
     // Let module routes such as /securities/search or /prices/missing through.
     if (!/^\d+$/.test(req.params.id)) return next();
     if (def.readRoles && !hasRole(req.user, ...def.readRoles)) throw forbidden();
-    const { cols, joins } = selectWithLabels();
+    const { cols, joins, hiddenLabels } = selectWithLabels();
     const id = Number(req.params.id) || 0;
-    const row = await one(req.db, `select ${cols} from ${def.table} t ${joins} where t.id = $1`, [id]);
+    const row = readable(await one(req.db, `select ${cols} from ${def.table} t ${joins} where t.id = $1`, [id]), hiddenLabels);
     // Outside the user's coverage looks exactly like "does not exist".
     if (!row || !(await rowVisible(req.db, def, req.user, id))) throw notFound(def.label);
     res.json(maskRow(def, row, { full: hasRole(req.user, ...writeRoles) }));
@@ -315,7 +353,7 @@ export function registerResource(router, def) {
     const id = Number(req.params.id) || 0;
     const data = parseBody(def, req.body, { partial: true });
     const row = await withTx(async (tx) => {
-      const existing = await one(tx, `select * from ${def.table} where id = $1 for update`, [id]);
+      const existing = reveal(await one(tx, `select * from ${def.table} where id = $1 for update`, [id]));
       if (!existing || !(await rowVisible(tx, def, req.user, id))) throw notFound(def.label);
       dropMasked(data, existing);
       if (def.beforeSave) await def.beforeSave(tx, data, { user: req.user, existing });
@@ -339,7 +377,7 @@ export function registerResource(router, def) {
   router.delete(`${base}/:id`, requireRole(...writeRoles), asyncHandler(async (req, res) => {
     const id = Number(req.params.id) || 0;
     await withTx(async (tx) => {
-      const existing = await one(tx, `select * from ${def.table} where id = $1 for update`, [id]);
+      const existing = reveal(await one(tx, `select * from ${def.table} where id = $1 for update`, [id]));
       if (!existing || !(await rowVisible(tx, def, req.user, id))) throw notFound(def.label);
       if (def.noDelete) throw rule(`${def.labelPlural || def.label} cannot be deleted`);
       if (def.beforeDelete) await def.beforeDelete(tx, existing, { user: req.user });
@@ -355,7 +393,7 @@ export function registerResource(router, def) {
       const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 1000) : '';
       if (decision === 'rejected' && !reason) throw badRequest('Give a reason for rejecting', [{ path: 'reason', message: 'Required' }]);
       const row = await withTx(async (tx) => {
-        const existing = await one(tx, `select * from ${def.table} where id = $1 for update`, [id]);
+        const existing = reveal(await one(tx, `select * from ${def.table} where id = $1 for update`, [id]));
         if (!existing || !(await rowVisible(tx, def, req.user, id))) throw notFound(def.label);
         if (existing.approval_status !== 'pending') throw rule(`This ${def.label.toLowerCase()} is not waiting for approval`);
         // Nobody who created or edited the record since it was last approved may decide on it: not the last
@@ -363,11 +401,11 @@ export function registerResource(router, def) {
         const makers = [existing.updated_by, ...((await everApproved(tx, def.table, id)) ? [] : [existing.created_by]), ...(await makersSinceApproval(tx, def.table, id))];
         if (!(await mayDecideOn(tx, req.user, makers))) throw forbidden('You cannot approve or reject your own change');
         if (def.beforeDecide) await def.beforeDecide(tx, existing, { user: req.user, decision });
-        const updated = await one(
+        const updated = reveal(await one(
           tx,
           `update ${def.table} set approval_status = $2, approved_by = $3, approved_at = now(), rejection_reason = $4 where id = $1 returning *`,
           [id, decision, req.user.id, decision === 'rejected' ? reason : null],
-        );
+        ));
         if (decision === 'approved' && def.afterApprove) await def.afterApprove(tx, updated, { user: req.user });
         await audit(tx, req.user, def.table, id, decision === 'approved' ? 'approve' : 'reject', existing, updated);
         return updated;
@@ -393,9 +431,11 @@ export function publicResource(def) {
     noDelete: !!def.noDelete,
     hidden: !!def.hidden,
     writeRoles: def.writeRoles || DEFAULT_WRITE,
-    fields: def.fields.map(({ name, label, type, required, options, resource, readOnly, list, help, sensitive, default: dflt }) => ({
+    fields: def.fields.map(({ name, label, type, required, options, resource, readOnly, list, help, sensitive, priority, default: dflt }) => ({
       name, label, type, required: !!required, options, resource, readOnly: !!readOnly, list: list !== false, help, default: dflt,
       ...(sensitive ? { sensitive: true } : {}),
+      // Where the column stands when a list has more columns than fit (lower is kept first); see docs/architecture.md.
+      ...(Number.isFinite(priority) ? { priority } : {}),
     })),
   };
 }

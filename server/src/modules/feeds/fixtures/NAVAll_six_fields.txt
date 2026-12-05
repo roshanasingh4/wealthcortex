@@ -1,0 +1,8 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date
+
+Open Ended Schemes(Equity Scheme - Large Cap Fund)
+
+Sample Mutual Fund
+
+900101;INF000S01011;-;Sample Large Cap Fund - Direct Plan - Growth;101.1010;05-Jul-2024
+900103;INF000S01045;-;Sample Large Cap Fund - Regular Plan - Growth;95.5000;05-Jul-2024

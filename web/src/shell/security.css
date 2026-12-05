@@ -1,0 +1,66 @@
+/* The user's own security page: a column of cards, capped like a form, with one action per row. */
+.wc-security {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: var(--content-max);
+}
+
+.wc-security__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wc-security__list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+}
+
+.wc-security__list > li:first-child {
+  padding-top: 0;
+}
+
+.wc-security__list > li:last-child {
+  padding-bottom: 0;
+}
+
+.wc-security__list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.wc-security__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wc-security__text > :first-child {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 500;
+}
+
+.wc-security__text > :last-child {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.wc-security__device {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .wc-security__list > li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

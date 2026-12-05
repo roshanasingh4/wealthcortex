@@ -182,3 +182,85 @@
     padding: 0 10px;
   }
 }
+
+/* The box the list's table sits in: its width decides how many columns are shown by default. */
+.wc-crud__tablearea {
+  min-width: 0;
+}
+
+/* The Columns menu of a generic list: a tick and two arrows per column. */
+.wc-columns__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.wc-columns__title {
+  font-weight: 600;
+}
+
+.wc-columns__count,
+.wc-columns__note {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.wc-columns__list {
+  max-height: min(50vh, 380px);
+  margin: 0;
+  padding: 0 var(--space-1);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.wc-columns__item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border-radius: var(--radius-md);
+}
+
+.wc-columns__item:hover,
+.wc-columns__item:focus-within {
+  background: var(--bg-subtle);
+}
+
+.wc-columns__tick {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 5px 0;
+  cursor: pointer;
+}
+
+.wc-columns__tick .wc-checkbox__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wc-columns__tick .wc-checkbox__text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wc-columns__note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+}
+
+.wc-columns__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+@media (pointer: coarse) {
+  .wc-columns__tick {
+    padding: 11px 0;
+  }
+}

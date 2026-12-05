@@ -7,8 +7,11 @@ import * as dbApi from './db.js';
 import { config } from './config.js';
 import { errorMiddleware, HttpError, setDeniedHandler } from './http.js';
 import { allResources, clearResources, publicResource, registerResource } from './lib/crud.js';
+import { readyHandler } from './lib/health.js';
+import { log, requestLog } from './lib/logger.js';
 import { getParam } from './lib/params.js';
 import { cors, securityEvent, securityHeaders } from './lib/security.js';
+import { serveWebApp } from './lib/webapp.js';
 
 // Routes whose JSON bodies are legitimately large (many rows in one call). Everything else gets the small default.
 // A module can add its own with `largeBodyRoutes: ['/things/bulk']` (paths under /api, exact match).
@@ -39,6 +42,7 @@ export async function createApp() {
   app.disable('etag'); // responses are never cached, and ETags of client data are fingerprints of it
   app.set('trust proxy', config.trustProxy);
   app.set('query parser', 'simple'); // flat keys only: no nested objects built from query strings
+  app.use(requestLog()); // request id on every response; one log line per request when LOG_REQUESTS is on
   app.use(securityHeaders());
   app.use(cors());
 
@@ -54,6 +58,8 @@ export async function createApp() {
 
   const pub = express.Router();
   pub.get('/health', (req, res) => res.json({ ok: true }));
+  // Readiness: the database answers and its migrations match this build (lib/health.js).
+  pub.get('/ready', readyHandler(dbApi, { onProblem: (message) => log.warn(message) }));
   registerAuthRoutes(pub);
   app.use('/api', pub);
 
@@ -83,6 +89,8 @@ export async function createApp() {
   router.use((req, res, next) => next(new HttpError(404, 'not_found', `No such endpoint: ${req.method} ${req.originalUrl.split('?')[0].slice(0, 200)}`)));
 
   app.use('/api', router);
+  // With WEB_DIST set, the built web app is served from this origin (lib/webapp.js). /api never reaches it.
+  if (config.webDist) serveWebApp(app, config.webDist);
   // Nothing but the API lives here: any other path is a JSON 404, not Express's HTML page.
   app.use((req, res, next) => next(new HttpError(404, 'not_found', 'Not found')));
   app.use(errorMiddleware);

@@ -2,7 +2,7 @@
 // so every rule can be unit tested with hand-checked numbers and replayed deterministically.
 
 import { badRequest, rule } from '../../http.js';
-import { daysBetween } from '../../lib/dates.js';
+import { addDays, addMonths, daysBetween } from '../../lib/dates.js';
 import { formatInr, D, Decimal, ZERO } from '../../lib/money.js';
 
 const r4 = (v) => D(v).toDecimalPlaces(4);
@@ -127,6 +127,24 @@ export function considerationOf(txn) {
   if (txn.cash_effect > 0) return gross.minus(charges).plus(accrued);
   return ZERO;
 }
+
+// ---- holding period ----
+
+/**
+ * First sale date on which a lot acquired on `acquiredDate` is long term.
+ * A threshold that is a whole number of years (365, 730, 1095) means "held for more than 12, 24 or 36 months",
+ * counted in calendar months as the Income-tax Act does: bought 15 Jan 2024, the lot has been held for exactly
+ * 12 months at the close of 14 Jan 2025, so it is long term from 16 Jan 2025 - whether or not a 29 February
+ * falls in between. Any other threshold is a plain day count: long term when holding days exceed it.
+ */
+export function longTermFrom(acquiredDate, thresholdDays = 365) {
+  const days = Number(thresholdDays);
+  if (days > 0 && days % 365 === 0) return addDays(addMonths(acquiredDate, (days / 365) * 12), 1);
+  return addDays(acquiredDate, days + 1);
+}
+
+/** Whether a lot acquired on `acquiredDate` and sold (or valued) on `date` is long term. See longTermFrom. */
+export const isLongTerm = (acquiredDate, date, thresholdDays = 365) => date >= longTermFrom(acquiredDate, thresholdDays);
 
 // ---- lot selection ----
 
@@ -283,7 +301,7 @@ export function applyTxn(state, txn, ctx = {}) {
       const holdingDays = daysBetween(lot.acquired_date, txn.trade_date);
       closures.push({
         lot, close_txn_id: txn.id, close_date: txn.trade_date, quantity: p.quantity, proceeds, cost, gain: proceeds.minus(cost),
-        holding_days: holdingDays, term: holdingDays > (ctx.longTermDays ?? 365) ? 'long' : 'short',
+        holding_days: holdingDays, term: isLongTerm(lot.acquired_date, txn.trade_date, ctx.longTermDays ?? 365) ? 'long' : 'short',
       });
     });
     return { held, carrying: carryingTotal, amount: allocated };

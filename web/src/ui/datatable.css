@@ -740,3 +740,44 @@
     inset: -8px;
   }
 }
+
+/*
+ * `scrollHint`: a table that may be wider than its frame. The pinned column's divider and a
+ * soft shadow appear once the table has been scrolled sideways, and the edge that has more
+ * to show carries a shadow too (on the row actions, which stay at the right; a fade where
+ * there are none). Phones keep the fade above.
+ */
+.wc-table-frame--scrollhint {
+  --wc-edge-shadow: rgb(0 0 0 / 0.1);
+}
+
+[data-theme='dark'] .wc-table-frame--scrollhint {
+  --wc-edge-shadow: rgb(0 0 0 / 0.5);
+}
+
+.wc-table-frame--scrollhint .wc-table :is(td, th).is-pinned {
+  box-shadow: none;
+  transition: box-shadow var(--ease);
+}
+
+.wc-table-frame--scrollhint .wc-table-wrap.is-scrolled-x :is(td, th).is-pinned {
+  box-shadow:
+    1px 0 0 var(--border),
+    8px 0 8px -6px var(--wc-edge-shadow);
+}
+
+@media (min-width: 640px) {
+  .wc-table-frame--scrollhint .wc-table :is(td, th).wc-table__actions {
+    transition: box-shadow var(--ease);
+  }
+
+  .wc-table-frame--scrollhint .wc-table-wrap.has-more-x :is(td, th).wc-table__actions {
+    box-shadow:
+      -1px 0 0 var(--border),
+      -8px 0 8px -6px var(--wc-edge-shadow);
+  }
+
+  .wc-table-frame--scrollhint .wc-table-wrap.has-more-x:not(:has(.wc-table__actions)) {
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+}

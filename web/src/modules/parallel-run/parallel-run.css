@@ -1,0 +1,257 @@
+/* Parallel run. Tokens only; the shared components do the rest. */
+
+.parallel-run-quiet {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.parallel-run-inline > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.parallel-run-cardnote {
+  margin: 0;
+  padding: var(--space-3) var(--card-pad);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+}
+
+.parallel-run-cardnote--in {
+  padding: var(--space-2) 0;
+}
+
+.parallel-run-warn {
+  margin: var(--space-1) 0 0;
+  color: var(--negative);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-field {
+  font-weight: 500;
+}
+
+.parallel-run-field__req {
+  color: var(--negative);
+}
+
+/* Files: one row per kind of file, with what is loaded under it. */
+.parallel-run-datasets,
+.parallel-run-files,
+.parallel-run-notes,
+.parallel-run-breakdown {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.parallel-run-dataset {
+  padding: var(--space-3) var(--card-pad);
+  border-top: 1px solid var(--border);
+}
+
+.parallel-run-dataset:first-child {
+  border-top: 0;
+}
+
+.parallel-run-dataset__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.parallel-run-dataset__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.parallel-run-dataset__name {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.parallel-run-dataset__help,
+.parallel-run-dataset__none {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-dataset__none {
+  margin-top: var(--space-2);
+  color: var(--text-tertiary);
+}
+
+.parallel-run-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.parallel-run-file {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.parallel-run-file__icon {
+  flex: none;
+  margin-top: var(--space-1);
+  color: var(--text-tertiary);
+}
+
+.parallel-run-file__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.parallel-run-file__name {
+  font-size: var(--fs-13);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.parallel-run-file__meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-notes__error {
+  color: var(--negative);
+}
+
+/* Results: the two breakdowns side by side, each line a button that filters the table. */
+.parallel-run-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 1100px) {
+  .parallel-run-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.parallel-run-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.parallel-run-pick {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-13);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ease);
+}
+
+.parallel-run-pick:hover {
+  background: var(--bg-subtle);
+}
+
+.parallel-run-pick.is-selected {
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.parallel-run-pick__count {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.parallel-run-pick.is-selected .parallel-run-pick__count {
+  color: inherit;
+}
+
+.parallel-run-pick__bar {
+  margin: 0 var(--space-2) var(--space-1);
+}
+
+/* Drill-down: the other system's rows beside what stands behind our figure. */
+.parallel-run-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+}
+
+.parallel-run-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.parallel-run-side__title {
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: 600;
+}
+
+.parallel-run-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.parallel-run-part__title {
+  margin: 0;
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.parallel-run-part__note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.parallel-run-part__frame {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.parallel-run-part__frame > .parallel-run-facts,
+.parallel-run-part__frame > .parallel-run-cardnote {
+  padding: var(--space-3) var(--card-pad);
+}

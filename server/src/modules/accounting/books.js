@@ -5,6 +5,7 @@
 import { many } from '../../db.js';
 import { addDays, daysBetween } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
+import { isLongTerm } from '../transactions/engine.js';
 import { termThresholds } from '../transactions/service.js';
 import { holdingsAsOf, valuePosition } from '../valuation/service.js';
 
@@ -207,7 +208,7 @@ export async function openLots(db, accountIds, asOf, { securityId = null } = {})
     const mult = ['future', 'option'].includes(family) && D(multiplier).gt(0) ? D(multiplier) : 1;
     const { market_value: mv, unrealized_gain: ug } = valuePosition(l.quantity, l.cost, l.price, mult);
     const holdingDays = daysBetween(l.acquired_date, asOf);
-    const term = holdingDays > (equity ? thresholds.equity : thresholds.other) ? 'long' : 'short';
+    const term = isLongTerm(l.acquired_date, asOf, equity ? thresholds.equity : thresholds.other) ? 'long' : 'short';
     totals.cost = totals.cost.plus(D(l.cost));
     totals.market_value = totals.market_value.plus(mv);
     totals.unrealized_gain = totals.unrealized_gain.plus(ug);

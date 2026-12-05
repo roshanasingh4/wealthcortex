@@ -80,6 +80,24 @@ export function clearToken() {
   setToken(null);
 }
 
+// Calls that are part of signing in: the password, the second step, single sign-on.
+const SIGN_IN_PATHS = ['/auth/login', '/auth/mfa/verify', '/auth/sso/'];
+
+/**
+ * Ends the current session on the server, so that the token stops working there and not only in this tab.
+ * Call it before clearToken(). It never throws and its answer is not waited for: signing out must work
+ * offline too, and a session the server has already ended needs no further handling.
+ */
+export function endSessionOnServer() {
+  const token = getToken();
+  if (!token) return;
+  try {
+    fetch(`${BASE}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, keepalive: true }).catch(() => {});
+  } catch {
+    // No network layer at all (very old browser, test without fetch): the tab still signs out.
+  }
+}
+
 // What to do when the server says the session is no longer valid. The default is a
 // full navigation to /login; AuthProvider replaces it with a softer in-app redirect.
 let onUnauthorized = () => {
@@ -182,12 +200,13 @@ async function send(method, path, { params, body, signal } = {}) {
 
   if (!response.ok) {
     const error = await toApiError(response);
-    // A 401 from the login call itself means wrong credentials, not an expired session.
-    if (response.status === 401 && !path.includes('/auth/login')) {
+    // A 401 from a sign-in call itself means wrong credentials or a wrong code, not an expired session.
+    if (response.status === 401 && !SIGN_IN_PATHS.some((p) => path.includes(p))) {
       clearToken();
       onUnauthorized();
     }
-    if (response.status === 403) noteForbidden(error.message);
+    // "Set up two-step sign-in first" says nothing about what the user's role allows.
+    if (response.status === 403 && error.code !== 'mfa_setup_required') noteForbidden(error.message);
     throw error;
   }
   return response;

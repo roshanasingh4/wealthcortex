@@ -66,6 +66,23 @@ npm run dev
 Open http://localhost:5173 and sign in with one of the demo users printed by the seed
 command.
 
+## Run it for a firm
+
+`npm run dev` is for your own machine. To run WealthCortex on a server, follow
+[docs/deploy.md](docs/deploy.md): a production Docker image that serves the API and the web app,
+`docker-compose.prod.yml` (application, PostgreSQL 16 on a private network, optional TLS proxy), a
+separate migration step, a command that creates the first administrator, backups and restores,
+upgrades and rollback.
+
+```bash
+./scripts/init-env.sh --domain wealth.example.com   # writes .env.production with generated secrets
+./scripts/compose.sh build
+./scripts/compose.sh up -d --wait db
+./scripts/compose.sh run --rm migrate
+./scripts/compose.sh run --rm app node src/cli/create-admin.js --login asha --name "Asha Rao"
+./scripts/compose.sh --profile tls up -d --wait
+```
+
 ## Tests
 
 The backend tests need PostgreSQL; they create and migrate their own database
@@ -80,7 +97,8 @@ npm test
 ```
 server/   Node + Express API, PostgreSQL migrations, one folder per module
 web/      React app (Vite), one folder per module, shared design system in src/ui
-docs/     spec, data model, architecture and module guide
+docs/     spec, data model, architecture and module guide, security, deployment
+scripts/  production stack helpers: secrets, compose, backup, restore
 ```
 
 ## Status

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ROLES, hashPassword, requireRole, revokeTokens } from '../../auth.js';
+import { ROLES, hashPassword, requireRole, revokeSessions, revokeTokens } from '../../auth.js';
 import { insert, many, one, update, withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound, rule, validate } from '../../http.js';
 import { audit } from '../../lib/audit.js';
@@ -9,6 +9,8 @@ import { assertPassword, passwordProblem } from '../../lib/password.js';
 import { SCOPE_KINDS } from '../../lib/coverage.js';
 import { isDate } from '../../lib/dates.js';
 import { getParam } from '../../lib/params.js';
+import { pendingRequestCount, registerActionRequestRoutes } from '../../lib/secondApproval.js';
+import { registerUserSecurityRoutes } from './userSecurity.js';
 
 const adminOnly = requireRole('admin');
 const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_logins, locked_until, last_login_at, created_at';
@@ -182,6 +184,7 @@ function register(router) {
       [id, await hashPassword(body.password), req.user.id],
     );
     if (!rowCount) throw notFound('User');
+    await revokeSessions(req.db, id, 'password_reset');
     await audit(req.db, req.user, 'app_user', id, 'reset_password');
     res.status(204).end();
   }));
@@ -296,8 +299,17 @@ function register(router) {
       const { n } = await one(req.db, `select count(*)::int as n from ${def.table} t where t.approval_status = 'pending' ${scoped ? `and ${scoped}` : ''}`, params);
       if (n) out.push({ resource: def.name, label: def.labelPlural || `${def.label}s`, pending: n });
     }
+    // Actions waiting for a second approver (lib/secondApproval.js) count as well.
+    const requests = await pendingRequestCount(req.db, req.user);
+    if (requests) out.push({ resource: 'action-requests', label: 'Actions waiting for a second approver', pending: requests });
     res.json(out);
   }));
+
+  // Requests for a second approver: list, read, approve, reject, withdraw (shown in the same inbox).
+  registerActionRequestRoutes(router);
+
+  // A user's open sessions and two-step sign-in, for administrators (userSecurity.js).
+  registerUserSecurityRoutes(router);
 }
 
 export default { name: 'admin', resources, register };

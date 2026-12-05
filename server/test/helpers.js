@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { hashPassword, signToken } from '../src/auth.js';
+import { hashPassword, startSession } from '../src/auth.js';
 import { insert, pool, query } from '../src/db.js';
 
 let appPromise;
@@ -22,7 +22,8 @@ export async function resetDb() {
 
 export async function createUser({ login = uid('user').toLowerCase(), roles = ['admin'], name = 'Test User', password = 'password123' } = {}) {
   const user = await insert({ query }, 'app_user', { login, name, roles, password_hash: await hashPassword(password) });
-  return { ...user, token: signToken(user), password };
+  // A real session, as after signing in (tokens without a session row are refused).
+  return { ...user, token: await startSession(user), password };
 }
 
 function client(app, token) {

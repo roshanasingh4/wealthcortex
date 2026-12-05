@@ -52,11 +52,16 @@ export function allocate(quantities, num, den, whole = true) {
     const parts = exact.map((e) => e.toDecimalPlaces(6, Decimal.ROUND_DOWN));
     return { parts, total: total(parts), fraction: ZERO };
   }
-  const exactTotal = total(quantities.map((q) => D(q))).times(num).div(den);
-  const wholeTotal = exactTotal.floor();
-  const parts = exact.map((e) => e.floor());
+  // Whole units and remainders are worked out on quantity x num before dividing, so they are exact: comparing
+  // divided values would let rounding in the last digit decide which of two equal remainders gets the spare unit.
+  const scaled = quantities.map((q) => D(q).times(num));
+  const rems = scaled.map((x) => x.mod(den));
+  const scaledTotal = total(scaled);
+  const exactTotal = scaledTotal.div(den);
+  const wholeTotal = scaledTotal.minus(scaledTotal.mod(den)).div(den);
+  const parts = scaled.map((x, i) => x.minus(rems[i]).div(den));
   let left = wholeTotal.minus(total(parts));
-  const order = exact.map((e, i) => ({ i, rem: e.minus(e.floor()) })).sort((a, b) => b.rem.cmp(a.rem) || a.i - b.i);
+  const order = rems.map((rem, i) => ({ i, rem })).sort((a, b) => b.rem.cmp(a.rem) || a.i - b.i);
   for (const o of order) {
     if (!left.gt(0)) break;
     parts[o.i] = parts[o.i].plus(1);
@@ -140,10 +145,14 @@ function planBonus(ca, lots, ctx, Q, date) {
   out.entitled_quantity = a.total;
   out.fraction = a.fraction;
   lots.forEach((l, i) => {
-    out.lots.push({ lot_id: l.lot_id, acquired_date: l.acquired_date, quantity: s6(l.quantity), cost: s4(l.cost), new_quantity: s6(a.parts[i]), new_cost: '0.0000' });
+    out.lots.push({ lot_id: l.lot_id, acquired_date: l.acquired_date, quantity: s6(l.quantity), cost: s4(l.cost), new_quantity: s6(a.parts[i]), new_cost: '0.0000',
+      new_acquired_date: ctx.bonusInheritsDate ? l.acquired_date : date });
     if (!a.parts[i].gt(0)) return;
+    // Bonus units cost nothing and are held from the day they are allotted, not from the day the original
+    // units were bought (Income-tax Act s.55(2)(aa)(iiia) and s.2(42A) Explanation 1(i)(f)). ctx.bonusInheritsDate
+    // (parameter bonus_units_inherit_acquisition_date) keeps the original lot's date for books that are not kept for Indian tax.
     out.steps.push({ ...base(ca, date), role: 'in', type: 'CA_IN', security_id: ca.security_id, quantity: s6(a.parts[i]), cost_override: '0',
-      acquired_date: l.acquired_date, narration: `Bonus ${newR}:${oldR} on ${s6(l.quantity)} acquired ${l.acquired_date}` });
+      acquired_date: ctx.bonusInheritsDate ? l.acquired_date : date, narration: `Bonus ${newR}:${oldR} on ${s6(l.quantity)} acquired ${l.acquired_date}` });
   });
   out.fraction_cash = fractionStep(ca, a.fraction, ca.security_id, date, out.steps);
   out.cash = out.fraction_cash;
@@ -316,7 +325,8 @@ function planCoupon(ca, lots, ctx, Q, date) {
  * @param lots  the account's open long lots in the security at the close of holdingDate(ca), oldest first:
  *              [{ lot_id, quantity, cost, acquired_date }] (decimal strings)
  * @param ctx   { security: { id, family, face_value, coupon_rate, coupon_frequency, redemption_value, fund_option },
- *                newSecurity: { id, family } | null, accrued: unsettled accrued interest of the account in the security }
+ *                newSecurity: { id, family } | null, accrued: unsettled accrued interest of the account in the security,
+ *                bonusInheritsDate: true to date bonus units from the original lot instead of from allotment }
  * @returns { kind, date, holding, entitled_quantity, cash, tds, net_cash, fraction, fraction_cash, steps, lots, notes }
  *          `steps` are postTransaction inputs (plus `role`) in posting order; decimals are strings.
  * @throws 422 when the action lacks something the kind needs

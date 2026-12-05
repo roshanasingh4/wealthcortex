@@ -171,9 +171,13 @@ From `engine.js` (pure): `computeAmounts(type, input, security)`, `consideration
   remaining cost per unit first; `average` consumes every open lot in proportion to its
   remaining quantity, so the cost of a sale is the average cost of the holding while each lot
   keeps its own holding period.
-- `lot_closure.holding_days` = close date − `tax_lot.acquired_date`. `term` is `long` when
-  holding days are **greater than** the threshold: `equity_long_term_days` when the security's
-  subtype is `equity_oriented`, otherwise `debt_long_term_days`.
+- `lot_closure.holding_days` = close date − `tax_lot.acquired_date`. `term` is `long` when the lot
+  was held for **more than** the threshold: `equity_long_term_days` when the security's subtype is
+  `equity_oriented`, otherwise `debt_long_term_days`. A threshold that is a whole number of years
+  (365, 730, 1095) is counted in calendar months, as tax law does: bought 15 Jan 2024, long term
+  from 16 Jan 2025 whether or not a 29 February falls in between. Any other threshold is a plain
+  day count. `engine.js` exports `isLongTerm(acquired, date, thresholdDays)` and
+  `longTermFrom(acquired, thresholdDays)`; use them instead of comparing days.
 - Short lots (`side = 'short'`, derivatives only): `cost_total` holds the proceeds received at
   open. On a closure `proceeds` = that share of the open proceeds, `cost` = cost of buying
   back, `gain` = proceeds − cost.
@@ -260,7 +264,7 @@ paid in (+) or received (−).
 
 - **Corporate actions**: `source: 'corporate_action'`, `source_ref: <your action id>`.
   - Bonus or split: `CA_IN` with the extra quantity, `cost_override: '0'`, and `acquired_date`
-    if the new units should inherit a holding period.
+    if the new units should inherit a holding period (split units do; bonus units are held from allotment).
   - Merger, demerger, conversion, or anything that must keep each lot's cost and date: read the
     open lots (`openLots` in the accounting module, or `tax_lot` where `quantity_remaining > 0`),
     post one `CA_OUT` for the quantity leaving (no price: lots close at cost with zero gain),

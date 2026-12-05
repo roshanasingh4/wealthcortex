@@ -26,7 +26,16 @@ accruedInterest(security, quantity, fromDate, toDate)   // pure -> decimal strin
 // its quantity as principal.
 
 yearFraction(dayCount, from, to)                        // pure -> Decimal
-// ACT/365, ACT/360, 30/360 (US bond basis), ACT/ACT (ISDA: each day over the length of its own year).
+// ACT/365, ACT/360, 30/360 (ISDA Bond Basis), ACT/ACT (ISDA: each day over the length of its own year).
+
+lastCouponDate(security, date)                          // pure -> 'YYYY-MM-DD' | null
+// Latest coupon date on or before `date`, counted back from maturity_date by 12 / coupon_frequency months
+// (the issue date when later).
+
+dailyInterest(security, quantity, prev, day)            // pure -> decimal string, 4 places
+// One day's interest. For 30/360 it is the accrued interest from the last coupon date to `day` less that to
+// `prev`, so the running total equals the quoted accrued interest on every date (30/360 does not add up day
+// by day: the 31st would earn nothing). The other conventions are accruedInterest(prev, day).
 
 accrueInterest(db, accountIds, from, to)                // -> { rows, amount, settled }
 // One income_accrual row (kind 'interest') per account + security + date for debt and deposit holdings

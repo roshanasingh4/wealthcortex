@@ -52,7 +52,7 @@ the lots with the largest remainders. The fraction left is dropped, or paid as `
 |---|---|
 | `dividend` | `DIVIDEND` = holding × rate (2 dp); `TDS` for `tds_rate` percent as a separate transaction |
 | `fund_dividend` | payout: as a dividend. reinvest (`payout_option`, else the fund's own `fund_option`): `DIV_REINVEST` of (dividend − tax) ÷ `reinvest_price` units, rounded down to 3 places |
-| `bonus` (`ratio_new` for every `ratio_old`) | one `CA_IN` per lot, `cost_override` 0, `acquired_date` = the lot's |
+| `bonus` (`ratio_new` for every `ratio_old`) | one `CA_IN` per lot, `cost_override` 0, `acquired_date` = the allotment (posting) date; the lot's own date when the parameter `bonus_units_inherit_acquisition_date` is true |
 | `split` (`ratio_old` become `ratio_new`; also consolidation) | one `CA_OUT` of the whole holding at cost, then one `CA_IN` per lot with the lot's cost and `acquired_date` |
 | `merger` | as a split, with the `CA_IN`s in `new_security_id` |
 | `demerger` | `CA_OUT` of the holding at cost; one `CA_IN` per lot back in the old security with cost × (1 − `cost_split_pct`); one `CA_IN` per lot in the new security with the moved cost. All keep `acquired_date` |
@@ -145,8 +145,11 @@ WC_TEST_DB=wealthcortex_test_ca WC_ONLY_MODULES=org,admin,clients,securities,tra
 - A reinvested fund dividend is reinvested net of tax; the tax is noted on the result, not posted.
 - Tax is not deducted on a capital or cost reduction. `taxable` is stored and not otherwise used.
 - A partial redemption reduces quantity; redemption by reducing face value is not modelled.
-- Bonus units take the acquisition date of the lot they were issued on, as the brief asks. Where tax
-  law dates bonus units from allotment, that is a rule this module does not apply.
+- Bonus units are held from the day they are allotted (Income-tax Act s.2(42A), Explanation 1(i)(f)), so they
+  sort after earlier purchases in first-in-first-out order and start their own holding period. Set the
+  parameter `bonus_units_inherit_acquisition_date` (Accounting, boolean, default false) to true to date them
+  from the lot they were issued on instead. See `docs/calculation-review.md`, fix 2.
+- Whole units left over go to the lots with the largest exact remainders, the earliest lot on a tie.
 - A name change writes straight to the `security` row (with an audit entry) and does not send the
   security back for approval.
 - The bulk route takes JSON rows; reading a vendor file format is left to the imports module.

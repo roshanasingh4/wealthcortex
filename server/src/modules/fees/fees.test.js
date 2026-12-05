@@ -4,6 +4,7 @@ import { getReport } from '../../lib/reports.js';
 import {
   api, ledgerOf, loginAs, makeAccount, makeFirm, makeOwner, makePrice, makeSecurity, makeStrategy, postTxn, resetDb,
 } from '../../../test/helpers.js';
+import { askAndApprove } from '../../lib/secondApproval.testkit.js';
 import { accountValue, cashBalance } from '../valuation/service.js';
 import { accrueFees, calculateFees, feesDue } from './service.js';
 
@@ -225,9 +226,17 @@ describe('high-water mark across a drawdown', () => {
     const inv = invoiceOf(runs.q3, a);
     const before = await cashOf(a, '2024-12-31');
     expect(before).toBe(String((969027.39 - Number(inv.total)).toFixed(4)));
-    const res = await admin.post(`/api/fees/runs/${runs.q3.id}/cancel`, { reason: 'Billed in error' });
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ status: 'cancelled', cancel_reason: 'Billed in error' });
+    // A posted run is cancelled in two steps: asked for with a reason, then approved by someone else.
+    expect((await admin.post(`/api/fees/runs/${runs.q3.id}/cancel`, {})).status).toBe(400);
+    const asked = await admin.post(`/api/fees/runs/${runs.q3.id}/cancel`, { reason: 'Billed in error' });
+    expect(asked.status).toBe(202);
+    expect(asked.body).toMatchObject({ pending_approval: true, action_request: { kind: 'fee_run_cancel', status: 'pending', reason: 'Billed in error', can_decide: false, can_withdraw: true } });
+    expect(await cashOf(a, '2024-12-31')).toBe(before); // nothing has moved yet
+    expect((await admin.get(`/api/fees/runs/${runs.q3.id}`)).body.status).toBe('posted');
+    const approved = await checker.post(`/api/action-requests/${asked.body.action_request.id}/approve`);
+    expect(approved.status).toBe(200);
+    const res = { body: approved.body.result };
+    expect(res.body).toMatchObject({ status: 'cancelled', cancel_reason: 'Billed in error', cancelled_by: checker.user.id });
     expect(res.body.invoices.every((i) => i.status === 'cancelled')).toBe(true);
     expect(await cashOf(a, '2024-12-31')).toBe('969027.3900');
     const statuses = (await query('select status from txn where id = any($1)', [inv.posted_txn_ids])).rows.map((r) => r.status);
@@ -243,8 +252,9 @@ describe('high-water mark across a drawdown', () => {
 describe('credit notes, PDF, invoices', () => {
   it('credits part of an invoice with proportional tax', async () => {
     const inv = invoiceOf(runs.q2, a);
-    const res = await admin.post(`/api/fees/invoices/${inv.id}/credit-notes`, { amount: '1000', reason: 'Goodwill', date: '2025-01-10' });
-    expect(res.status).toBe(201);
+    const approved = await askAndApprove(admin, checker, `/api/fees/invoices/${inv.id}/credit-notes`, { amount: '1000', reason: 'Goodwill', date: '2025-01-10' });
+    expect(approved.status).toBe(200);
+    const res = { body: approved.body.result };
     // 1,000 of fee + 18% GST = 1,180 back to the bank
     expect(res.body).toMatchObject({ number: 'CN/2024-25/0001', amount: '1000.0000', tax: '180.0000', total: '1180.0000', date: '2025-01-10' });
     expect(await cashOf(a, '2025-01-10')).toBe('970207.3900');
@@ -255,7 +265,7 @@ describe('credit notes, PDF, invoices', () => {
     const tooMuch = await admin.post(`/api/fees/invoices/${inv.id}/credit-notes`, { amount: '2798.99', reason: 'Too much' });
     expect(tooMuch.status).toBe(422);
     expect((await admin.post(`/api/fees/invoices/${inv.id}/credit-notes`, { amount: '-5' })).status).toBe(400);
-    expect((await admin.post(`/api/fees/runs/${runs.q2.id}/cancel`)).status).toBe(422); // has a credit note
+    expect((await admin.post(`/api/fees/runs/${runs.q2.id}/cancel`, { reason: 'Billed twice' })).status).toBe(422); // has a credit note
   });
 
   it('prints the invoice as a PDF', async () => {

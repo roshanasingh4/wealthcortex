@@ -143,7 +143,7 @@ function toDays(byDate, from, to, beforeExpenses) {
  * expenses as money taken out (a negative flow on the day charged).
  * @returns Decimals: { begin, end, flow, expenses, gain, ret, irr, flagged }
  */
-function calcPeriod(days, method) {
+export function calcPeriod(days, method) {
   const from = days[0].date;
   const to = days[days.length - 1].date;
   const begin = days[0].value;
@@ -174,8 +174,11 @@ function calcPeriod(days, method) {
           .filter((c) => !c.amount.isZero());
         irr = xirr(cash);
         if (irr !== null) {
-          const span = daysBetween(cash.reduce((m, c) => (c.date < m ? c.date : m), to), to);
-          ret = ONE.plus(irr).pow(new Decimal(span).div(365)).minus(ONE);
+          // Compound the rate over the days capital was at work: first cash flow to last. For an account that
+          // was emptied before `to` this stops at the last withdrawal instead of compounding on to the period end.
+          const first = cash.reduce((m, c) => (c.date < m ? c.date : m), to);
+          const last = cash.reduce((m, c) => (c.date > m ? c.date : m), first);
+          ret = ONE.plus(irr).pow(new Decimal(daysBetween(first, last)).div(365)).minus(ONE);
         }
         break;
       }

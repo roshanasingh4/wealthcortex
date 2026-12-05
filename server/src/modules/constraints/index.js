@@ -15,9 +15,18 @@ export * from './service.js';
 
 const opt = (o) => Object.entries(o).map(([value, label]) => ({ value, label }));
 
+// The label in pickers and the approvals inbox: "Maximum per security, every account" or "No buy, <strategy name>".
+// The rule is given by its name, never the stored code or the row's number.
+const sqlText = (v) => `'${String(v).replaceAll("'", "''")}'`;
+const LABEL_SQL = `(case t.kind ${Object.entries(RULE_KINDS).map(([kind, k]) => `when ${sqlText(kind)} then ${sqlText(k.label)}`).join(' ')} else t.kind end)`
+  + " || coalesce(', ' || case t.scope_kind when 'firm' then 'every account'"
+  + " when 'strategy' then (select sc.name from strategy sc where sc.id = t.scope_id)"
+  + " when 'family_group' then (select sc.name from family_group sc where sc.id = t.scope_id)"
+  + " when 'account' then (select sc.name from account sc where sc.id = t.scope_id) end, '')";
+
 const resources = [{
   name: 'constraint-rules', table: 'constraint_rule', label: 'Constraint rule', group: 'Compliance', hidden: true, approval: true,
-  labelSql: "t.kind || ' #' || t.id", defaultSort: 'id', searchFields: ['kind', 'note', 'target_text'], writeRoles: ['admin', 'compliance'],
+  labelSql: LABEL_SQL, defaultSort: 'id', searchFields: ['kind', 'note', 'target_text'], writeRoles: ['admin', 'compliance'],
   fields: [
     { name: 'scope_kind', label: 'Applies to', type: 'select', required: true, default: 'firm', options: opt({ firm: 'Every account', strategy: 'A strategy', family_group: 'A family group', account: 'One account' }) },
     { name: 'scope_id', label: 'Which one', type: 'integer' },

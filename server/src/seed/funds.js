@@ -18,7 +18,7 @@ import { generateDrawdownPayments, receiveDrawdownPayment } from '../modules/cli
 import { accrueFees } from '../modules/fees/service.js';
 import { CITIES } from './names.js';
 import { fakePhone, fakeTaxId } from './masters.js';
-import { inr, insertAll, pad } from './util.js';
+import { askAndApprove, inr, insertAll, pad } from './util.js';
 
 const CRORE = 10000000;
 // [who, commitment in crore, joins at the second close]. `who` is a family group index, an owner kind, or one of the new families.
@@ -287,7 +287,8 @@ export function fundEvents(S) {
     ssf.distributionId = dist.id;
     ssf.account.reserve = { amount: (await unitsHeld(S, ssf)) * 0.25, untilIdx: T.distribution.payIdx - 1, narration: 'Cash raised for the income distribution' };
   });
-  at(T.distribution.payIdx, 'fund distribution paid', () => asOps.post(`/funds/distributions/${ssf.distributionId}/pay`, {}));
+  // paying needs a second approver: operations asks, the checker approves
+  at(T.distribution.payIdx, 'fund distribution paid', () => askAndApprove(S, ops, S.users.checker, `/funds/distributions/${ssf.distributionId}/pay`, { reason: 'Income distribution approved by the investment committee' }));
 
   // a gift of units inside one family, and a partial redemption with an exit load
   at(T.transferIdx, 'unit transfer', async () => {

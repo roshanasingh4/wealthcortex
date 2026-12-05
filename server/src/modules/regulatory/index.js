@@ -15,7 +15,14 @@ import {
   rebuildFiling, resolveComplaint, reviewFiling, updateFilingNotes,
 } from './service.js';
 
+import { AIF_INVESTEE_TYPES, AIF_INVESTOR_CATEGORIES, AIF_SECTORS, AIF_SECURITY_TYPES, IA_CLIENT_CATEGORIES, PMS_ASSET_BUCKETS, PMS_INVESTOR_CATEGORIES, SEBI_STRATEGIES } from './formats/classify.js';
+import {
+  catalogue, deleteFormatFiling, downloadFormatFiling, fileFormatFiling, generateFormat, getFormatFiling, listFormatFilings, prepareFormat, reviewFormatFiling,
+} from './formats/service.js';
+
 export * from './service.js';
+export * from './formats/service.js';
+export * as formatCalc from './formats/calc.js';
 export * as builders from './builders.js';
 export { REGULATORY_REPORT_CODES } from './reports.js';
 
@@ -25,6 +32,51 @@ const READ = ['admin', ...COMPLIANCE_ROLES];
 const COMPLAINT_CATEGORIES = [
   { value: 'service', label: 'Service' }, { value: 'reporting', label: 'Reporting and statements' }, { value: 'fees', label: 'Fees and charges' },
   { value: 'performance', label: 'Performance' }, { value: 'transactions', label: 'Transactions' }, { value: 'mis_selling', label: 'Suitability and selling' }, { value: 'other', label: 'Other' },
+];
+
+const COMPLAINT_SOURCES = [{ value: 'direct', label: 'Directly from investors' }, { value: 'scores', label: 'SEBI (SCORES)' }, { value: 'other', label: 'Other sources' }];
+const COMPLAINT_ACTIVITIES = [{ value: 'pms', label: 'Portfolio management' }, { value: 'aif', label: 'Alternative investment fund' }, { value: 'ia', label: 'Investment advice' }];
+const options = (list) => list.map((v) => (typeof v === 'string' ? { value: v, label: v } : { value: v.value, label: v.group ? `${v.group}: ${v.label}` : v.label }));
+const CLASS_ROLES = ['admin', 'compliance'];
+
+// Classifications the regulator's formats need. They are maintained on the generic screens under Compliance.
+const classResources = [
+  {
+    name: 'regulatory-account-classes', table: 'regulatory_account_class', label: 'Account classification', labelPlural: 'Account classifications', group: 'Compliance', labelField: 'account_id',
+    searchFields: ['note'], writeRoles: CLASS_ROLES,
+    fields: [
+      { name: 'account_id', label: 'Account', type: 'ref', resource: 'accounts', required: true, unique: true },
+      { name: 'investor_category', label: 'Investor category (portfolio manager reports)', type: 'select', options: PMS_INVESTOR_CATEGORIES, help: 'Leave empty to use the owner\'s type and residency; validation lists every account counted that way' },
+      { name: 'aif_investor_category', label: 'Investor category (fund activity report)', type: 'select', options: options(AIF_INVESTOR_CATEGORIES), list: false },
+      { name: 'ia_client_category', label: 'Client category (adviser report)', type: 'select', options: options(IA_CLIENT_CATEGORIES), list: false },
+      { name: 'is_associate', label: 'Associate or group company of the firm', type: 'boolean', default: false },
+      { name: 'note', label: 'Note', type: 'textarea', list: false },
+    ],
+  },
+  {
+    name: 'regulatory-strategy-classes', table: 'regulatory_strategy_class', label: 'Strategy classification', labelPlural: 'Strategy classifications', group: 'Compliance', labelField: 'approach_name',
+    searchFields: ['approach_name', 'note'], writeRoles: CLASS_ROLES, scope: false,
+    fields: [
+      { name: 'strategy_id', label: 'Strategy', type: 'ref', resource: 'strategies', required: true, unique: true },
+      { name: 'sebi_strategy', label: 'Strategy as reported', type: 'select', options: SEBI_STRATEGIES, help: 'Each investment approach is reported under exactly one of these' },
+      { name: 'approach_name', label: 'Investment approach name', type: 'text', help: 'Leave empty to use the strategy name' },
+      { name: 'benchmark_id', label: 'Benchmark as reported', type: 'ref', resource: 'benchmarks', help: 'Leave empty to use the strategy\'s benchmark. It should be one the industry association prescribes for the strategy' },
+      { name: 'note', label: 'Note', type: 'textarea', list: false },
+    ],
+  },
+  {
+    name: 'regulatory-security-classes', table: 'regulatory_security_class', label: 'Security classification', labelPlural: 'Security classifications', group: 'Compliance', labelField: 'security_id',
+    searchFields: ['note'], writeRoles: CLASS_ROLES, scope: false,
+    fields: [
+      { name: 'security_id', label: 'Security', type: 'ref', resource: 'securities', required: true, unique: true },
+      { name: 'pms_asset_bucket', label: 'Asset column (portfolio manager monthly report)', type: 'select', options: PMS_ASSET_BUCKETS, help: 'Leave empty to use the security type; debt counts as listed when the security has an exchange' },
+      { name: 'aif_investee_type', label: 'Type of investee company (fund report)', type: 'select', options: options(AIF_INVESTEE_TYPES), list: false },
+      { name: 'aif_security_type', label: 'Type of security (fund report)', type: 'select', options: options(AIF_SECURITY_TYPES), list: false },
+      { name: 'aif_sector', label: 'Sector (fund report)', type: 'select', options: options(AIF_SECTORS), list: false },
+      { name: 'temporary_investment', label: 'Temporary investment (left out of fund holdings)', type: 'boolean', list: false },
+      { name: 'note', label: 'Note', type: 'textarea', list: false },
+    ],
+  },
 ];
 
 const resources = [
@@ -41,6 +93,10 @@ const resources = [
       { name: 'status', label: 'Status', type: 'select', default: 'open', options: [{ value: 'open', label: 'Open' }, { value: 'resolved', label: 'Resolved' }] },
       { name: 'resolved_date', label: 'Resolved on', type: 'date' },
       { name: 'resolution', label: 'Resolution', type: 'textarea', list: false },
+      { name: 'source', label: 'Received from', type: 'select', default: 'direct', options: COMPLAINT_SOURCES, help: 'The regulator\'s complaint tables are split by where the complaint came from' },
+      { name: 'activity', label: 'About', type: 'select', options: COMPLAINT_ACTIVITIES, list: false, help: 'Leave empty to follow the account: a fund investor\'s complaint is about the fund, any other about portfolio management' },
+      { name: 'investor_category', label: 'Type of client', type: 'select', options: PMS_INVESTOR_CATEGORIES, list: false, help: 'Only needed when the complaint is not linked to an account' },
+      { name: 'impersonation', label: 'Raised because someone impersonated the firm', type: 'boolean', default: false, list: false },
     ],
   },
   {
@@ -60,7 +116,7 @@ const resources = [
 
 export default {
   name: 'regulatory',
-  resources,
+  resources: [...resources, ...classResources],
   register(router) {
     // Filing packs are about the whole firm (every client's assets, holdings and complaints), so every route needs a
     // user whose access is not limited to some clients, on top of the role.
@@ -86,6 +142,25 @@ export default {
       res.send(file.buffer);
     }));
     router.get('/regulatory/filings/:id/compare/:otherId', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => res.json(await compareFilings(req.db, req.params.id, req.params.otherId))));
+
+    // Output in the regulator's layouts: catalogue, validation, generation and the filing register. Firm-wide like the packs.
+    const period = (body) => pick(body, ['period_from', 'period_to', 'subject_id', 'notes']);
+    router.get('/regulatory/formats', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => res.json(catalogue(isDate(req.query.as_of) ? req.query.as_of : null))));
+    router.post('/regulatory/formats/:code/validate', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => res.json(await prepareFormat(req.db, req.params.code, period(req.body), req.user))));
+    router.post('/regulatory/formats/:code/generate', requireRole(...PREPARE), requireUnrestricted, asyncHandler(async (req, res) => res.status(201).json(await generateFormat(req.db, req.params.code, period(req.body), req.user))));
+    router.get('/regulatory/format-filings', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => res.json({ rows: await listFormatFilings(req.db, { format_code: req.query.format_code, status: req.query.status }) })));
+    router.get('/regulatory/format-filings/:id', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => res.json(await getFormatFiling(req.db, req.params.id))));
+    router.get('/regulatory/format-filings/:id/download', requireRole(...READ), requireUnrestricted, asyncHandler(async (req, res) => {
+      const file = await downloadFormatFiling(req.db, req.params.id, req.query.format || 'xlsx');
+      res.set({ ...downloadHeaders(file.file_name, file.content_type), 'Content-Length': file.buffer.length, 'X-Content-SHA256': file.sha256 });
+      res.send(file.buffer);
+    }));
+    router.post('/regulatory/format-filings/:id/review', requireRole(...REVIEW), requireUnrestricted, asyncHandler(async (req, res) => res.json(await reviewFormatFiling(req.db, req.params.id, req.user))));
+    router.post('/regulatory/format-filings/:id/file', requireRole(...REVIEW), requireUnrestricted, asyncHandler(async (req, res) => res.json(await fileFormatFiling(req.db, req.params.id, pick(req.body, ['filed_on', 'filing_reference']), req.user))));
+    router.delete('/regulatory/format-filings/:id', requireRole(...PREPARE), requireUnrestricted, asyncHandler(async (req, res) => {
+      await deleteFormatFiling(req.db, req.params.id, req.user);
+      res.status(204).end();
+    }));
 
     // The register, cut down to the user's own clients (complaints recorded against no account stay visible, as in the CRUD list).
     router.get('/regulatory/complaints', requireRole(...READ), asyncHandler(async (req, res) => {

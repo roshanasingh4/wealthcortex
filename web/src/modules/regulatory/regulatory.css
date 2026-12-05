@@ -190,3 +190,43 @@
 .regulatory-frame {
   position: relative;
 }
+
+/* Regulatory formats: the source note of a layout, link rows and file hashes. */
+.regulatory-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.regulatory-note__heading {
+  margin: 0 0 var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.regulatory-note__gaps {
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: 1.6;
+}
+
+.regulatory-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.regulatory-hash {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.regulatory-notes--plain {
+  list-style: none;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}

@@ -21,6 +21,7 @@ function inbox(initial = pendingRows) {
   };
   return {
     'GET /api/approvals/pending': () => ({ rows, total: rows.length }),
+    'GET /api/action-requests': { rows: [], total: 0 },
     'POST /api/accounts/12/approve': decided('accounts', 12),
     'POST /api/accounts/15/reject': decided('accounts', 15),
   };
@@ -125,9 +126,111 @@ describe('Approvals', () => {
   });
 
   it('says so when nothing is waiting', async () => {
-    mockFetch({ 'GET /api/approvals/pending': { rows: [], total: 0 } });
+    mockFetch({ 'GET /api/approvals/pending': { rows: [], total: 0 }, 'GET /api/action-requests': { rows: [], total: 0 } });
     show();
     expect(await screen.findByText('Nothing is waiting for approval')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+});
+
+describe('Approvals: actions waiting for a second approver', () => {
+  const request = (extra = {}) => ({
+    id: 31, kind: 'fee_credit_note', kind_label: 'Fee credit note', target_table: 'invoice', target_id: 5, target_label: 'Invoice INV/2024-25/0001 (AC001)', target_path: '/fees/invoices?invoice=5',
+    summary: 'Credit 1,000.00 of fees and 180.00 of tax back to the account', reason: 'Statements reached the client late', status: 'pending', requested_by: 7, requested_by_name: 'Test operator',
+    requested_at: '2026-03-10T09:00:00Z', can_decide: true, can_withdraw: false, ...extra,
+  });
+  const nav = request({ id: 32, kind: 'nav_supersede', kind_label: 'Supersede a published NAV', target_table: 'fund_nav', target_id: 21, target_label: 'Sample Growth Fund: NAV of 2026-03-31', target_path: '/funds/4?tab=nav', summary: 'Replace the published NAV per unit of 10.500000 with 10.51', reason: 'Late price' });
+
+  /** An inbox with nothing but requests; a decided one drops out, like the server. */
+  function requestsInbox(initial) {
+    let rows = initial;
+    const decided = (id, body) => () => { rows = rows.filter((r) => r.id !== id); return body; };
+    return {
+      'GET /api/approvals/pending': { rows: [], total: 0 },
+      'GET /api/action-requests': () => ({ rows, total: rows.length }),
+      'POST /api/action-requests/31/approve': decided(31, { request: request({ status: 'approved' }), result: { id: 1, number: 'CN/2024-25/0001' } }),
+      'POST /api/action-requests/32/reject': decided(32, { ...nav, status: 'rejected' }),
+      'POST /api/action-requests/31/withdraw': decided(31, request({ status: 'withdrawn' })),
+    };
+  }
+
+  it('lists each request with what it does, who asked and why, linked to the object', async () => {
+    mockFetch(requestsInbox([request(), nav]));
+    show();
+    const card = (await screen.findByRole('heading', { name: 'Actions waiting for a second approver' })).closest('section');
+    expect(within(card).getByText('2 waiting')).toBeInTheDocument();
+    const row = within(card).getByRole('link', { name: 'Invoice INV/2024-25/0001 (AC001)' }).closest('tr');
+    expect(within(card).getByRole('link', { name: 'Invoice INV/2024-25/0001 (AC001)' })).toHaveAttribute('href', '/fees/invoices?invoice=5');
+    expect(row).toHaveTextContent('Fee credit note');
+    expect(row).toHaveTextContent('Credit 1,000.00 of fees and 180.00 of tax back to the account');
+    expect(row).toHaveTextContent('Reason: Statements reached the client late');
+    expect(row).toHaveTextContent('Test operator');
+    // Dates inside a label are shown the way the rest of the app shows them.
+    expect(within(card).getByRole('link', { name: 'Sample Growth Fund: NAV of 31 Mar 2026' })).toHaveAttribute('href', '/funds/4?tab=nav');
+    expect(screen.queryByText('Nothing is waiting for approval')).not.toBeInTheDocument();
+  });
+
+  it('approves after saying what will happen, and the request leaves the inbox', async () => {
+    const fetchMock = mockFetch(requestsInbox([request(), nav]));
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve fee credit note, Invoice INV/2024-25/0001 (AC001)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Approve: fee credit note?' });
+    expect(dialog).toHaveTextContent('Credit 1,000.00 of fees and 180.00 of tax back to the account. This is done as soon as you approve, and recorded with your name and Test operator\'s.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve and do it' }));
+    expect(await screen.findByText('Approved and done: Fee credit note')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url) === '/api/action-requests/31/approve' && init.method === 'POST')).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Invoice INV/2024-25/0001 (AC001)' })).not.toBeInTheDocument());
+    expect(screen.getByRole('link', { name: 'Sample Growth Fund: NAV of 31 Mar 2026' })).toBeInTheDocument();
+  });
+
+  it('rejects only with a reason and sends it', async () => {
+    const fetchMock = mockFetch(requestsInbox([request(), nav]));
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: /^Reject supersede a published nav/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Reject this request?' });
+    const confirm = within(dialog).getByRole('button', { name: 'Reject request' });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), '  The price was right  ');
+    await userEvent.click(confirm);
+    expect(await screen.findByText('Request rejected')).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([url]) => String(url) === '/api/action-requests/32/reject');
+    expect(JSON.parse(call[1].body)).toEqual({ reason: 'The price was right' });
+  });
+
+  it('offers the person who asked Withdraw and nothing else, and everyone else only the way to the object', async () => {
+    mockFetch(requestsInbox([request({ can_decide: false, can_withdraw: true }), { ...nav, can_decide: false }]));
+    show({ id: 7, login: 'ops', name: 'Test operator', roles: ['operations'] });
+    const own = (await screen.findByRole('link', { name: 'Invoice INV/2024-25/0001 (AC001)' })).closest('tr');
+    expect(within(own).getByText('You asked for this')).toBeInTheDocument();
+    expect(within(own).queryByRole('button', { name: /^Approve/ })).not.toBeInTheDocument();
+    const other = screen.getByRole('link', { name: 'Sample Growth Fund: NAV of 31 Mar 2026' }).closest('tr');
+    expect(within(other).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(other).getByRole('link', { name: /^Open supersede a published nav/ })).toHaveAttribute('href', '/funds/4?tab=nav');
+    await userEvent.click(within(own).getByRole('button', { name: /^Withdraw fee credit note/ }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Withdraw this request?' })).getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn')).toBeInTheDocument();
+  });
+
+  it('reports a request the books have overtaken and shows what is waiting now', async () => {
+    mockFetch({
+      ...requestsInbox([request()]),
+      'POST /api/action-requests/31/approve': [422, { error: { code: 'business_rule', message: 'This can no longer be done: Only a posted invoice can be credited. The request was closed as out of date; ask again if it is still needed.' } }],
+    });
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: /^Approve fee credit note/ }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Approve: fee credit note?' })).getByRole('button', { name: 'Approve and do it' }));
+    expect(await screen.findByText(/This can no longer be done: Only a posted invoice can be credited/)).toBeInTheDocument();
+  });
+
+  it('shows them above the record changes when both are waiting, and says so when they cannot be loaded', async () => {
+    mockFetch({ ...inbox(), 'GET /api/action-requests': { rows: [nav], total: 1 } });
+    const view = show();
+    expect(await screen.findByRole('heading', { name: 'Actions waiting for a second approver' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sample growth account' })).toBeInTheDocument();
+    view.unmount();
+    mockFetch({ ...inbox(), 'GET /api/action-requests': [500, { error: { code: 'server_error', message: 'Something went wrong' } }] });
+    show();
+    expect(await screen.findByText('The actions waiting for a second approver could not be loaded.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sample growth account' })).toBeInTheDocument();
   });
 });

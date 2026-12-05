@@ -77,3 +77,129 @@
     padding: var(--space-6) var(--space-5);
   }
 }
+
+/* Second step and single sign-on */
+.wc-login__code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+
+.wc-login__alt {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.wc-login__sso {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.wc-login__or {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+.wc-login__or::before,
+.wc-login__or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.wc-login__sso .wc-login__submit {
+  margin-top: 0;
+}
+
+/* Setting up two-step sign-in: shown in the sign-in card when a role requires it, and in a dialog from Security. */
+.wc-login__card--wide {
+  width: min(460px, 100%);
+}
+
+.wc-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.wc-mfa__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+}
+
+.wc-mfa__scan {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+}
+
+.wc-mfa__qr {
+  flex: none;
+  width: 164px;
+  height: 164px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  /* Always dark on white, in both themes: that is what phone cameras read best. */
+  background: #fff;
+  color: #000;
+}
+
+.wc-mfa__manual {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.wc-mfa__secret {
+  font-family: var(--font-mono);
+  font-size: var(--fs-13);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.wc-mfa__codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-13);
+}
+
+.wc-mfa__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+@media (max-width: 480px) {
+  .wc-mfa__scan {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .wc-mfa__codes {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,7 +1,8 @@
 // Small helpers shared by the seeder: bulk inserts, an in-process API client, rounding, logging.
 
-import { signToken } from '../auth.js';
+import { startSession } from '../auth.js';
 import { addDays, isWeekend } from '../lib/dates.js';
+import { protectRow } from '../lib/sensitive.js';
 
 /** Insert many rows with multi-row VALUES. Returns the inserted rows (`returning`) in input order. */
 export async function bulkInsert(db, table, columns, rows, { returning = 'id', casts = {} } = {}) {
@@ -26,8 +27,10 @@ export async function bulkInsert(db, table, columns, rows, { returning = 'id', c
 /** Insert objects that all have the same keys; returns them with `id` filled in. */
 export async function insertAll(db, table, objects, extra = {}) {
   if (!objects.length) return [];
-  const columns = Object.keys({ ...objects[0], ...extra });
-  const rows = await bulkInsert(db, table, columns, objects.map((o) => ({ ...o, ...extra })));
+  // Encrypted columns (tax ids, bank account numbers...) are encrypted here as they are everywhere else.
+  const prepared = objects.map((o) => protectRow(table, { ...o, ...extra }));
+  const columns = Object.keys(prepared[0]);
+  const rows = await bulkInsert(db, table, columns, prepared);
   return objects.map((o, i) => ({ ...o, id: rows[i].id }));
 }
 
@@ -54,10 +57,17 @@ export async function startApi(app) {
     s.on('error', reject);
   });
   const base = `http://127.0.0.1:${server.address().port}/api`;
+  // One session per user row, started without a password the way a sign-in would. Keyed by the row itself, so
+  // that a run after --reset (new rows, sessions gone) starts new ones.
+  const tokens = new WeakMap();
+  const tokenOf = (user) => {
+    if (!tokens.has(user)) tokens.set(user, startSession(user));
+    return tokens.get(user);
+  };
   const call = (user, method) => async (path, body) => {
     const res = await fetch(`${base}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${signToken(user)}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { Authorization: `Bearer ${await tokenOf(user)}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
@@ -82,6 +92,16 @@ export async function startApi(app) {
     as: (user) => ({ get: call(user, 'get'), post: call(user, 'post'), put: call(user, 'put'), delete: call(user, 'delete') }),
     close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }),
   };
+}
+
+/**
+ * An action that needs a second approver (lib/secondApproval.js), through its route: `maker` asks, `checker`
+ * approves. Returns what the action returned. `body` must carry a `reason`.
+ */
+export async function askAndApprove(S, maker, checker, path, body) {
+  const asked = await S.api.as(maker).post(path, body);
+  if (!asked?.pending_approval) return asked; // the firm setting is off: done at once
+  return (await S.api.as(checker).post(`/action-requests/${asked.action_request.id}/approve`)).result;
 }
 
 /** Run an optional part of the seed; a failure is recorded as a note instead of stopping the run. */

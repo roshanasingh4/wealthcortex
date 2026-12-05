@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { insert, query } from '../../db.js';
 import { api, loginAs, makeAccount, makeFirm, makeOwner, postTxn, resetDb } from '../../../test/helpers.js';
+import { askAndApprove } from '../../lib/secondApproval.testkit.js';
 import { getReport } from '../../lib/reports.js';
 
 const db = { query };
@@ -185,15 +186,86 @@ describe('input handling', () => {
     expect((await ops.post(url, { amount: '10', reason: 'x'.repeat(1001) })).status).toBe(400);
     expect((await ops.post(url, { amount: '-10', reason: 'Negative' })).status).toBe(400);
     expect((await ops.post(url, { amount: '1'.repeat(40), reason: 'Huge' })).status).toBe(400);
-    const res = await ops.post(url, { amount: '100', reason: 'Goodwill', number: 'CN/FAKE/1', tax: '0', total: '1', invoice_id: invoiceMine.id, posted_txn_id: 1, created_by: admin.user.id });
-    expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ invoice_id: invoiceOther.id, amount: '100.0000', tax: '18.0000', total: '118.0000', created_by: ops.user.id });
+    const asked = await ops.post(url, { amount: '100', reason: 'Goodwill', number: 'CN/FAKE/1', tax: '0', total: '1', invoice_id: invoiceMine.id, posted_txn_id: 1, created_by: admin.user.id });
+    expect(asked.status).toBe(202);
+    // Only the amount (and a date, when given) is kept with the request.
+    expect(asked.body.action_request).toMatchObject({ kind: 'fee_credit_note', target_table: 'invoice', target_id: invoiceOther.id, payload: { amount: '100.00' }, reason: 'Goodwill', requested_by: ops.user.id });
+    const res = { body: (await checker.post(`/api/action-requests/${asked.body.action_request.id}/approve`)).body.result };
+    // The note is issued by the approver; who asked is on the request and in the audit log.
+    expect(res.body).toMatchObject({ invoice_id: invoiceOther.id, amount: '100.0000', tax: '18.0000', total: '118.0000', created_by: checker.user.id });
     expect(res.body.number).toMatch(/^CN\/\d{4}-\d{2}\/\d{4}$/);
-    expect((await auditOf('credit_note', res.body.id, 'create')).map((r) => r.user_id)).toEqual([ops.user.id]);
-    // Two credits sent together cannot take more than what is left of the invoice.
+    expect((await auditOf('credit_note', res.body.id, 'create')).map((r) => r.user_id)).toEqual([checker.user.id]);
+    expect((await auditOf('action_request', asked.body.action_request.id, 'request')).map((r) => r.user_id)).toEqual([ops.user.id]);
+    // Two requests sent together for the same invoice: one waits, the other is told so.
     const left = (await ops.get(`/api/fees/invoices/${invoiceOther.id}`)).body.open_to_credit;
     const twice = await Promise.all([ops.post(url, { amount: left, reason: 'All of it' }), admin.post(url, { amount: left, reason: 'All of it' })]);
-    expect(twice.map((r) => r.status).sort()).toEqual([201, 422]);
+    expect(twice.map((r) => r.status).sort()).toEqual([202, 409]);
+    const waiting = twice.find((r) => r.status === 202).body.action_request;
+    expect((await checker.post(`/api/action-requests/${waiting.id}/approve`)).status).toBe(200);
+    // Nothing is left to credit: a further request is refused when it is made.
+    expect((await askAndApprove(ops, checker, url, { amount: '1', reason: 'One more' })).status).toBe(422);
+  });
+});
+
+describe('second approver', () => {
+  let run; let invoice; let other2;
+
+  it('a draft run is cancelled at once; a posted run only when a second person approves', async () => {
+    const Q3 = { from: '2024-10-01', to: '2024-12-31' };
+    const draft = (await ops.post('/api/fees/runs', { scope_kind: 'account', scope_id: mine.id, ...Q3 })).body;
+    expect((await ops.post(`/api/fees/runs/${draft.id}/cancel`)).body.status).toBe('cancelled'); // no reason, no request
+    run = (await ops.post('/api/fees/runs', { scope_kind: 'account', scope_id: mine.id, ...Q3 })).body;
+    invoice = run.invoices[0];
+    expect((await checker.post(`/api/fees/runs/${run.id}/approve`)).status).toBe(200);
+    expect((await ops.post(`/api/fees/runs/${run.id}/post`)).body.status).toBe('posted');
+
+    expect((await ops.post(`/api/fees/runs/${run.id}/cancel`, { reason: '  ' })).status).toBe(400);
+    const asked = await ops.post(`/api/fees/runs/${run.id}/cancel`, { reason: 'Billed on the wrong template' });
+    expect(asked.status).toBe(202);
+    expect(asked.body.action_request).toMatchObject({ kind: 'fee_run_cancel', target_table: 'fee_run', target_id: run.id, target_path: `/fees/runs/${run.id}`, status: 'pending', requested_by: ops.user.id, summary: expect.stringMatching(/^Reverse 1 posted invoice, /) });
+    expect((await ops.post(`/api/fees/runs/${run.id}/cancel`, { reason: 'Again' })).status).toBe(409);
+    expect((await ops.get(`/api/fees/runs/${run.id}`)).body.status).toBe('posted');
+    expect((await auditOf('fee_run', run.id, 'cancel')).length).toBe(0);
+    // The page of the run finds the request by its target.
+    const shown = (await viewer.get('/api/action-requests', { target_table: 'fee_run', target_id: run.id })).body.rows;
+    expect(shown).toEqual([expect.objectContaining({ id: asked.body.action_request.id, reason: 'Billed on the wrong template', requested_by_name: ops.user.name, can_decide: false })]);
+  });
+
+  it('who asked cannot approve; a user limited to other clients cannot see or decide it', async () => {
+    const [request] = (await ops.get('/api/action-requests', { target_table: 'fee_run', target_id: run.id })).body.rows;
+    expect((await ops.post(`/api/action-requests/${request.id}/approve`)).status).toBe(403);
+    other2 = await loginAs('operations', 'checker');
+    await insert(db, 'user_scope', { user_id: other2.user.id, scope_kind: 'account', scope_id: other.id });
+    expect((await other2.get('/api/action-requests')).body.rows.find((r) => r.id === request.id)).toBeUndefined();
+    expect((await other2.post(`/api/action-requests/${request.id}/approve`)).status).toBe(404);
+    expect((await other2.post(`/api/action-requests/${request.id}/reject`, { reason: 'No' })).status).toBe(404);
+    // `limited` covers this client, holds the checker role and did not ask: they see it and may decide.
+    expect((await limited.get('/api/action-requests')).body.rows.find((r) => r.id === request.id)).toMatchObject({ can_decide: true });
+  });
+
+  it('a request that the books have overtaken is closed as stale instead of being carried out', async () => {
+    const [request] = (await ops.get('/api/action-requests', { target_table: 'fee_run', target_id: run.id })).body.rows;
+    // While the cancellation waits, a credit note against the run's invoice is asked for and approved.
+    const note = await askAndApprove(ops, limited, `/api/fees/invoices/${invoice.id}/credit-notes`, { amount: '50', reason: 'Goodwill' });
+    expect(note.status).toBe(200);
+    expect(note.body.result).toMatchObject({ invoice_id: invoice.id, amount: '50.0000', created_by: limited.user.id });
+    const res = await checker.post(`/api/action-requests/${request.id}/approve`);
+    expect(res.status).toBe(422);
+    expect(res.body.error.message).toMatch(/^This can no longer be done: This run has credit notes .* The request was closed as out of date/);
+    expect((await ops.get(`/api/action-requests/${request.id}`)).body.status).toBe('stale');
+    expect((await ops.get(`/api/fees/runs/${run.id}`)).body.status).toBe('posted');
+  });
+
+  it('a credit note request can be withdrawn by who asked, or rejected with a reason, and then nothing is issued', async () => {
+    const url = `/api/fees/invoices/${invoice.id}/credit-notes`;
+    const count = async () => (await query('select count(*)::int as n from credit_note where invoice_id = $1', [invoice.id])).rows[0].n;
+    const first = (await ops.post(url, { amount: '10', reason: 'Typed too early' })).body.action_request;
+    expect((await checker.post(`/api/action-requests/${first.id}/withdraw`)).status).toBe(403);
+    expect((await ops.post(`/api/action-requests/${first.id}/withdraw`)).body.status).toBe('withdrawn');
+    const second = (await ops.post(url, { amount: '10', reason: 'Client asked' })).body.action_request;
+    expect((await checker.post(`/api/action-requests/${second.id}/reject`, { reason: 'Not in the fee agreement' })).body).toMatchObject({ status: 'rejected', decision_reason: 'Not in the fee agreement' });
+    expect(await count()).toBe(1); // only the one approved above
+    expect((await checker.post(`/api/action-requests/${second.id}/approve`)).status).toBe(409);
   });
 });
 

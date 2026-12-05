@@ -5,7 +5,8 @@ import { Area, AreaChart, CartesianGrid, Tooltip as ChartHover, XAxis, YAxis } f
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatQty } from '../../lib/format.js';
-import { Button, Card, ChartFrame, ChartTooltip, ConfirmDialog, DataTable, DateInput, Dialog, Field, NumberInput, Textarea, chartTheme, useToast } from '../../ui';
+import { Badge, Button, Card, ChartFrame, ChartTooltip, ConfirmDialog, DataTable, DateInput, Dialog, Field, NumberInput, Textarea, chartTheme, useToast } from '../../ui';
+import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { MappedStatus } from './parts.jsx';
 import { formatNav, formatUnits, NAV_COMPUTE_ROLES, NAV_PUBLISH_ROLES, NAV_STATUS } from './util.js';
 
@@ -92,7 +93,13 @@ export function NavTab({ fund }) {
 
   const navs = useQuery({ queryKey: ['funds', String(fund.id), 'nav'], queryFn: () => api.get(`/funds/${fund.id}/nav`) });
   const series = useQuery({ queryKey: ['funds', String(fund.id), 'nav-series'], queryFn: () => api.get(`/funds/${fund.id}/nav-series`) });
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['funds', String(fund.id)] });
+  // Superseding a published NAV is asked for by one person and done when another approves.
+  const second = useSecondApproval();
+  const requests = usePendingRequests({ target_table: 'fund_nav' });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['funds', String(fund.id)] });
+    queryClient.invalidateQueries({ queryKey: ['action-requests'] });
+  };
 
   const compute = useMutation({
     mutationFn: () => api.post(`/funds/${fund.id}/nav/compute`, { date }),
@@ -106,7 +113,7 @@ export function NavTab({ fund }) {
   });
   const supersede = useMutation({
     mutationFn: () => api.post(`/funds/navs/${superseding.id}/supersede`, { reason, nav_per_unit: corrected || undefined }),
-    onSuccess: () => { setSuperseding(null); toast.success('NAV superseded'); refresh(); },
+    onSuccess: (data) => { setSuperseding(null); toast.success(isPendingApproval(data) ? ASKED : 'NAV superseded'); refresh(); },
     onError: (error) => setReasonError(errorMessage(error)),
   });
 
@@ -127,8 +134,11 @@ export function NavTab({ fund }) {
     supersede.mutate();
   };
 
+  const waiting = (navs.data?.rows || []).map((row) => requests.find('nav_supersede', row.id)).filter(Boolean);
+
   return (
     <div className="funds-stack">
+      {waiting.map((request) => <PendingRequest key={request.id} request={request} onChanged={refresh} wide />)}
       <div className="funds-grid">
         <Card className={canCompute ? 'funds-grid__main' : 'funds-grid__full'} title="NAV per unit" description="Published NAVs since launch">
           <NavChart rows={series.data?.rows} loading={series.isPending} />
@@ -150,7 +160,12 @@ export function NavTab({ fund }) {
           { key: 'nav_per_unit', label: 'NAV per unit', align: 'right', format: (v) => formatNav(v) },
           { key: 'net_assets', label: 'Net assets', format: 'money' },
           { key: 'units_outstanding', label: 'Units outstanding', align: 'right', format: (v) => formatUnits(v) },
-          { key: 'status', label: 'Status', render: (row) => <MappedStatus status={row.status} map={NAV_STATUS} /> },
+          {
+            key: 'status', label: 'Status',
+            render: (row) => (requests.find('nav_supersede', row.id)
+              ? <span className="funds-twoline"><MappedStatus status={row.status} map={NAV_STATUS} /><Badge tone="warning">Correction waiting for approval</Badge></span>
+              : <MappedStatus status={row.status} map={NAV_STATUS} />),
+          },
           {
             key: 'created_by_name', label: 'Computed by',
             render: (row) => (ownDraft(row)
@@ -168,7 +183,8 @@ export function NavTab({ fund }) {
             render: (row) => {
               if (!canPublish) return null;
               if (row.status === 'draft') return ownDraft(row) ? null : <Button size="sm" onClick={() => setPublishing(row)}>Publish</Button>;
-              return row.status === 'published' ? <Button size="sm" variant="ghost" onClick={() => openSupersede(row)}>Supersede</Button> : null;
+              if (row.status !== 'published' || requests.find('nav_supersede', row.id)) return null;
+              return <Button size="sm" variant="ghost" onClick={() => openSupersede(row)}>Supersede</Button>;
             },
           },
         ]}
@@ -188,13 +204,14 @@ export function NavTab({ fund }) {
         confirmLabel="Publish NAV" cancelLabel="Not yet" busy={publish.isPending} onConfirm={() => publish.mutate(publishing)} onCancel={() => setPublishing(null)}
       />
       <Dialog
-        open={Boolean(superseding)} onClose={() => setSuperseding(null)} title="Supersede this NAV" size="md"
-        footer={<><Button variant="ghost" onClick={() => setSuperseding(null)}>Cancel</Button><Button variant="primary" busy={supersede.isPending} onClick={submitSupersede}>Supersede NAV</Button></>}
+        open={Boolean(superseding)} onClose={() => setSuperseding(null)} title={second.required ? 'Ask to supersede this NAV' : 'Supersede this NAV'} size="md"
+        footer={<><Button variant="ghost" onClick={() => setSuperseding(null)}>Cancel</Button><Button variant="primary" busy={supersede.isPending} onClick={submitSupersede}>{second.required ? 'Send for approval' : 'Supersede NAV'}</Button></>}
       >
         <div className="stack">
           <p>
             {superseding ? `The published NAV of ${formatNav(superseding.nav_per_unit)} for ${formatDate(superseding.date)} is kept as superseded and a corrected NAV is published in its place.` : ''}
             {' '}Nothing is re-priced: unit transactions already allotted keep the NAV they were dealt at.
+            {second.required ? ' The correction is made when someone else with the checker or administrator role approves it.' : ''}
           </p>
           <Field label="Reason" required error={reasonError}><Textarea rows={2} value={reason} onChange={setReason} /></Field>
           <Field label="Corrected NAV per unit" help="Leave empty to recompute it from the books as they stand now">

@@ -18,6 +18,8 @@ import './shell/boot.css';
 const loadApp = () => import('./shell/AuthedApp.jsx');
 const AuthedApp = lazy(loadApp);
 if (getToken()) loadApp().catch(() => {});
+// Setting up two-step sign-in when a role requires it: rarely needed, so a chunk of its own.
+const MfaRequired = lazy(() => import('./shell/MfaRequired.jsx'));
 
 function makeQueryClient() {
   return new QueryClient({
@@ -39,7 +41,7 @@ function makeQueryClient() {
  * sign-in page.
  */
 function RequireAuth({ children }) {
-  const { status, ended } = useAuth();
+  const { status, ended, user } = useAuth();
   const location = useLocation();
   const toast = useToast();
   const told = useRef(false);
@@ -62,6 +64,15 @@ function RequireAuth({ children }) {
   if (status !== 'authed') {
     const from = location.pathname + location.search + location.hash;
     return <Navigate to={ended === 'logout' ? '/login' : loginPath(from)} replace state={ended === 'logout' ? null : { from }} />;
+  }
+  // A role that requires two-step sign-in: until it is set up the server refuses everything else, so the
+  // application is not loaded at all and the set-up screen stands in its place.
+  if (user && user.mfa_setup_required) {
+    return (
+      <Suspense fallback={<div className="wc-boot"><Spinner label="Loading" /></div>}>
+        <MfaRequired />
+      </Suspense>
+    );
   }
   return children;
 }

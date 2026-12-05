@@ -3,7 +3,7 @@
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { signToken } from '../src/auth.js';
+import { startSession } from '../src/auth.js';
 import { DEV_JWT_SECRET, checkConfig, config, jwtSecretProblem, loadConfig } from '../src/config.js';
 import { insert, query } from '../src/db.js';
 import { fromPgError } from '../src/http.js';
@@ -11,7 +11,7 @@ import { audit } from '../src/lib/audit.js';
 import { passwordProblem } from '../src/lib/password.js';
 import { safeCell, safeFileName, safeRows, sniffType } from '../src/lib/safeCell.js';
 import { createLimiter } from '../src/lib/security.js';
-import { mask, redact } from '../src/lib/sensitive.js';
+import { mask, redact, revealRow } from '../src/lib/sensitive.js';
 import { closeDb, createUser, getApp, loginAs, makeAccount, makeBank, makeFamilyGroup, makeOwner, resetDb } from './helpers.js';
 
 const db = { query };
@@ -107,7 +107,8 @@ describe('sessions', () => {
   it('ends every session when the password changes, and hands back a fresh token', async () => {
     const user = await createUser({ roles: ['operations'], password: 'the-first-password' });
     const call = (token) => request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
-    const second = signToken(user);
+    const second = await startSession(user);
+    expect((await call(second)).status).toBe(200);
     const changed = await request(app).post('/api/auth/change-password').set('Authorization', `Bearer ${user.token}`)
       .send({ current_password: 'the-first-password', new_password: STRONG });
     expect(changed.status).toBe(200);
@@ -532,7 +533,7 @@ describe('per-client isolation in the CRUD engine', () => {
     it('a masked value sent back from a form leaves the stored value alone', async () => {
       const masked = (await admin.get('/api/account-banks', { id: mine.bank.id })).body.rows[0].account_no;
       expect((await admin.put(`/api/account-banks/${mine.bank.id}`, { account_no: masked, kind: 'current' })).status).toBe(200);
-      expect((await rows('select account_no, kind from account_bank where id = $1', [mine.bank.id]))[0]).toEqual({ account_no: '1100998877', kind: 'current' });
+      expect(revealRow('account_bank', (await rows('select account_no, kind from account_bank where id = $1', [mine.bank.id]))[0])).toEqual({ account_no: '1100998877', kind: 'current' });
       expect((await admin.put(`/api/account-banks/${mine.bank.id}`, { account_no: `${mask('0000')}9999` })).status).toBe(400);
       expect((await admin.post('/api/account-banks', { account_id: mine.account.id, bank_id: mine.bank.bank_id, account_no: masked })).status).toBe(400);
     });

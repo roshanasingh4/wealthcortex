@@ -5,6 +5,7 @@ import { insert, many, one, update } from '../../../db.js';
 import { HttpError, rule } from '../../../http.js';
 import { audit } from '../../../lib/audit.js';
 import { parseBody } from '../../../lib/crud.js';
+import { bidxColumn, encryptedColumns, revealRow, revealRows, searchKeys } from '../../../lib/sensitive.js';
 import { activateOnApproval } from '../../clients/accounts.js';
 import { resources as clientResources } from '../../clients/resources.js';
 import { resources as securityResources } from '../../securities/resources.js';
@@ -23,10 +24,10 @@ const byCode = (table) => ({
   keyOf: (p) => up(p.code),
   describe: (p) => `Code ${p.code}`,
   async loadExisting(ctx, rows) {
-    const found = await many(ctx.db, `select * from ${table} where upper(code) = any($1::text[])`, [[...new Set(rows.map((r) => up(r.parsed.code)).filter(Boolean))]]);
+    const found = revealRows(table, await many(ctx.db, `select * from ${table} where upper(code) = any($1::text[])`, [[...new Set(rows.map((r) => up(r.parsed.code)).filter(Boolean))]]));
     return new Map(found.map((r) => [up(r.code), r]));
   },
-  findOne: (db, p) => one(db, `select * from ${table} where upper(code) = $1 for update`, [up(p.code)]),
+  findOne: async (db, p) => revealRow(table, await one(db, `select * from ${table} where upper(code) = $1 for update`, [up(p.code)])),
 });
 
 /** Identify child records of an account by the account and one text column. */
@@ -35,10 +36,14 @@ const byAccountAnd = (table, column, label) => ({
   describe: (p) => `${label} ${p[column]} of account ${p.account}`,
   async loadExisting(ctx, rows) {
     const ids = [...new Set(rows.map((r) => r.parsed.account_id).filter(Boolean))];
-    const found = await many(ctx.db, `select * from ${table} where account_id = any($1::bigint[])`, [ids]);
+    const found = revealRows(table, await many(ctx.db, `select * from ${table} where account_id = any($1::bigint[])`, [ids]));
     return new Map(found.map((r) => [`${r.account_id}|${up(r[column])}`, r]));
   },
-  findOne: (db, p) => one(db, `select * from ${table} where account_id = $1 and upper(${column}) = $2 for update`, [p.account_id, up(p[column])]),
+  // An encrypted column is matched through its blind index; rows not encrypted yet are still compared as text.
+  findOne: async (db, p) => revealRow(table, encryptedColumns(table).includes(column)
+    ? await one(db, `select * from ${table} where account_id = $1 and (${bidxColumn(column)} = any($3::text[]) or (${bidxColumn(column)} is null and upper(${column}) = $2)) for update`,
+      [p.account_id, up(p[column]), searchKeys(table, column, p[column])])
+    : await one(db, `select * from ${table} where account_id = $1 and upper(${column}) = $2 for update`, [p.account_id, up(p[column])])),
 });
 
 /**
@@ -132,7 +137,7 @@ function masterTemplate({ code, name, description, def, columns, identify, deriv
     async undoRow(ctx, row) {
       const ref = row.created_ref;
       if (!ref?.id) return;
-      const current = await one(ctx.db, `select * from ${def.table} where id = $1 for update`, [ref.id]);
+      const current = revealRow(def.table, await one(ctx.db, `select * from ${def.table} where id = $1 for update`, [ref.id]));
       if (!current) return; // already removed by hand
       if (ref.action === 'updated') {
         const before = Object.fromEntries(Object.entries(ref.before || {}).map(([k, v]) => [k, v !== null && typeof v === 'object' ? JSON.stringify(v) : v]));

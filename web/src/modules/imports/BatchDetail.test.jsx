@@ -227,15 +227,50 @@ describe('BatchDetail', () => {
     expect(await screen.findByText('Batch posted: 1 posted, 1 skipped, 1 with errors')).toBeInTheDocument();
   });
 
-  it('offers Delete posted data on a posted batch and lists the rows in the way when the server refuses', async () => {
+  it('asks a second person before deleting what a posted batch posted, and shows the request waiting', async () => {
+    const request = {
+      id: 71, kind: 'import_batch_delete', kind_label: 'Delete a posted import batch', target_table: 'import_batch', target_id: 7, target_label: 'Transactions: trades.csv (batch 7)',
+      summary: 'Undo the 2 rows this batch posted', reason: 'Loaded twice', status: 'pending', requested_by: 7, requested_by_name: 'Test operator', requested_at: new Date().toISOString(),
+      can_decide: false, can_withdraw: true,
+    };
+    let waiting = [];
+    const posted = batch({ status: 'posted', valid_rows: 0, posted_rows: 2 });
+    const fetchMock = mockFetch({
+      'GET /api/imports/batches/7': posted, 'GET /api/imports/batches/7/rows': page(rows),
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
+      'POST /api/imports/batches/7/delete': () => { waiting = [request]; return [202, { ...posted, pending_approval: true, action_request: request }]; },
+    });
+    show(ops);
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+    const del = screen.getByRole('menuitem', { name: 'Ask to delete posted data' });
+    expect(del).toHaveClass('is-danger');
+    await userEvent.click(del);
+    const dialog = screen.getByRole('dialog', { name: 'Ask to delete what this batch posted?' });
+    expect(dialog).toHaveTextContent('Each of the 2 transactions this batch posted is reversed with a linked entry, so holdings and cash go back to what they were.');
+    expect(dialog).toHaveTextContent('Nothing changes until someone else with the checker or administrator role approves.');
+    expect(within(dialog).getByRole('button', { name: 'Send for approval' })).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Loaded twice');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }));
+    expect(await screen.findByText('Sent for approval. It happens when someone else approves it.')).toBeInTheDocument();
+    const sent = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/imports/batches/7/delete') && init?.method === 'POST');
+    expect(JSON.parse(sent[1].body)).toEqual({ reason: 'Loaded twice' });
+    const banner = (await screen.findByText('Waiting for approval: delete a posted import batch')).closest('.wc-banner');
+    expect(banner).toHaveTextContent('Test operator asked just now: Undo the 2 rows this batch posted. Reason: Loaded twice');
+    expect(within(banner).getByRole('button', { name: 'Withdraw request' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument(); // nothing else to do while it waits
+  });
+
+  it('deletes at once when the firm has switched the second approver off, and lists the rows in the way when the server refuses', async () => {
     mockFetch({
       'GET /api/imports/batches/7': batch({ status: 'posted', valid_rows: 0, posted_rows: 2 }), 'GET /api/imports/batches/7/rows': page(rows),
+      'GET /api/action-requests/settings': { required: false, kinds: [] }, 'GET /api/action-requests': { rows: [], total: 0 },
       'POST /api/imports/batches/7/delete': [422, { error: { code: 'business_rule', message: 'This batch cannot be deleted because row 2 could not be undone. Nothing was changed.', details: [{ path: 'row 2', message: 'Only 45 held on 2024-10-05', row_no: 2 }] } }],
     });
     show(ops);
     await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
     expect(screen.getAllByRole('menuitem')).toHaveLength(1);
-    const del = screen.getByRole('menuitem', { name: 'Delete posted data' });
+    const del = await screen.findByRole('menuitem', { name: 'Delete posted data' });
     expect(del).toHaveClass('is-danger');
     expect(screen.queryByRole('button', { name: 'Post' })).not.toBeInTheDocument();
     await userEvent.click(del);

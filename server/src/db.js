@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { config } from './config.js';
+import { protectRow, revealRow } from './lib/sensitive.js';
 
 // date -> 'YYYY-MM-DD' string, bigint -> number (ids), numeric stays a string.
 pg.types.setTypeParser(1082, (v) => v);
@@ -53,20 +54,23 @@ export async function many(db, sql, params) {
 }
 
 /** Insert a plain object into a table and return the row. */
-export async function insert(db, table, data) {
+export async function insert(db, table, values) {
+  // Encrypted columns (lib/sensitive.js) are encrypted on the way in; the row that comes back is readable again.
+  const data = protectRow(table, values);
   const keys = Object.keys(data).filter((k) => data[k] !== undefined);
   assertIdentifiers(table, keys);
   if (keys.length === 0) return one(db, `insert into ${table} default values returning *`);
   const cols = keys.map((k) => `"${k}"`).join(', ');
   const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
-  return one(db, `insert into ${table} (${cols}) values (${vals}) returning *`, keys.map((k) => data[k]));
+  return revealRow(table, await one(db, `insert into ${table} (${cols}) values (${vals}) returning *`, keys.map((k) => data[k])));
 }
 
 /** Update a row by id and return it. */
-export async function update(db, table, id, data) {
+export async function update(db, table, id, values) {
+  const data = protectRow(table, values);
   const keys = Object.keys(data).filter((k) => data[k] !== undefined);
   assertIdentifiers(table, keys);
-  if (keys.length === 0) return one(db, `select * from ${table} where id = $1`, [id]);
+  if (keys.length === 0) return revealRow(table, await one(db, `select * from ${table} where id = $1`, [id]));
   const sets = keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ');
-  return one(db, `update ${table} set ${sets}, updated_at = now() where id = $1 returning *`, [id, ...keys.map((k) => data[k])]);
+  return revealRow(table, await one(db, `update ${table} set ${sets}, updated_at = now() where id = $1 returning *`, [id, ...keys.map((k) => data[k])]));
 }

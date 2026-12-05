@@ -7,7 +7,7 @@ import { query, withTx } from '../../db.js';
 import { createBatch, listRows } from './service.js';
 import { api, loginAs, makeAccount, makeSecurity, postTxn, resetDb, seedBasics } from '../../../test/helpers.js';
 import { cashBalance, holdingsAsOf } from '../valuation/service.js';
-import { csvOf, loadApproved, rowsOf, sendFile, uploadBatch } from './testkit.js';
+import { csvOf, loadApproved, rowsOf, sendFile, uploadBatch, removeBatch } from './testkit.js';
 
 const db = { query };
 let base; let ops; let ops2; let checker; let admin; let viewer; let acct; let sec;
@@ -158,8 +158,8 @@ describe('the same file twice', () => {
     expect(forced.status).toBe(201);
     expect(forced.body.forced).toBe(true);
 
-    expect((await ops.post(`/api/imports/batches/${first.body.id}/delete`)).status).toBe(200);
-    expect((await ops.post(`/api/imports/batches/${forced.body.id}/delete`)).status).toBe(200);
+    expect((await removeBatch(ops, checker, first.body.id)).status).toBe(200);
+    expect((await removeBatch(ops, checker, forced.body.id)).status).toBe(200);
     const third = await uploadBatch(ops, 'prices', file, { fileName: 'dup.csv' });
     expect(third.status).toBe(201);
     expect(third.body.forced).toBe(false);
@@ -227,7 +227,7 @@ describe('lifecycle and approval', () => {
     } finally {
       await query("update parameter set value = 'false' where key = 'allow_self_approval'");
     }
-    await admin.post(`/api/imports/batches/${id}/delete`);
+    await removeBatch(admin, checker, id);
   });
 
   it('rejects with a reason, after which the batch cannot be posted and the file can be loaded again', async () => {
@@ -241,7 +241,7 @@ describe('lifecycle and approval', () => {
     expect((await checker.post(`/api/imports/batches/${id}/approve`)).status).toBe(422);
     const again = await uploadBatch(ops, 'transactions', file, { fileName: 'rej.csv' });
     expect(again.status).toBe(201);
-    await ops.post(`/api/imports/batches/${again.body.id}/delete`);
+    await removeBatch(ops, checker, again.body.id);
   });
 
   it('lists batches with filters and hides deleted ones unless asked', async () => {
@@ -304,21 +304,21 @@ describe('failure isolation and undo', () => {
     expect(rows[1].status).toBe('valid');
     expect(rows[1].errors).toEqual([expect.objectContaining({ path: 'external_ref', warning: true })]);
     expect((await query("select count(*)::int as n from txn where external_ref = 'DRY-1'")).rows[0].n).toBe(0); // the dry run left nothing
-    await ops.post(`/api/imports/batches/${up.body.id}/delete`);
+    await removeBatch(ops, checker, up.body.id);
   });
 
   it('deleting the posted batch reverses its transactions: holdings and cash are back to before', async () => {
     expect((await viewer.post(`/api/imports/batches/${batch.id}/delete`)).status).toBe(403);
-    const del = await ops.post(`/api/imports/batches/${batch.id}/delete`);
+    const del = await removeBatch(ops, checker, batch.id);
     expect(del.status).toBe(200);
-    expect(del.body).toMatchObject({ status: 'deleted', undone: 3, deleted_by: ops.user.id });
+    expect(del.body).toMatchObject({ status: 'deleted', undone: 3, deleted_by: checker.user.id }); // done by the approver
     const held = await holdingsAsOf(db, [account.id], '2024-12-31');
     expect(held.map((h) => [h.quantity, h.cost])).toEqual([['10.000000', '1000.0000']]);
     expect((await cashBalance(db, [account.id], '2024-12-31'))[0].balance).toBe('9000.0000');
     const left = (await query("select count(*)::int as n from txn where batch_id = $1 and status = 'posted'", [batch.id])).rows[0].n;
     expect(left).toBe(0);
     expect((await rowsOf(ops, batch.id)).map((r) => r.status)).toEqual(['error', 'deleted', 'deleted', 'deleted']);
-    expect((await ops.post(`/api/imports/batches/${batch.id}/delete`)).status).toBe(422);
+    expect((await removeBatch(ops, checker, batch.id)).status).toBe(422);
   });
 
   it('refuses to delete, changing nothing, when a later sale depends on an imported purchase', async () => {
@@ -326,7 +326,7 @@ describe('failure isolation and undo', () => {
     const b = await loadApproved(ops, checker, 'transactions', file, { fileName: 'dep.csv' });
     expect(b.posted_rows).toBe(2);
     const sale = await postTxn({ account_id: account.id, type: 'SELL', security_id: equity.id, trade_date: '2024-10-05', quantity: '55', price: '11' });
-    const del = await ops.post(`/api/imports/batches/${b.id}/delete`);
+    const del = await removeBatch(ops, checker, b.id);
     expect(del.status).toBe(422);
     expect(del.body.error.message).toMatch(/row 2 could not be undone\. Nothing was changed/);
     expect(del.body.error.details).toEqual([expect.objectContaining({ path: 'row 2', row_no: 2 })]);
@@ -336,7 +336,7 @@ describe('failure isolation and undo', () => {
     const { withTx } = await import('../../db.js');
     const { reverseTransaction } = await import('../transactions/service.js');
     await withTx((tx) => reverseTransaction(tx, sale.txn.id, null, 'test'));
-    expect((await ops.post(`/api/imports/batches/${b.id}/delete`)).body).toMatchObject({ status: 'deleted', undone: 2 });
+    expect((await removeBatch(ops, checker, b.id)).body).toMatchObject({ status: 'deleted', undone: 2 });
   });
 
   it('deleting a posted price batch removes new prices and puts replaced ones back', async () => {
@@ -347,7 +347,7 @@ describe('failure isolation and undo', () => {
     const prices = () => query('select date, close from price where security_id = $1 order by date', [s2.id]).then((r) => r.rows);
     expect(await prices()).toEqual([{ date: '2025-05-02', close: '80.000000' }, { date: '2025-05-03', close: '81.000000' }]);
     expect((await rowsOf(ops, up.body.id)).map((r) => r.created_ref.action)).toEqual(['updated', 'created']);
-    expect((await ops.post(`/api/imports/batches/${up.body.id}/delete`)).body.undone).toBe(2);
+    expect((await removeBatch(ops, checker, up.body.id)).body.undone).toBe(2);
     expect(await prices()).toEqual([{ date: '2025-05-02', close: '77.000000' }]);
   });
 });

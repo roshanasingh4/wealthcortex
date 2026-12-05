@@ -1,0 +1,27 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
+ 
+Open Ended Schemes(Equity Scheme - Large Cap Fund)
+ 
+Sample Mutual Fund
+ 
+900101;INF000S01011;-;Sample Large Cap Fund;Direct Plan;Growth;152.4310;04-Dec-2026
+900102;INF000S01029;INF000S01037;Sample Large Cap Fund;Direct Plan;IDCW;41.2205;04-Dec-2026
+900103;INF000S01045;-;Sample Large Cap Fund;Regular Plan;Growth;139.8875;04-Dec-2026
+ 
+Open Ended Schemes(Debt Scheme - Liquid Fund)
+ 
+Sample Mutual Fund
+ 
+900201;INF000S01052;-;Sample Liquid Fund;Direct Plan;Growth;3105.4421;06-Dec-2026
+900202;Redeemed;-;Sample Liquid Fund;Regular Plan;Daily IDCW;1001.2000;06-Dec-2026
+ 
+Specimen Mutual Fund
+ 
+900301;INF000T01019;-;Specimen Overnight Fund;;;N.A.;04-Dec-2026
+900302;INF000T01027;-;Specimen Money Market Fund - Growth;;;2210.1180;02-Jul-2018
+ 
+Open Ended Schemes(Other Scheme - Index Funds)
+ 
+Specimen Mutual Fund
+ 
+900401;INF000T01035;-;Specimen Index Fund;Direct Plan;Growth;18.4400;04-Dec-2026

@@ -52,7 +52,7 @@ export default {
 - New tables go in a new migration file. Number ranges: 001-009 foundation,
   010-019 corporate actions and processing, 020-029 fees, 030-039 imports and
   reconciliation, 040-049 models, orders and constraints, 050-059 alerts, dashboard and
-  admin, 060-069 performance and reports, 070-079 fund features, 080-084 integration, 085-089 security.
+  admin, 060-069 performance and reports, 070-079 fund features, 080-084 integration, 085-089 security, 095-096 feeds, 099 parallel run.
 - Financial rows are never deleted. Reverse them with a linked row.
 
 ### HTTP conventions
@@ -99,7 +99,28 @@ Simple masters are declared, not hand-written. A resource definition:
 
 Field types: `text`, `textarea`, `integer`, `decimal`, `date`, `boolean`, `select`,
 `ref`, `json`. Optional keys: `required`, `unique`, `default`, `readOnly`, `list`
-(false hides it from the list view), `help`.
+(false hides it from the list view), `help`, `priority`, `sensitive`.
+
+`sensitive: true` marks an identifier (a tax id, a bank account number): it is masked in
+lists and for users who cannot edit, and a sensitive `text` field is stored encrypted, with
+a `<column>_bidx` blind-index column beside it for exact-match search. Adding one takes
+three steps: the column in `ENCRYPTED_COLUMNS` (`lib/sensitive.js`), a migration for the
+`_bidx` column, and `npm run db:encrypt -w server` for rows that already exist. `insert()`
+and `update()` in `db.js` encrypt on the way in; SQL you write by hand that selects such a
+column passes the row through `revealRow(table, row)`, and matches on it with
+`searchKeys(table, column, value)` against the `_bidx` column. See "Encryption of sensitive
+fields" in `docs/security.md`.
+
+`priority` (a number, lower first) says where a field stands when the generic list has more
+columns than fit the page: columns are kept in priority order until the page is full, and
+the rest are one click away in the list's Columns menu. Without it the web app ranks a
+field itself: the resource's `labelField` 10, `code`, `name` and similar identifiers 20, a
+status (`status`, `*_status`, `active`) and the approval status 30, other required fields
+40, then by type (`ref` 50, `date` 55, `decimal` 57, `select` 60, `integer` 65, `text` 70,
+`boolean` 80) and sensitive fields 90. Fields at 20 or under lead the row. Set `priority`
+only where that default is wrong for a resource, for example `priority: 35` on an amount
+that matters more than the fields before it. It never hides a field for good (`list: false`
+does that) and has no effect on forms.
 
 `GET /api/meta/resources` returns every resource definition so the frontend can render
 list and form screens for them without per-resource code.
@@ -110,6 +131,16 @@ Resources with `approval: true` carry `approval_status` (`pending`, `approved`,
 `pending`. `POST /api/<resource>/:id/approve` and `/reject` (`{ reason }`) are allowed
 for roles `checker` and `admin`, and never for the user who made the change.
 Processing code must filter on `approval_status = 'approved'`.
+
+### Second approver
+Some actions are not about a record being new or edited but about doing something that moves or undoes money
+(a fee credit note, cancelling a posted fee run, superseding a NAV, deleting a posted import batch, paying a fund
+distribution). They use `lib/secondApproval.js`: the module registers the action with `registerActionKind`
+(`target`, `check`, `execute(tx, request, user)`), its route calls `submitAction` and answers `202
+{ pending_approval: true, action_request }`, and a different checker or administrator decides under
+`/api/action-requests` (`GET` list and one, `POST /:id/approve|reject|withdraw`, `GET /settings`). The action runs
+inside the approval's transaction. Add a new one the same way rather than writing another approval flow; the
+comment at the top of the file is the guide. Migrations 090-099 belong to it.
 
 ### Roles
 `admin`, `operations`, `checker`, `fund_manager`, `dealer`, `relationship_manager`,
@@ -150,3 +181,24 @@ styling approach or another component library. All server calls go through
 - Sample and seed data is invented. Never copy names, identifiers or figures from a real
   firm or client into this repository.
 - Money is shown with the firm's base currency and Indian digit grouping by default.
+
+## Deployment and operations
+
+[deploy.md](deploy.md) is the operator's guide. What matters when writing code:
+
+- **Migrations are a step, not a side effect.** In development `server.js` still migrates at start. In
+  production it does not: `npm run db:prepare -w server` (`src/cli/db-prepare.js`) migrates as the owner role and
+  grants the application role row access only, and the server refuses to start while migrations are pending.
+  So the running server cannot change the schema, truncate a table, or update or delete `audit_log` /
+  `security_event`: do not write code that needs to. Write migrations that add, so that the previous release
+  keeps working against the migrated database during an upgrade or after a rollback.
+- **Nothing is written to disk.** The production container has a read-only file system; uploads and generated
+  files live in the database.
+- **`GET /api/health`** is liveness, **`GET /api/ready`** readiness (`lib/health.js`). Both are public.
+- **Logging** goes through `lib/logger.js` (`log.info('message', { fields })`): JSON lines in production, with
+  the request id, scrubbed of secrets and client identifiers. `console.*` is captured too, but never log request
+  bodies, headers, query strings or secrets. Every response carries `X-Request-Id`.
+- **Shutdown** (`lib/lifecycle.js`): SIGTERM stops new requests, lets the ones in flight finish, closes the pool.
+- **The web build** is served by the API when `WEB_DIST` is set (`lib/webapp.js`); `/api` never falls through
+  to it. Its Content-Security-Policy must match the one in `web/vite.config.js` (a test compares them).
+- **`npm run admin:create -w server`** (`src/cli/create-admin.js`) creates the first administrator.

@@ -2,10 +2,11 @@
 import { insert, many, one } from '../../db.js';
 import { notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
+import { revealRow, revealRows } from '../../lib/sensitive.js';
 
 /** The account row, or a 404. */
 export async function getAccount(db, id) {
-  const account = await one(db, 'select * from account where id = $1', [Number(id) || 0]);
+  const account = revealRow('account', await one(db, 'select * from account where id = $1', [Number(id) || 0]));
   if (!account) throw notFound('Account');
   return account;
 }
@@ -23,8 +24,8 @@ export async function assertAccountActive(db, id, onDate) {
   return account;
 }
 
-async function defaultLink(db, sql, accountId) {
-  const rows = await many(db, sql, [accountId]);
+async function defaultLink(db, table, sql, accountId) {
+  const rows = revealRows(table, await many(db, sql, [accountId]));
   return rows.find((r) => r.is_default) ?? (rows.length === 1 ? rows[0] : null);
 }
 
@@ -34,6 +35,7 @@ async function defaultLink(db, sql, accountId) {
  */
 export const defaultBank = (db, accountId) => defaultLink(
   db,
+  'account_bank',
   `select ab.*, b.code as bank_code, b.name as bank_name from account_bank ab join bank b on b.id = ab.bank_id
    where ab.account_id = $1 order by ab.is_default desc, ab.id limit 2`,
   accountId,
@@ -42,6 +44,7 @@ export const defaultBank = (db, accountId) => defaultLink(
 /** The account's default custody account (account_custody row plus custodian_code and custodian_name), or null. Same fallback as defaultBank. */
 export const defaultCustody = (db, accountId) => defaultLink(
   db,
+  'account_custody',
   `select ac.*, c.code as custodian_code, c.name as custodian_name from account_custody ac join custodian c on c.id = ac.custodian_id
    where ac.account_id = $1 order by ac.is_default desc, ac.id limit 2`,
   accountId,
@@ -75,7 +78,7 @@ async function assertCanActivate(db, account) {
 export async function changeAccountStatus(db, id, action, { effective_date, reason = null } = {}, user = null) {
   const t = TRANSITIONS[action];
   if (!t) throw new Error(`Unknown account action "${action}"`);
-  const account = await one(db, 'select * from account where id = $1 for update', [Number(id) || 0]);
+  const account = revealRow('account', await one(db, 'select * from account where id = $1 for update', [Number(id) || 0]));
   if (!account) throw notFound('Account');
   if (!t.from.includes(account.status)) {
     throw rule(`Cannot ${action} an account that is ${account.status} (allowed from: ${t.from.join(', ')})`);
@@ -99,11 +102,11 @@ export async function changeAccountStatus(db, id, action, { effective_date, reas
 async function applyStatus(db, account, changes, effectiveDate, reason, user, action) {
   const keys = Object.keys(changes);
   // updated_by is left alone: it records who made the last change that needs approval.
-  const updated = await one(
+  const updated = revealRow('account', await one(
     db,
     `update account set ${keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')}, updated_at = now() where id = $1 returning *`,
     [account.id, ...keys.map((k) => changes[k])],
-  );
+  ));
   await insert(db, 'account_status_history', {
     account_id: account.id, status: updated.status, effective_date: effectiveDate, reason, created_by: user?.id ?? null, updated_by: user?.id ?? null,
   });
@@ -125,7 +128,7 @@ export async function activateOnApproval(db, row, { user } = {}) {
 
 /** Everything the account screen shows: the account, names of what it links to, and its child rows. */
 export async function getAccountFull(db, id) {
-  const account = await one(
+  const account = revealRow('account', await one(
     db,
     `select a.*, o.code as owner_code, o.name as owner_name,
             g.id as family_group_id, g.code as family_group_code, g.name as family_group_name,
@@ -139,7 +142,7 @@ export async function getAccountFull(db, id) {
      left join pool p on p.id = a.pool_id
      where a.id = $1`,
     [Number(id) || 0],
-  );
+  ));
   if (!account) throw notFound('Account');
   const q = (sql) => many(db, sql, [account.id]);
   const [holders, nominees, banks, custody, brokers, benchmarks, status_history] = [
@@ -156,5 +159,9 @@ export async function getAccountFull(db, id) {
              where ab.account_id = $1 order by ab.valid_from, ab.id`),
     await q('select * from account_status_history where account_id = $1 order by effective_date, id'),
   ];
+  // Identifiers are stored encrypted; whoever shows this decides who sees them in full (see the /accounts/:id/full route).
+  revealRows('account_holder', holders);
+  revealRows('account_bank', banks);
+  revealRows('account_custody', custody);
   return { ...account, holders, nominees, banks, custody, brokers, benchmarks, status_history };
 }

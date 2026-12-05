@@ -2,7 +2,7 @@
 // a fee credit note, and a few failed sign-ins in the security log.
 
 import { addMonths } from '../lib/dates.js';
-import { insertAll } from './util.js';
+import { askAndApprove, insertAll } from './util.js';
 
 /** Two composites, one per equity strategy; an account joins at the start of its first full month. */
 export async function seedComposites(S) {
@@ -49,13 +49,13 @@ export async function seedFxRates(S) {
   S.log(`exchange rates… ${rows.length} (${dates.length} dates, 4 currencies)`);
 }
 
-/** A goodwill credit against one posted fee invoice, issued by operations through the fees route. Runs before daily processing. */
+/** A goodwill credit against one posted fee invoice, asked for by operations and approved by the checker through the routes. Runs before daily processing. */
 export async function seedCreditNote(S) {
   const pms = S.clients.accounts.filter((a) => !a.fund && a.state === 'active' && !a.negativeCash).map((a) => a.id);
   const { rows: [invoice] } = await S.db.query("select id, number, subtotal from invoice where status = 'posted' and account_id = any($1) and subtotal > 1000 order by invoice_date desc, id limit 1", [pms]);
   if (!invoice) { S.log('credit note… skipped, no posted invoice'); return; }
   const amount = (Math.round(Number(invoice.subtotal) * 0.1 / 100) * 100 || 100).toFixed(2);
-  await S.api.as(S.users.ops).post(`/fees/invoices/${invoice.id}/credit-notes`, { amount, reason: 'Goodwill credit agreed at the review meeting: two quarterly statements reached the client late', date: S.days[S.n - 2] });
+  await askAndApprove(S, S.users.ops, S.users.checker, `/fees/invoices/${invoice.id}/credit-notes`, { amount, reason: 'Goodwill credit agreed at the review meeting: two quarterly statements reached the client late', date: S.days[S.n - 2] });
   S.log(`credit note… ${amount} against invoice ${invoice.number}`);
 }
 

@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { dataKeyProblem, securitySettings, securityWarnings } from './lib/securityConfig.js';
+
 const env = process.env;
 const isTest = env.NODE_ENV === 'test' || !!env.VITEST;
 const isProduction = env.NODE_ENV === 'production' && !isTest;
@@ -32,6 +36,32 @@ function trustProxy(value) {
   return /^\d+$/.test(value) ? Number(value) : value;
 }
 
+const WEAK_DB_PASSWORDS = new Set(['wealthcortex', 'postgres', 'password', 'admin', 'change-me', 'changeme', 'secret']);
+
+/**
+ * Everything that makes an environment unfit for production, as sentences an operator can act on (empty = fine).
+ * All problems are collected so that one failed start lists them all. See docs/deploy.md.
+ */
+export function productionProblems(e = env) {
+  const problems = [];
+  const secret = jwtSecretProblem(e.JWT_SECRET || '');
+  if (secret) problems.push(`${secret}. Generate one with: node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`);
+  const dataKey = dataKeyProblem(e.WC_DATA_KEY || '');
+  if (dataKey) problems.push(`${dataKey}. Generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))" and keep a copy away from the database backups: without it the encrypted fields cannot be read`);
+  if (!e.PGHOST) problems.push('PGHOST is not set: name the database server (it would default to localhost)');
+  if (!e.PGUSER) problems.push('PGUSER is not set: name the application database role (it would default to the operating-system user)');
+  if (!e.PGDATABASE) problems.push('PGDATABASE is not set: name the database');
+  const socket = String(e.PGHOST || '').startsWith('/');
+  if (!e.PGPASSWORD && !e.PGPASSFILE && !socket) problems.push('PGPASSWORD is not set (or PGPASSFILE, or a socket directory in PGHOST for peer authentication)');
+  if (e.PGPASSWORD && WEAK_DB_PASSWORDS.has(e.PGPASSWORD.toLowerCase())) problems.push('PGPASSWORD is a well-known default: generate a random one');
+  if (e.PGPASSWORD && e.JWT_SECRET && e.PGPASSWORD === e.JWT_SECRET) problems.push('JWT_SECRET and PGPASSWORD are the same value: generate them separately');
+  if (e.PORT !== undefined && e.PORT !== '' && !(/^\d+$/.test(e.PORT) && Number(e.PORT) >= 1 && Number(e.PORT) <= 65535)) problems.push(`PORT is not a port number ("${e.PORT}")`);
+  if (/^(\*|all|0\.0\.0\.0\/0|::\/0)$/i.test(e.TRUST_PROXY || '')) problems.push('TRUST_PROXY trusts every address: set it to the number of proxies in front of the server (usually 1)');
+  if (e.WEB_DIST && !path.isAbsolute(e.WEB_DIST)) problems.push(`WEB_DIST must be an absolute path (got "${e.WEB_DIST}")`);
+  else if (e.WEB_DIST && !fs.existsSync(path.join(e.WEB_DIST, 'index.html'))) problems.push(`WEB_DIST has no index.html (${e.WEB_DIST}): build the web app, or unset WEB_DIST if another server serves it`);
+  return problems;
+}
+
 /** Build the configuration from an environment (process.env by default). */
 export function loadConfig(e = env, { test = isTest, production = isProduction } = {}) {
   const cfg = {
@@ -50,6 +80,17 @@ export function loadConfig(e = env, { test = isTest, production = isProduction }
     jsonLimitLarge: e.JSON_BODY_LIMIT_LARGE || '5mb',
     requestTimeoutMs: int(e.REQUEST_TIMEOUT_MS, 120000, { min: 1000 }),
     statementTimeoutMs: int(e.PG_STATEMENT_TIMEOUT_MS, 0),
+    /** Folder of the built web app (web/dist) for the API to serve on the same origin. Unset = the API serves /api only. */
+    webDist: e.WEB_DIST || undefined,
+    /** Apply pending migrations when the server starts. Off in production, where migration is its own step. */
+    migrateOnStart: e.MIGRATE_ON_START === undefined || e.MIGRATE_ON_START === '' ? !production : e.MIGRATE_ON_START === 'true',
+    /** How long SIGTERM waits for requests in flight before closing their connections. */
+    shutdownTimeoutMs: int(e.SHUTDOWN_TIMEOUT_MS, 25000, { min: 0 }),
+    /** 'json' = one JSON object per line (production default), 'text' = plain lines. */
+    logFormat: e.LOG_FORMAT === 'json' || e.LOG_FORMAT === 'text' ? e.LOG_FORMAT : production ? 'json' : 'text',
+    logLevel: ['debug', 'info', 'warn', 'error'].includes(e.LOG_LEVEL) ? e.LOG_LEVEL : 'info',
+    /** One log line per request (method, path, status, duration; never bodies, headers or query strings). */
+    logRequests: e.LOG_REQUESTS === undefined || e.LOG_REQUESTS === '' ? production : e.LOG_REQUESTS === 'true',
     password: {
       minLength: int(e.PASSWORD_MIN_LENGTH, 10, { min: 8, max: 64 }),
       adminMinLength: int(e.PASSWORD_ADMIN_MIN_LENGTH, 14, { min: 8, max: 64 }),
@@ -84,6 +125,9 @@ export function loadConfig(e = env, { test = isTest, production = isProduction }
     },
   });
   cfg.usingDevSecret = !production && (!provided || provided === DEV_JWT_SECRET);
+  // Field encryption key (WC_DATA_KEY), session idle time, two-step sign-in and single sign-on: lib/securityConfig.js.
+  securitySettings(cfg, e, { test, production });
+  cfg.problems = production ? productionProblems(e) : [];
   return cfg;
 }
 
@@ -95,12 +139,22 @@ export const config = loadConfig();
  */
 export function checkConfig(cfg = config) {
   const warnings = [];
+  if (cfg.isProduction && cfg.problems?.length) {
+    throw new Error(`Refusing to run in production. Fix these settings (docs/deploy.md explains each):\n${cfg.problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
   void cfg.jwtSecret; // throws in production when missing or weak
   if (cfg.usingDevSecret && !cfg.isTest) {
     warnings.push('JWT_SECRET is not set: using the built-in development secret. Anyone can forge sessions for this server. Never expose it beyond localhost.');
   }
-  if (cfg.isProduction && !cfg.corsOrigins.length) {
+  warnings.push(...securityWarnings(cfg)); // throws in production without a usable WC_DATA_KEY
+  if (cfg.isProduction && !cfg.corsOrigins.length && !cfg.webDist) {
     warnings.push('CORS_ORIGINS is empty: browsers on other origins cannot call this API (fine when the web app is served from the same origin).');
+  }
+  if (cfg.isProduction && cfg.hsts === false) {
+    warnings.push('HSTS is off: browsers will not be told to insist on HTTPS. Leave HSTS unset in production unless something in front of the server sends the header.');
+  }
+  if (cfg.isProduction && cfg.corsOrigins.some((o) => o === '*' || o.startsWith('http://'))) {
+    warnings.push('CORS_ORIGINS has a wildcard (ignored) or a plain http:// origin: list https:// origins only.');
   }
   if (cfg.isProduction && cfg.trustProxy === false) {
     warnings.push('TRUST_PROXY is not set: behind a reverse proxy every client appears to come from the proxy address, so per-address limits are shared. Set TRUST_PROXY=1 when there is exactly one proxy in front.');

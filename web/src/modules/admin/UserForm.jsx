@@ -10,6 +10,7 @@ import { Banner, Button, Checkbox, Dialog, EmptyState, ErrorState, Field, FormAc
 import { AccessRules } from './AccessRules.jsx';
 import { isLocked, roleDescription, roleLabel } from './roles.js';
 import { UserStatus } from './Users.jsx';
+import { UserSignIn } from './UserSignIn.jsx';
 import './admin.css';
 
 const FIELDS = ['login', 'name', 'email', 'roles', 'password', 'active'];
@@ -323,6 +324,7 @@ export function UserForm() {
                     </Button>
                   </li>
                 ) : null}
+                <UserSignIn user={row} isSelf={Boolean(isSelf)} />
               </ul>
             </FormSection>
             <ResetPassword user={row} open={resetting} onClose={() => setResetting(false)} />

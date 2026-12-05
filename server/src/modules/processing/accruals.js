@@ -2,7 +2,7 @@
 // Valuation reads unsettled income_accrual rows as accrued income; nothing here posts transactions.
 
 import { many } from '../../db.js';
-import { addDays, daysBetween, eachDay, isLeapYear } from '../../lib/dates.js';
+import { addDays, addMonths, daysBetween, eachDay, isLeapYear } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
 import { lotsAsOf, securityInfo } from '../corporate-actions/lots.js';
 import { holdingDate, planCorporateAction, postingDate } from '../corporate-actions/plan.js';
@@ -63,7 +63,42 @@ export function accruedInterest(security, quantity, fromDate, toDate) {
   const face = security.face_value !== null && security.face_value !== undefined && security.face_value !== ''
     ? D(security.face_value) : (security.family === 'deposit' ? D(1) : ZERO);
   if (!(to > from) || !D(security.coupon_rate).gt(0) || !D(quantity).gt(0) || !face.gt(0)) return '0.0000';
-  return D(quantity).times(face).times(security.coupon_rate).div(100).times(yearFraction(security.day_count || 'ACT/365', from, to)).toFixed(4);
+  // The year fraction is a division carried to 40 digits, so an amount that is exactly half a unit in the fourth
+  // place can come out a hair below it (33,764.38835 as 33,764.388349999...). Rounding to 12 places first puts it back.
+  return D(quantity).times(face).times(security.coupon_rate).div(100).times(yearFraction(security.day_count || 'ACT/365', from, to)).toDecimalPlaces(12).toFixed(4);
+}
+
+/**
+ * The latest coupon date on or before `date`, counted back from the maturity date in steps of 12 / coupon_frequency
+ * months; the issue date when that is later; null when the security has no maturity date or frequency to count from.
+ */
+export function lastCouponDate(security, date) {
+  const frequency = Number(security.coupon_frequency);
+  let anchor = null;
+  if (security.maturity_date && frequency > 0 && 12 % frequency === 0) {
+    const step = 12 / frequency;
+    for (let k = Math.max(0, Math.floor(daysBetween(date, security.maturity_date) / 31 / step) - 1); k < 2400; k += 1) {
+      const c = addMonths(security.maturity_date, -k * step);
+      if (c <= date) { anchor = c; break; }
+    }
+  }
+  if (security.issue_date && security.issue_date <= date && (!anchor || security.issue_date > anchor)) anchor = security.issue_date;
+  return anchor;
+}
+
+/**
+ * Interest earned on one day (close of `prev` to close of `day`).
+ * Actual-day conventions add up day by day, so this is accruedInterest(prev, day). 30/360 does not: counted one day
+ * at a time, the 31st of a month earns nothing and the 1st earns a day, whereas the convention, applied from the
+ * last coupon date as the market does, gives the 31st a day when the coupon day is before the 30th. So for 30/360
+ * the day's interest is the accrued interest from the last coupon date to `day` less that to `prev`; the running
+ * total then equals the quoted accrued interest on every date, month-ends included.
+ */
+export function dailyInterest(security, quantity, prev, day) {
+  if ((security.day_count || 'ACT/365') !== '30/360') return accruedInterest(security, quantity, prev, day);
+  const anchor = lastCouponDate(security, prev);
+  if (!anchor || anchor >= prev) return accruedInterest(security, quantity, prev, day);
+  return D(accruedInterest(security, quantity, anchor, day)).minus(D(accruedInterest(security, quantity, anchor, prev))).toFixed(4);
 }
 
 /** Quantity movements of long lots per account + security, for interest-bearing securities. */
@@ -148,7 +183,7 @@ export async function accrueInterest(db, accountIds, from, to) {
   const events = await lotEvents(db, accountIds, to);
   const securityIds = [...new Set([...events.keys()].map((k) => Number(k.split(':')[1])))];
   const securities = new Map((await many(db, `
-    select s.id, s.face_value, s.coupon_rate, s.day_count, s.issue_date, s.maturity_date, st.family
+    select s.id, s.face_value, s.coupon_rate, s.coupon_frequency, s.day_count, s.issue_date, s.maturity_date, st.family
     from security s join security_type st on st.id = s.security_type_id where s.id = any($1)`, [securityIds])).map((s) => [s.id, s]));
   const rows = [];
   let amount = ZERO;
@@ -165,7 +200,7 @@ export async function accrueInterest(db, accountIds, from, to) {
         i += 1;
       }
       if (!quantity.gt(0)) continue;
-      const value = accruedInterest(security, quantity, prev, day);
+      const value = dailyInterest(security, quantity, prev, day);
       if (!D(value).gt(0)) continue;
       rows.push([accountId, securityId, day, value]);
       amount = amount.plus(D(value));

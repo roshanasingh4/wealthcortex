@@ -2,7 +2,7 @@
 // The arithmetic is in calc.js; this file loads its inputs and stores its results.
 
 import { insert, many, one, withTx } from '../../db.js';
-import { badRequest, forbidden, HttpError, notFound, rule } from '../../http.js';
+import { badRequest, conflict, forbidden, HttpError, notFound, rule } from '../../http.js';
 import { assertAccountsVisible, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate, isLeapYear, today } from '../../lib/dates.js';
@@ -490,25 +490,35 @@ export async function postFeeRun(db, id, user) {
   });
 }
 
+/** 422 when a posted run cannot be cancelled: it has credit notes, or a later performance fee stands on its high-water mark. */
+export async function assertPostedRunCancellable(db, run) {
+  const notes = await one(db, 'select count(*)::int as n from credit_note c join invoice i on i.id = c.invoice_id where i.fee_run_id = $1', [run.id]);
+  if (notes.n) throw rule('This run has credit notes against its invoices and cannot be cancelled. Issue further credit notes instead');
+  const later = await many(db, `
+    select i.number, a.code from invoice i join account a on a.id = i.account_id join high_water_mark h on h.invoice_id = i.id
+    where i.status = 'posted' and i.fee_run_id <> $1 and i.period_from > $2 and i.account_id = any($3) limit 5`,
+  [run.id, run.period_to, run.invoices.filter((i) => i.detail?.hwm?.after?.moved).map((i) => i.account_id)]);
+  if (later.length) throw rule(`A later performance fee depends on this run's high-water mark (${later.map((l) => `${l.code} in ${l.number}`).join(', ')}). Cancel the later run first`);
+}
+
 /**
  * Cancel a run. A draft or approved run is simply marked cancelled. A posted run has every
  * transaction it posted reversed (so the cash comes back), its high-water marks removed and its
  * accruals reopened. A posted run with credit notes cannot be cancelled.
+ *
+ * This function does the cancellation; it does not ask for a second approver. The route does: cancelling a posted
+ * run goes through lib/secondApproval.js (kind `fee_run_cancel`, see actions.js) and reaches this function on
+ * approval. `unpostedOnly` refuses a posted run (409), for callers that may only cancel a draft or approved one.
  */
-export async function cancelFeeRun(db, id, { reason } = {}, user) {
+export async function cancelFeeRun(db, id, { reason } = {}, user, { unpostedOnly = false } = {}) {
   return inTx(db, async (tx) => {
     const locked = await lockRun(tx, id, user);
     if (locked.status === 'cancelled') throw rule('This run is already cancelled');
+    if (unpostedOnly && locked.status === 'posted') throw conflict('This run has been posted in the meantime. Cancelling a posted run needs a second approver: ask again.');
     const run = await getFeeRun(tx, id);
     const why = (typeof reason === 'string' ? reason.trim().slice(0, 1000) : '') || `Fee run ${id} cancelled`;
     if (run.status === 'posted') {
-      const notes = await one(tx, 'select count(*)::int as n from credit_note c join invoice i on i.id = c.invoice_id where i.fee_run_id = $1', [id]);
-      if (notes.n) throw rule('This run has credit notes against its invoices and cannot be cancelled. Issue further credit notes instead');
-      const later = await many(tx, `
-        select i.number, a.code from invoice i join account a on a.id = i.account_id join high_water_mark h on h.invoice_id = i.id
-        where i.status = 'posted' and i.fee_run_id <> $1 and i.period_from > $2 and i.account_id = any($3) limit 5`,
-      [id, run.period_to, run.invoices.filter((i) => i.detail?.hwm?.after?.moved).map((i) => i.account_id)]);
-      if (later.length) throw rule(`A later performance fee depends on this run's high-water mark (${later.map((l) => `${l.code} in ${l.number}`).join(', ')}). Cancel the later run first`);
+      await assertPostedRunCancellable(tx, run);
       let firstDate = run.period_to;
       for (const inv of run.invoices.filter((i) => i.status === 'posted')) {
         for (const txnId of inv.posted_txn_ids ?? []) {
@@ -556,6 +566,28 @@ export async function listInvoices(db, accountIds, { status = null, q = null, fr
 }
 
 /**
+ * The checks of a credit note against an invoice row: 400 for a bad amount, reason or date, 422 when the invoice
+ * is not posted or the amount is more than the fees still uncredited. Returns { credit, tax } as Decimals.
+ */
+export function checkCreditNote(invoice, { amount, reason, date } = {}) {
+  const details = [];
+  if (amount === undefined || amount === null || !/^\d+(\.\d+)?$/.test(String(amount).trim()) || D(amount).lte(0)) details.push({ path: 'amount', message: 'Give an amount above zero' });
+  if (typeof reason !== 'string' || !reason.trim()) details.push({ path: 'reason', message: 'Say why the credit is given' });
+  else if (reason.trim().length > 1000) details.push({ path: 'reason', message: 'At most 1000 characters' });
+  if (amount !== undefined && amount !== null && String(amount).trim().length > 20) details.push({ path: 'amount', message: 'Too large' });
+  if (date && !isDate(date)) details.push({ path: 'date', message: 'Must be a date (YYYY-MM-DD)' });
+  if (details.length) throw badRequest('Some fields are not valid', details);
+  if (invoice.status !== 'posted') throw rule('Only a posted invoice can be credited');
+  const credit = D(amount).toDecimalPlaces(2);
+  const open = D(invoice.subtotal).minus(D(invoice.credited));
+  if (credit.gt(open)) throw rule(`The credit of ${formatInr(credit)} is more than the ${formatInr(open)} of fees still uncredited on this invoice`, [{ path: 'amount', message: `At most ${formatInr(open)}` }]);
+  return { credit, tax: taxOn(credit, invoice.tax_rate_pct) };
+}
+
+/**
+ * This function issues the note; it does not ask for a second approver. The route does, through
+ * lib/secondApproval.js (kind `fee_credit_note`, see actions.js), and reaches this function on approval.
+ *
  * Credit part of a posted invoice: posts a FEE_CREDIT transaction for `amount` (fee before tax)
  * plus the tax in proportion (amount x the invoice's tax rate), and records the credit note.
  * @param input { amount, reason, date? } date defaults to the firm's processing date, else today, and is never before the invoice date
@@ -565,18 +597,7 @@ export async function issueCreditNote(db, invoiceId, { amount, reason, date } = 
   return inTx(db, async (tx) => {
     const invoice = await one(tx, 'select i.*, a.code as account_code from invoice i join account a on a.id = i.account_id where i.id = $1 for update of i', [invoiceId]);
     if (!invoice) throw notFound('Invoice');
-    const details = [];
-    if (amount === undefined || amount === null || !/^\d+(\.\d+)?$/.test(String(amount).trim()) || D(amount).lte(0)) details.push({ path: 'amount', message: 'Give an amount above zero' });
-    if (typeof reason !== 'string' || !reason.trim()) details.push({ path: 'reason', message: 'Say why the credit is given' });
-    else if (reason.trim().length > 1000) details.push({ path: 'reason', message: 'At most 1000 characters' });
-    if (amount !== undefined && amount !== null && String(amount).trim().length > 20) details.push({ path: 'amount', message: 'Too large' });
-    if (date && !isDate(date)) details.push({ path: 'date', message: 'Must be a date (YYYY-MM-DD)' });
-    if (details.length) throw badRequest('Some fields are not valid', details);
-    if (invoice.status !== 'posted') throw rule('Only a posted invoice can be credited');
-    const credit = D(amount).toDecimalPlaces(2);
-    const open = D(invoice.subtotal).minus(D(invoice.credited));
-    if (credit.gt(open)) throw rule(`The credit of ${formatInr(credit)} is more than the ${formatInr(open)} of fees still uncredited on this invoice`, [{ path: 'amount', message: `At most ${formatInr(open)}` }]);
-    const tax = taxOn(credit, invoice.tax_rate_pct);
+    const { credit, tax } = checkCreditNote(invoice, { amount, reason, date });
     const firm = await one(tx, 'select processing_date from firm where processing_date is not null order by id limit 1');
     let on = date || firm?.processing_date || today();
     if (on < invoice.invoice_date) on = invoice.invoice_date;

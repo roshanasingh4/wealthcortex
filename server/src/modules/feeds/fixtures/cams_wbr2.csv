@@ -1,0 +1,8 @@
+amc_code,folio_no,prodcode,scheme,inv_name,trxntype,trxnno,trxnmode,trxnstat,usercode,usrtrxno,traddate,postdate,purprice,units,amount,brokcode,trxn_nature,stt,total_tax,stamp_duty
+SM,1001234/56,SMLCDG,Sample Large Cap Fund - Direct Plan - Growth,Sample Investor One,P,70010001,N,OK,WEB,U9001,02-Dec-2026,02-Dec-2026,150.0000,66.663,10000.00,ARN-000000,Systematic Investment,0.00,0.00,0.50
+SM,1001234/56,SMLCDG,Sample Large Cap Fund - Direct Plan - Growth,Sample Investor One,R,70010002,N,OK,WEB,U9002,03-Dec-2026,03-Dec-2026,152.0000,20.000,3040.00,ARN-000000,Redemption,0.03,0.00,0.00
+SM,1001234/56,SMLQDG,Sample Liquid Fund - Direct Plan - Growth,Sample Investor One,SO,70010003,N,OK,WEB,U9003,03-Dec-2026,03-Dec-2026,3100.0000,1.000,3100.00,ARN-000000,Switch Out,0.00,0.00,0.00
+SM,2009876/11,SMLCDG,Sample Large Cap Fund - Direct Plan - Growth,Sample Investor Two,P,70010004,N,OK,WEB,U9004,03-Dec-2026,03-Dec-2026,152.0000,32.893,5000.00,ARN-000000,Purchase,0.00,0.00,0.25
+SM,2009876/11,SMLCDI,Sample Large Cap Fund - Direct Plan - IDCW,Sample Investor Two,DP,70010005,N,OK,WEB,U9005,04-Dec-2026,04-Dec-2026,0.0000,0.000,412.00,ARN-000000,Dividend Payout,0.00,41.20,0.00
+SM,2009876/11,SMLCDG,Sample Large Cap Fund - Direct Plan - Growth,Sample Investor Two,P,70010006,R,OK,WEB,U9006,04-Dec-2026,04-Dec-2026,152.0000,-32.893,-5000.00,ARN-000000,Purchase Rejection,0.00,0.00,0.00
+SM,3005555/01,SMLCDG,Sample Large Cap Fund - Direct Plan - Growth,Sample Investor Three,XQ,70010007,N,OK,WEB,U9007,04-Dec-2026,04-Dec-2026,152.0000,10.000,1520.00,ARN-000000,Unknown Nature,0.00,0.00,0.00

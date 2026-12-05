@@ -10,7 +10,17 @@
     "dev:web": "npm run dev -w web",
     "db:setup": "npm run db:setup -w server",
     "db:seed": "npm run db:seed -w server",
+    "db:prepare": "npm run db:prepare -w server",
+    "admin:create": "npm run admin:create -w server --",
+    "start": "npm run start -w server",
     "test": "npm test -w server && npm test -w web",
     "build": "npm run build -w web"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1",
+      "glob": "^14.0.6",
+      "unzipper": "^0.12.5"
+    }
   }
 }

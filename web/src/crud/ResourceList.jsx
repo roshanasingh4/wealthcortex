@@ -5,8 +5,10 @@ import { MoreHorizontal, Pencil, Plus, SearchX, Trash2 } from 'lucide-react';
 import { api, errorMessage, lookup } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { formatQty } from '../lib/format.js';
-import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, RefPicker, RowCard, SearchInput, Skeleton, SkeletonTable, useToast } from '../ui';
+import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, PHONE_QUERY, RefPicker, RowCard, SearchInput, Skeleton, SkeletonTable, useMediaQuery, useToast } from '../ui';
 import { navIcon } from '../shell/navIcons.js';
+import { APPROVAL_KEY, columnItems, resolveColumns, useAvailableWidth, useColumnPrefs } from './columns.js';
+import { ColumnsMenu } from './ColumnsMenu.jsx';
 import { isSensitive, SensitiveValue } from './sensitive.jsx';
 import { useResourceMeta } from './useResourceMeta.js';
 import './crud.css';
@@ -62,9 +64,10 @@ function columnFor(field, refLabels, { resource, canReveal, tight = false } = {}
       // Keep the scale the server sends so the decimal points line up down the column.
       return { ...column, align: 'right', format: (v) => formatQty(v, { maxDecimals: 8, minDecimals: Math.min(8, (String(v ?? '').split('.')[1] || '').length) }) };
     case 'date':
-      return { ...column, format: 'date' };
+      // '12 Mar 2026' is never wider than this, so every date column lines up at one width.
+      return { ...column, format: 'date', width: 116 };
     case 'boolean':
-      return { ...column, format: 'boolean' };
+      return { ...column, format: 'boolean', width: 84 };
     case 'select':
       return {
         ...column,
@@ -98,6 +101,12 @@ function columnFor(field, refLabels, { resource, canReveal, tight = false } = {}
  * List screen for any CRUD resource, at /r/:resource: a page header, a filter bar, the
  * framed table with a pagination footer, and Edit / Delete in each row's menu.
  * Filters, sort and page live in the URL.
+ *
+ * Columns: by default the table shows as many columns as fit the page, the record's name and
+ * codes first, then status, then the rest (see columns.js; a field's `priority` in the
+ * resource metadata overrides its place). The Columns menu shows, hides and reorders them,
+ * remembered per resource and user; a choice wider than the page scrolls sideways with the
+ * first column pinned. Fields not shown are on the record's own page.
  */
 export function ResourceList() {
   const { resource: name } = useParams();
@@ -114,6 +123,12 @@ export function ResourceList() {
   const filterFields = useMemo(() => fields.filter((f) => FILTERABLE.has(f.type) && !isSensitive(f)), [fields]);
   const refFields = useMemo(() => [...listFields, ...filterFields.filter((f) => !listFields.includes(f))], [listFields, filterFields]);
   const refLabels = useRefLabels(refFields);
+
+  const phone = useMediaQuery(PHONE_QUERY);
+  const [tableArea, available] = useAvailableWidth();
+  const [columnPrefs, setColumnPrefs] = useColumnPrefs(name, user ? user.id : null);
+  const items = useMemo(() => columnItems(resource, listFields), [resource, listFields]);
+  const layout = useMemo(() => resolveColumns(items, columnPrefs, available), [items, columnPrefs, available]);
 
   const page = Math.max(1, Number(search.get('page')) || 1);
   const pageSize = Number(search.get('pageSize')) || 50;
@@ -175,13 +190,22 @@ export function ResourceList() {
   });
 
   const columns = useMemo(() => {
+    // On a phone the rows are cards, which pick their own few fields: without a choice of the
+    // user's they draw from every column, as before, not from what would fit a table that narrow.
+    const keys = phone && !layout.custom ? layout.order : layout.order.filter((key) => layout.visible.has(key));
     // A list with many columns gives each name less room, so that the last columns (status, approval) stay on screen.
-    const tight = listFields.length + (resource && resource.approval ? 1 : 0) >= 8;
-    const out = listFields.map((field) => columnFor(field, refLabels, { resource: name, canReveal: hasRole(user, (resource && resource.writeRoles) || []), tight }));
-    if (resource && resource.approval) out.push({ key: 'approval_status', label: 'Approval', format: 'status', sortable: true, width: 130 });
+    const tight = keys.length >= 8;
+    const byName = new Map(listFields.map((field) => [field.name, field]));
+    const out = [];
+    for (const key of keys) {
+      if (key === APPROVAL_KEY) out.push({ key: APPROVAL_KEY, label: 'Approval', format: 'status', sortable: true, width: 130 });
+      else if (byName.has(key)) out.push(columnFor(byName.get(key), refLabels, { resource: name, canReveal: hasRole(user, (resource && resource.writeRoles) || []), tight }));
+    }
+    // The first column stays in view when a wide choice of columns makes the table scroll sideways.
+    if (out.length > 1) out[0] = { ...out[0], pin: 'left' };
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listFields, resource, user, JSON.stringify(Object.fromEntries(Object.entries(refLabels).map(([k, v]) => [k, v.size])))]);
+  }, [listFields, resource, user, layout, phone, JSON.stringify(Object.fromEntries(Object.entries(refLabels).map(([k, v]) => [k, v.size])))]);
 
   if (metaLoading) {
     return (
@@ -222,7 +246,11 @@ export function ResourceList() {
   return (
     <>
       <PageHeader title={plural} description={resource.description} actions={newButton} />
-      <FilterBar aria-label="Filters" onClear={chipsSet ? () => patch(Object.fromEntries(filterKeys.filter((key) => key !== 'q').map((key) => [key, null]))) : undefined}>
+      <FilterBar
+        aria-label="Filters"
+        onClear={chipsSet ? () => patch(Object.fromEntries(filterKeys.filter((key) => key !== 'q').map((key) => [key, null]))) : undefined}
+        actions={items.length > 1 ? <ColumnsMenu items={items} layout={layout} onChange={setColumnPrefs} /> : null}
+      >
         <SearchInput className="wc-crud__search" aria-label={`Search ${plural.toLowerCase()}`} placeholder={`Search ${plural.toLowerCase()}`} value={typed} onChange={setTyped} />
         {filterFields.map((field) => {
           const label = field.label || field.name;
@@ -252,61 +280,64 @@ export function ResourceList() {
         })}
         {resource.approval ? <FilterChip label="Approval" value={search.get('approval_status') || ''} options={APPROVAL_OPTIONS} onChange={(v) => patch({ approval_status: v })} /> : null}
       </FilterBar>
-      <DataTable
-        caption={plural}
-        columns={columns}
-        rows={list.data ? list.data.rows : []}
-        loading={list.isFetching}
-        error={list.error}
-        onRetry={list.refetch}
-        sort={sort ? { key: sort, dir } : null}
-        onSort={(key, nextDir) => patch({ sort: key, dir: nextDir })}
-        onRowClick={(row) => navigate(`/r/${name}/${row.id}`)}
-        rowActions={(row) => (
-          <DropdownMenu align="end" label={`Actions for ${nameOf(row)}`} trigger={<IconButton icon={MoreHorizontal} label={`Actions for ${nameOf(row)}`} size="sm" tooltip={false} />}>
-            <MenuItem icon={Pencil} to={`/r/${name}/${row.id}`}>
-              {canWrite ? 'Edit' : 'Open'}
-            </MenuItem>
-            {canWrite ? (
-              <>
-                <MenuSeparator />
-                <MenuItem icon={Trash2} danger onSelect={() => setDeleting(row)}>
-                  Delete
-                </MenuItem>
-              </>
-            ) : null}
-          </DropdownMenu>
-        )}
-        mobileCard={(row, { cell }) => {
-          // On a phone each row is a card: its name, its code, the approval badge, and the first few other columns.
-          const titleKey = columns.some((column) => column.key === resource.labelField) ? resource.labelField : columns.some((column) => column.key === 'name') ? 'name' : null;
-          const rest = columns.filter((column) => column.key !== titleKey && column.key !== 'code' && column.key !== 'approval_status');
-          return (
-            <RowCard
-              title={nameOf(row)}
-              subtitle={row.code && String(row.code) !== nameOf(row) ? <span className="mono">{row.code}</span> : null}
-              status={resource.approval && row.approval_status ? cell('approval_status') : null}
-              fields={rest.slice(0, 4).map((column) => ({ label: column.label, value: cell(column.key) }))}
-            />
-          );
-        }}
-        empty={
-          filtered
-            ? { icon: SearchX, title: `No ${plural.toLowerCase()} match these filters`, description: 'Clear the search box or remove a filter.' }
-            : {
-                icon: navIcon(`/r/${name}`, resource.group),
-                title: `No ${plural.toLowerCase()} yet`,
-                description: canWrite ? `Add the first ${singular} to start using it elsewhere.` : `Nobody has added a ${singular} yet. Ask someone in operations to create one.`,
-                // The header already holds the page's one primary button.
-                action: canWrite ? (
-                  <LinkButton to={`/r/${name}/new`} icon={Plus}>
-                    New {singular}
-                  </LinkButton>
-                ) : null,
-              }
-        }
-        footer={<Pagination page={page} pageSize={pageSize} total={total} onPageChange={(next) => patch({ page: next === 1 ? null : next }, { keepPage: true })} onPageSizeChange={(size) => patch({ pageSize: size === 50 ? null : size })} />}
-      />
+      <div ref={tableArea} className="wc-crud__tablearea">
+        <DataTable
+          caption={plural}
+          columns={columns}
+          scrollHint
+          rows={list.data ? list.data.rows : []}
+          loading={list.isFetching}
+          error={list.error}
+          onRetry={list.refetch}
+          sort={sort ? { key: sort, dir } : null}
+          onSort={(key, nextDir) => patch({ sort: key, dir: nextDir })}
+          onRowClick={(row) => navigate(`/r/${name}/${row.id}`)}
+          rowActions={(row) => (
+            <DropdownMenu align="end" label={`Actions for ${nameOf(row)}`} trigger={<IconButton icon={MoreHorizontal} label={`Actions for ${nameOf(row)}`} size="sm" tooltip={false} />}>
+              <MenuItem icon={Pencil} to={`/r/${name}/${row.id}`}>
+                {canWrite ? 'Edit' : 'Open'}
+              </MenuItem>
+              {canWrite ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem icon={Trash2} danger onSelect={() => setDeleting(row)}>
+                    Delete
+                  </MenuItem>
+                </>
+              ) : null}
+            </DropdownMenu>
+          )}
+          mobileCard={(row, { cell }) => {
+            // On a phone each row is a card: its name, its code, the approval badge, and the first few other columns.
+            const titleKey = columns.some((column) => column.key === resource.labelField) ? resource.labelField : columns.some((column) => column.key === 'name') ? 'name' : null;
+            const rest = columns.filter((column) => column.key !== titleKey && column.key !== 'code' && column.key !== 'approval_status');
+            return (
+              <RowCard
+                title={nameOf(row)}
+                subtitle={row.code && String(row.code) !== nameOf(row) ? <span className="mono">{row.code}</span> : null}
+                status={resource.approval && row.approval_status ? cell('approval_status') : null}
+                fields={rest.slice(0, 4).map((column) => ({ label: column.label, value: cell(column.key) }))}
+              />
+            );
+          }}
+          empty={
+            filtered
+              ? { icon: SearchX, title: `No ${plural.toLowerCase()} match these filters`, description: 'Clear the search box or remove a filter.' }
+              : {
+                  icon: navIcon(`/r/${name}`, resource.group),
+                  title: `No ${plural.toLowerCase()} yet`,
+                  description: canWrite ? `Add the first ${singular} to start using it elsewhere.` : `Nobody has added a ${singular} yet. Ask someone in operations to create one.`,
+                  // The header already holds the page's one primary button.
+                  action: canWrite ? (
+                    <LinkButton to={`/r/${name}/new`} icon={Plus}>
+                      New {singular}
+                    </LinkButton>
+                  ) : null,
+                }
+          }
+          footer={<Pagination page={page} pageSize={pageSize} total={total} onPageChange={(next) => patch({ page: next === 1 ? null : next }, { keepPage: true })} onPageSizeChange={(size) => patch({ pageSize: size === 50 ? null : size })} />}
+        />
+      </div>
       <ConfirmDialog
         open={Boolean(deleting)}
         title={deleting ? `Delete ${nameOf(deleting)}?` : ''}

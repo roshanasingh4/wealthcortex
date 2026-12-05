@@ -1,5 +1,6 @@
 // Code lookups resolved in bulk: one query per referenced table per batch, never one per row.
 import { many } from '../../db.js';
+import { revealValue, searchKeys } from '../../lib/sensitive.js';
 
 const AMBIGUOUS = Symbol('ambiguous');
 const up = (v) => String(v).trim().toUpperCase();
@@ -23,6 +24,11 @@ function put(map, key, record) {
 
 const ACCOUNT_COLS = 'a.id, a.code, a.name, a.status, a.inception_date, a.approval_status';
 
+// Custody client ids and bank account numbers are stored encrypted: they are found through their blind index
+// (the whole value, ignoring case), and rows that are not encrypted yet are still compared as text.
+const blindKeys = (table, column, values) => values.flatMap((v) => searchKeys(table, column, v));
+const revealAlt = (table, column, rows) => rows.map((r) => (r.alt === null ? r : { ...r, alt: revealValue(table, column, r.alt) }));
+
 export const LOOKUPS = {
   account: {
     label: 'account',
@@ -41,9 +47,10 @@ export const LOOKUPS = {
         db,
         `select ${ACCOUNT_COLS}, null::text as alt from account a where upper(a.code) = any($1::text[])
          union all
-         select ${ACCOUNT_COLS}, ac.client_id as alt from account_custody ac join account a on a.id = ac.account_id where upper(ac.client_id) = any($1::text[])`,
-        [values],
-      );
+         select ${ACCOUNT_COLS}, ac.client_id as alt from account_custody ac join account a on a.id = ac.account_id
+         where ac.client_id_bidx = any($2::text[]) or (ac.client_id_bidx is null and upper(ac.client_id) = any($1::text[]))`,
+        [values, blindKeys('account_custody', 'client_id', values)],
+      ).then((found) => revealAlt('account_custody', 'client_id', found));
       const map = new Map();
       // An account code wins over a custody id that happens to be spelled the same.
       for (const r of rows) if (r.alt === null) map.set(up(r.code), r);
@@ -60,9 +67,10 @@ export const LOOKUPS = {
         db,
         `select ${ACCOUNT_COLS}, null::text as alt from account a where upper(a.code) = any($1::text[])
          union all
-         select ${ACCOUNT_COLS}, ab.account_no as alt from account_bank ab join account a on a.id = ab.account_id where upper(ab.account_no) = any($1::text[])`,
-        [values],
-      );
+         select ${ACCOUNT_COLS}, ab.account_no as alt from account_bank ab join account a on a.id = ab.account_id
+         where ab.account_no_bidx = any($2::text[]) or (ab.account_no_bidx is null and upper(ab.account_no) = any($1::text[]))`,
+        [values, blindKeys('account_bank', 'account_no', values)],
+      ).then((found) => revealAlt('account_bank', 'account_no', found));
       const map = new Map();
       for (const r of rows) if (r.alt === null) map.set(up(r.code), r);
       for (const r of rows) if (r.alt !== null && !rows.some((x) => x.alt === null && up(x.code) === up(r.alt))) put(map, r.alt, r);

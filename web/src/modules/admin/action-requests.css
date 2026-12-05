@@ -1,0 +1,15 @@
+/* Actions waiting for a second approver, in the approvals inbox. */
+.admin-request__what {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-request__what strong {
+  font-weight: var(--fw-medium, 500);
+}
+
+.admin-request__reason {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}

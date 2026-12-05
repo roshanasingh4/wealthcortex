@@ -32,7 +32,9 @@ How values are worked out
 - **Market value** = quantity × price (× multiplier for futures and options). A security with
   no price at all is carried at cost with `priced: false` (deposits, unlisted assets).
 - **Accrued income** = `income_accrual` rows of kind `interest` or `dividend` dated ≤ asOf that
-  are unsettled, or settled by a transaction dated after asOf. Kind `expense` goes to
+  are unsettled, or settled by a transaction dated after asOf, **plus the accrued interest paid on
+  purchase and not yet recovered** (the RECEIVABLE ledger balance of a security still held), so a
+  bond bought between coupons is worth what was paid for it. Kind `expense` goes to
   `payables`. Nothing in this module creates accruals.
 - **Other assets** = ledger balance of MARGIN and APPLICATION (margin deposits, IPO money).
 - **net_value = market_value + cash + accrued + other_assets − payables.**

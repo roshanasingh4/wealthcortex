@@ -83,14 +83,17 @@ describe('fund dividend', () => {
 });
 
 describe('bonus', () => {
-  it('gives each lot its bonus units at zero cost with the lot\'s own acquisition date', () => {
+  it('gives each lot its bonus units at zero cost, held from the allotment date', () => {
     // 1 for 2: 100 -> 50, 50 -> 25
     const plan = planCorporateAction({ ...base, kind: 'bonus', ratio_old: '2', ratio_new: '1' }, LOTS, { security: EQUITY });
     expect(plan).toMatchObject({ entitled_quantity: '75.000000', fraction: '0.000000', cash: '0.0000' });
     expect(pick(plan.steps, 'type', 'quantity', 'cost_override', 'acquired_date', 'trade_date')).toEqual([
-      { type: 'CA_IN', quantity: '50.000000', cost_override: '0', acquired_date: '2023-01-10', trade_date: '2025-02-10' },
-      { type: 'CA_IN', quantity: '25.000000', cost_override: '0', acquired_date: '2024-06-01', trade_date: '2025-02-10' },
+      { type: 'CA_IN', quantity: '50.000000', cost_override: '0', acquired_date: '2025-02-10', trade_date: '2025-02-10' },
+      { type: 'CA_IN', quantity: '25.000000', cost_override: '0', acquired_date: '2025-02-10', trade_date: '2025-02-10' },
     ]);
+    // Books not kept for Indian tax can keep the original lot's date instead.
+    const inherit = planCorporateAction({ ...base, kind: 'bonus', ratio_old: '2', ratio_new: '1' }, LOTS, { security: EQUITY, bonusInheritsDate: true });
+    expect(inherit.steps.map((s) => s.acquired_date)).toEqual(['2023-01-10', '2024-06-01']);
   });
 
   it('drops the fraction, or pays it in cash at the fraction rate', () => {

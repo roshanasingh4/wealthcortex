@@ -9,6 +9,7 @@ import {
   Badge, Banner, Button, ConfirmDialog, DropdownMenu, EmptyState, ErrorState, Field, IconButton, KeyValue, MenuItem, MetricCard, MetricRow, PageHeader, Skeleton,
   SkeletonTable, StatusBadge, Stepper, Textarea, useToast,
 } from '../../ui';
+import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { RunStatus } from './FeeRuns.jsx';
 import { InvoiceLines, Rupees } from './LineDetail.jsx';
 import { componentLabel, isZero } from './util.js';
@@ -64,12 +65,21 @@ export function FeeRun() {
   const [asking, setAsking] = useState(null);
   const [reason, setReason] = useState('');
   const run = useQuery({ queryKey: ['fees', 'run', id], queryFn: () => api.get(`/fees/runs/${id}`) });
+  // Cancelling a posted run is asked for by one person and done when another approves.
+  const second = useSecondApproval();
+  const requests = usePendingRequests({ target_table: 'fee_run', target_id: id });
 
   const act = useMutation({
     mutationFn: ({ action, body }) => api.post(`/fees/runs/${id}/${action}`, body),
     onSuccess: (data, { action }) => {
       setAsking(null);
       setReason('');
+      if (isPendingApproval(data)) {
+        queryClient.invalidateQueries({ queryKey: ['action-requests'] });
+        queryClient.invalidateQueries({ queryKey: ['approvals'] });
+        toast.success(ASKED);
+        return;
+      }
       queryClient.setQueryData(['fees', 'run', id], data);
       queryClient.invalidateQueries({ queryKey: ['fees', 'runs'] });
       queryClient.invalidateQueries({ queryKey: ['fees', 'invoices'] });
@@ -91,7 +101,15 @@ export function FeeRun() {
   const isMaker = String(r.created_by) === String(user?.id);
   const canApprove = r.status === 'draft' && hasRole(user, 'checker', 'admin') && !isMaker;
   const canPost = r.status === 'approved' && canWrite;
-  const canCancel = canWrite && r.status !== 'cancelled';
+  const cancelRequest = r.status === 'posted' ? requests.find('fee_run_cancel', r.id) : undefined;
+  // A posted run is cancelled in two steps while the firm keeps the second approver on.
+  const askToCancel = r.status === 'posted' && second.required;
+  const canCancel = canWrite && r.status !== 'cancelled' && !cancelRequest;
+  const afterDecision = () => {
+    run.refetch();
+    queryClient.invalidateQueries({ queryKey: ['fees', 'runs'] });
+    queryClient.invalidateQueries({ queryKey: ['fees', 'invoices'] });
+  };
   const period = `${formatDate(r.period_from)} to ${formatDate(r.period_to)}`;
   const count = `${r.invoices.length} invoice${r.invoices.length === 1 ? '' : 's'}`;
   const toggle = (invoiceId) => setOpen((list) => (list.includes(invoiceId) ? list.filter((x) => x !== invoiceId) : [...list, invoiceId]));
@@ -111,7 +129,7 @@ export function FeeRun() {
           <>
             {canCancel ? (
               <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} label="More actions" variant="secondary" />}>
-                <MenuItem icon={Ban} danger onSelect={() => setAsking('cancel')}>Cancel run</MenuItem>
+                <MenuItem icon={Ban} danger onSelect={() => setAsking('cancel')}>{askToCancel ? 'Ask to cancel run' : 'Cancel run'}</MenuItem>
               </DropdownMenu>
             ) : null}
             {canApprove ? <Button variant="primary" icon={Check} onClick={() => setAsking('approve')}>Approve</Button> : null}
@@ -136,6 +154,7 @@ export function FeeRun() {
             ]}
           />
         )}
+        {cancelRequest ? <PendingRequest request={cancelRequest} onChanged={afterDecision} className="fees-wide" /> : null}
         {r.status === 'draft' && isMaker ? <Banner tone="info">You created this run, so someone else with the checker role has to approve it.</Banner> : null}
         <MetricRow className="fees-metrics">
           <MetricCard label="Invoices" value={String(r.invoices.length)} />
@@ -227,14 +246,14 @@ export function FeeRun() {
         confirmLabel="Post fee run" cancelLabel="Not yet" busy={act.isPending} onConfirm={() => act.mutate({ action: 'post' })} onCancel={() => setAsking(null)}
       />
       <ConfirmDialog
-        open={asking === 'cancel'} title="Cancel this fee run?" destructive
+        open={asking === 'cancel'} title={askToCancel ? 'Ask to cancel this fee run?' : 'Cancel this fee run?'} destructive={!askToCancel}
         message={r.status === 'posted'
-          ? `Every transaction this run posted is reversed, so ${formatMoney(r.total)} goes back to the accounts' banks, and the high-water marks it set are removed. The invoices stay on record as cancelled.`
+          ? `Every transaction this run posted is reversed, so ${formatMoney(r.total)} goes back to the accounts' banks, and the high-water marks it set are removed. The invoices stay on record as cancelled.${askToCancel ? ' Nothing changes until someone else with the checker or administrator role approves.' : ''}`
           : 'The draft invoices are marked cancelled. Nothing was posted, so no account is affected.'}
-        confirmLabel="Cancel fee run" cancelLabel="Keep run" busy={act.isPending} confirmDisabled={r.status === 'posted' && !reason.trim()}
+        confirmLabel={askToCancel ? 'Send for approval' : 'Cancel fee run'} cancelLabel="Keep run" busy={act.isPending} confirmDisabled={r.status === 'posted' && !reason.trim()}
         onConfirm={() => act.mutate({ action: 'cancel', body: { reason } })} onCancel={() => setAsking(null)}
       >
-        <Field label="Reason" required={r.status === 'posted'} help="Kept with the run and on the reversing transactions">
+        <Field label="Reason" required={r.status === 'posted'} help={askToCancel ? 'Shown to the person who approves, and kept with the run and on the reversing transactions' : 'Kept with the run and on the reversing transactions'}>
           <Textarea rows={2} value={reason} onChange={setReason} />
         </Field>
       </ConfirmDialog>

@@ -33,11 +33,18 @@ const STATUS_OPTIONS = ['draft', 'approved', 'applied', 'reversed'].map((value) 
 const dec = (name, label, extra = {}) => ({ name, label, type: 'decimal', list: false, ...extra });
 const date = (name, label, extra = {}) => ({ name, label, type: 'date', ...extra });
 
+// The label in pickers and the approvals inbox: "Cash dividend, <security>, 2026-03-31". The kind is given by its
+// name, never the stored code, and the date stays 'YYYY-MM-DD' for the web app to format.
+const sqlText = (v) => `'${String(v).replaceAll("'", "''")}'`;
+const LABEL_SQL = `(case t.kind ${KINDS.map((k) => `when ${sqlText(k)} then ${sqlText(KIND_LABELS[k])}`).join(' ')} else t.kind end)`
+  + " || coalesce(', ' || (select sec.name from security sec where sec.id = t.security_id), '')"
+  + " || coalesce(', ' || coalesce(t.ex_date, t.record_date, t.effective_date, t.payment_date)::text, '')";
+
 const resource = {
   name: 'corporate-actions', table: 'corporate_action', label: 'Corporate action', labelPlural: 'Corporate actions', group: 'Operations',
   // The module has its own screens at /corporate-actions.
   hidden: true,
-  labelSql: "t.kind || ' ' || coalesce(t.ex_date, t.record_date, t.effective_date, t.payment_date)::text || ' #' || t.id::text", labelField: 'kind',
+  labelSql: LABEL_SQL, labelField: 'kind',
   defaultSort: 'id', approval: true, writeRoles: WRITE,
   scope: false, // the definition holds no client; per-account results are served by the routes below
   async beforeSave(db, data, { user, existing }) {

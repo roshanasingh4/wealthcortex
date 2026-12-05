@@ -144,15 +144,17 @@ approveFeeRun(db, runId, user)                 // draft -> approved; 403 for the
 postFeeRun(db, runId, user)                    // approved -> posted; see "What other modules need to know"
 // Insufficient cash: still posted and listed in run.warnings (kind 'insufficient_cash'), unless the parameter
 // fees_block_on_insufficient_cash is true: then 422 and nothing is posted.
-cancelFeeRun(db, runId, { reason }, user)      // draft/approved: marked cancelled. posted: every transaction reversed,
+cancelFeeRun(db, runId, { reason }, user, { unpostedOnly? })   // draft/approved: marked cancelled. posted: every transaction reversed,
 // high-water marks of the run removed, accruals reopened. 422 if its invoices have credit notes or a later posted
-// performance fee depends on its high-water mark.
+// performance fee depends on its high-water mark (assertPostedRunCancellable(db, run)). unpostedOnly: 409 for a posted run.
+// Does not ask for a second approver: see "Second approver" below.
 getFeeRun(db, runId, user?)                    // run + invoices (each with lines); 404, also when `user` does not cover every account billed
 listFeeRuns(db, { status?, page?, pageSize?, accountIds? })   // accountIds: only runs whose every account is in the list
 
 getInvoice(db, id)                             // invoice + lines + credit_notes + open_to_credit; 404
 listInvoices(db, accountIds, { status?, q?, from?, to?, account_id?, fee_run_id?, page?, pageSize? })  // + totals
-issueCreditNote(db, invoiceId, { amount, reason, date? }, user)   // -> credit_note row
+issueCreditNote(db, invoiceId, { amount, reason, date? }, user)   // -> credit_note row. Does not ask for a second approver: see below.
+checkCreditNote(invoice, { amount, reason, date? })                // the checks alone -> { credit, tax } (Decimals); 400 / 422
 // amount = fee before tax, at most the uncredited fee; tax = amount x the invoice's tax rate; posts FEE_CREDIT for both.
 // Numbers CN/<FY>/<seq>. date defaults to the firm's processing date, then today, never before the invoice date.
 listCreditNotes(db, accountIds, { from?, to?, invoice_id? })
@@ -198,10 +200,10 @@ payload; back to pending), `cloneTemplate(db, id, { name?, valid_from? }, user)`
 | `POST /fees/runs` `{ scope_kind, scope_id, from, to, components? }` | admin, operations | 201 draft run |
 | `POST /fees/runs/:id/approve` | checker | not the creator (403) |
 | `POST /fees/runs/:id/post` | admin, operations | posted run with `warnings` |
-| `POST /fees/runs/:id/cancel` `{ reason }` | admin, operations | cancelled run |
+| `POST /fees/runs/:id/cancel` `{ reason }` | admin, operations | draft or approved: the cancelled run. Posted: `reason` is required, 202 `{ pending_approval: true, action_request }`; the run is cancelled when a second person approves |
 | `GET /fees/invoices?status&q&from&to&account_id&fee_run_id&page&pageSize` + coverage | any | `{ rows, total, page, pageSize, totals }` |
 | `GET /fees/invoices/:id`, `GET /fees/invoices/:id/pdf` | any | invoice; PDF attachment |
-| `POST /fees/invoices/:id/credit-notes` `{ amount, reason, date? }` | admin, operations | 201 credit note |
+| `POST /fees/invoices/:id/credit-notes` `{ amount, reason, date? }` | admin, operations | 202 `{ pending_approval: true, action_request }`; the note is issued when a second person approves |
 | `GET /fees/credit-notes?from&to&invoice_id` + coverage | any | `{ rows }` |
 | `POST /fees/accruals/run` `{ scope_kind, scope_id, from, to }` | admin, operations | `accrueFees` summary |
 | `GET /fees/accruals?as_of` or `?from&to` + coverage | any | accrued per account, or daily rows |
@@ -273,6 +275,17 @@ Maker-checker: a run cannot be approved by the user who created it, and a templa
 anyone who created or edited it since it was last approved (through either `/fees/templates` or the generic
 `/fee-templates` routes), whatever roles they hold. Both honour the admin-only parameter `allow_self_approval`.
 Approvals lock the row and check its status, so two requests cannot both approve.
+
+Second approver (`lib/secondApproval.js`, registered in `actions.js`): a credit note (`fee_credit_note`, target
+`invoice`) and cancelling a posted run (`fee_run_cancel`, target `fee_run`) are asked for by one user with a reason
+and done when a different checker or administrator approves at `POST /api/action-requests/:id/approve`; the note or
+the cancelled run comes back as `result`, created by the approver. The person who asked can withdraw
+(`.../withdraw`) and can never approve. One open request per invoice or run (409). A request is refused when it is
+made if the action is not possible then (422), and closed as `stale` if that becomes true before approval. The
+invoice's account, or every account billed in the run, must be inside the coverage of whoever asks, sees or decides.
+While the admin-only parameter `second_approval_required` is `false` both routes act at once (201 with the credit
+note; the cancelled run). `issueCreditNote` and `cancelFeeRun` themselves do not ask: call `submitAction` from new
+routes or jobs, not these functions.
 
 Request bodies: only the named fields are read (templates through a zod schema; a credit note takes `amount`,
 `reason`, `date`). Rates above 100% and numbers that do not fit the columns are a 400. Accrual runs, like every other

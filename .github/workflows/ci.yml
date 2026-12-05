@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only: this workflow builds and tests. It publishes nothing, uses no secrets and calls no outside service.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          # A throwaway database that lives for one job on the runner; not a secret.
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      WC_TEST_DB: wealthcortex_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test -w server
+
+  web:
+    name: Web tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test -w web
+      - run: npm run build -w web
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Fails on high and critical advisories in what is shipped (development tools are left out).
+      - run: npm audit --omit=dev --audit-level=high
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Build only: the image is not pushed anywhere.
+      - run: docker build -t wealthcortex:ci .
+      - name: The image runs as an unprivileged user and refuses an incomplete configuration
+        run: |
+          test "$(docker run --rm wealthcortex:ci id -un)" = "node"
+          if docker run --rm wealthcortex:ci > out.txt 2>&1; then echo "started without any settings"; exit 1; fi
+          grep -q "Refusing to run in production" out.txt
+      - name: The compose file is valid
+        run: |
+          ./scripts/init-env.sh --file ci.env --domain localhost
+          WC_ENV_FILE=ci.env ./scripts/compose.sh --profile tls --profile tools config --quiet

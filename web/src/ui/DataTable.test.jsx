@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DataTable } from './DataTable.jsx';
 
@@ -116,5 +116,44 @@ describe('DataTable', () => {
     expect(cells[0]).toHaveAttribute('title', long);
     expect(cells[0].style.maxWidth).toBe('320px');
     for (const index of [1, 2, 3, 4, 5]) expect(cells[index]).not.toHaveClass('is-truncate');
+  });
+});
+
+describe('DataTable scrollHint', () => {
+  const wide = [{ key: 'code', label: 'Code', pin: 'left' }, ...columns.slice(1)];
+  const size = (el, scrollWidth, clientWidth, scrollLeft = 0) => {
+    Object.defineProperty(el, 'scrollWidth', { configurable: true, value: scrollWidth });
+    Object.defineProperty(el, 'clientWidth', { configurable: true, value: clientWidth });
+    el.scrollLeft = scrollLeft;
+    fireEvent.scroll(el);
+  };
+
+  it('marks the edge that has more to show and the pinned column once scrolled', () => {
+    const { container } = render(<DataTable columns={wide} rows={rows} scrollHint rowActions={() => <button type="button">Open</button>} />);
+    expect(container.querySelector('.wc-table-frame')).toHaveClass('wc-table-frame--scrollhint');
+    const wrap = container.querySelector('.wc-table-wrap');
+    // A table that fits has neither mark.
+    expect(wrap).not.toHaveClass('has-more-x');
+    expect(wrap).not.toHaveClass('is-scrolled-x');
+
+    size(wrap, 1600, 800);
+    expect(wrap).toHaveClass('has-more-x');
+    expect(wrap).not.toHaveClass('is-scrolled-x');
+
+    size(wrap, 1600, 800, 300);
+    expect(wrap).toHaveClass('has-more-x');
+    expect(wrap).toHaveClass('is-scrolled-x');
+
+    size(wrap, 1600, 800, 800);
+    expect(wrap).not.toHaveClass('has-more-x');
+    expect(wrap).toHaveClass('is-scrolled-x');
+  });
+
+  it('is off unless asked for', () => {
+    const { container } = render(<DataTable columns={wide} rows={rows} />);
+    const wrap = container.querySelector('.wc-table-wrap');
+    size(wrap, 1600, 800, 300);
+    expect(container.querySelector('.wc-table-frame')).not.toHaveClass('wc-table-frame--scrollhint');
+    expect(wrap.className).toBe('wc-table-wrap');
   });
 });

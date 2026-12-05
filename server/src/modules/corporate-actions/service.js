@@ -9,6 +9,7 @@ import { D, ZERO } from '../../lib/money.js';
 import { settleAccruals } from '../processing/accruals.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { lotsAsOf, securityInfo } from './lots.js';
+import { getParam } from '../../lib/params.js';
 import { holdingDate, KIND_LABELS, planCorporateAction, postingDate } from './plan.js';
 
 const RATIO_KINDS = ['bonus', 'split', 'merger', 'demerger', 'rights'];
@@ -125,7 +126,8 @@ export async function validateCorporateAction(db, data, { existing = null } = {}
 async function context(db, ca) {
   const security = await securityInfo(db, ca.security_id);
   const newSecurity = ca.new_security_id ? await securityInfo(db, ca.new_security_id) : null;
-  return { security, newSecurity };
+  const bonusInheritsDate = (await getParam(db, 'bonus_units_inherit_acquisition_date', false)) === true;
+  return { security, newSecurity, bonusInheritsDate };
 }
 
 async function accruedByAccount(db, ca, accountIds = null) {

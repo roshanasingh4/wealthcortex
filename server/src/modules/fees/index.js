@@ -8,12 +8,14 @@ import { accountsFromRequest, coverageSchema, resolveAccounts, scopeLabel } from
 import { isDate, today } from '../../lib/dates.js';
 import { sum } from '../../lib/money.js';
 import { downloadHeaders } from '../../lib/safeCell.js';
+import { secondApprovalRequired, submitAction } from '../../lib/secondApproval.js';
+import { CREDIT_NOTE, registerFeeActions, RUN_CANCEL } from './actions.js';
 import { workedExample } from './example.js';
 import { invoicePdf } from './pdf.js';
 import { registerFeeReports } from './reports.js';
 import {
   accountFeeSummary, accrueFees, accruedFees, approveFeeRun, calculateFees, cancelFeeRun, createFeeRun, distributorShares, feesDue, getFeeRun, getInvoice,
-  issueCreditNote, listAccruals, listCreditNotes, listFeeRuns, listInvoices, postFeeRun,
+  listAccruals, listCreditNotes, listFeeRuns, listInvoices, postFeeRun,
 } from './service.js';
 import {
   assignTemplate, cloneTemplate, decideTemplate, FREQUENCIES, getTemplate, listAssignments, listTemplates, removeAssignment, saveTemplate, syncAccountTemplate, VALUATION_BASES,
@@ -90,6 +92,7 @@ export default {
   resources,
   register(router) {
     registerFeeReports();
+    registerFeeActions();
 
     // ---- templates ----
     router.get('/fees/templates', asyncHandler(async (req, res) => {
@@ -188,7 +191,15 @@ export default {
     router.get('/fees/runs/:id', asyncHandler(async (req, res) => res.json(await getFeeRun(req.db, idOf(req), req.user))));
     router.post('/fees/runs/:id/approve', requireRole(...CHECK), asyncHandler(async (req, res) => res.json(await approveFeeRun(req.db, idOf(req), req.user))));
     router.post('/fees/runs/:id/post', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await postFeeRun(req.db, idOf(req), req.user))));
-    router.post('/fees/runs/:id/cancel', requireRole(...WRITE), asyncHandler(async (req, res) => res.json(await cancelFeeRun(req.db, idOf(req), req.body ?? {}, req.user))));
+    // A draft or approved run is cancelled at once. Cancelling a posted run reverses money that has moved, so it
+    // waits for a second approver: 202 with the request, and the run is cancelled when someone else approves it.
+    router.post('/fees/runs/:id/cancel', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const run = await getFeeRun(req.db, idOf(req), req.user);
+      const second = await secondApprovalRequired(req.db);
+      if (run.status !== 'posted' || !second) return res.json(await cancelFeeRun(req.db, run.id, req.body ?? {}, req.user, { unpostedOnly: second }));
+      const out = await submitAction(req.db, req.user, { kind: RUN_CANCEL, targetId: run.id, reason: req.body?.reason });
+      res.status(202).json({ pending_approval: true, action_request: out.request });
+    }));
 
     // ---- invoices and credit notes ----
     router.get('/fees/invoices', asyncHandler(async (req, res) => {
@@ -218,7 +229,11 @@ export default {
       if (!invoice) throw notFound('Invoice');
       await assertVisible(req, invoice.account_id, 'Invoice');
       const { amount, reason, date } = req.body ?? {};
-      res.status(201).json(await issueCreditNote(req.db, idOf(req), { amount, reason, date }, req.user));
+      // Asked for by one person, issued when another approves (202 with the request). 201 with the note only when
+      // an administrator has switched the second approver off.
+      const out = await submitAction(req.db, req.user, { kind: CREDIT_NOTE, targetId: idOf(req), payload: { amount, date }, reason });
+      if (out.pending) return res.status(202).json({ pending_approval: true, action_request: out.request });
+      res.status(201).json(out.result);
     }));
     router.get('/fees/credit-notes', asyncHandler(async (req, res) => {
       const accountIds = await accountsFromRequest(req.db, req);

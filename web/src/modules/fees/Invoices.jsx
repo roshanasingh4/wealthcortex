@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Download, Receipt, SearchX } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
@@ -10,6 +10,7 @@ import {
   Button, Card, DataTable, DateInput, Dialog, ErrorState, Field, FilterBar, FilterChip, FormGrid, KeyValue, LinkButton, NumberInput, PageHeader, Pagination, SearchInput,
   Skeleton, SkeletonTable, StatusBadge, TextInput, useToast,
 } from '../../ui';
+import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { downloadInvoice } from './FeeRun.jsx';
 import { InvoiceLines } from './LineDetail.jsx';
 import { isZero, trimNumber } from './util.js';
@@ -19,13 +20,15 @@ const STATUSES = ['draft', 'approved', 'posted', 'cancelled'].map((value) => ({ 
 
 function CreditNoteForm({ invoice, onDone }) {
   const toast = useToast();
+  // One person asks for the credit note; it is issued when a different checker or administrator approves.
+  const second = useSecondApproval();
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
   const [errors, setErrors] = useState({});
   const issue = useMutation({
     mutationFn: () => api.post(`/fees/invoices/${invoice.id}/credit-notes`, { amount, reason }),
     onSuccess: (note) => {
-      toast.success(`Credit note ${note.number} issued`);
+      toast.success(isPendingApproval(note) ? ASKED : `Credit note ${note.number} issued`);
       setAmount('');
       setReason('');
       setErrors({});
@@ -37,12 +40,12 @@ function CreditNoteForm({ invoice, onDone }) {
     },
   });
   return (
-    <Card title="Issue a credit note" description={`Returns part of the fee to the account's bank, with GST at ${trimNumber(invoice.tax_rate_pct)}% in proportion. Up to ${formatMoney(invoice.open_to_credit)} of fees can still be credited.`}>
+    <Card title={second.required ? 'Ask for a credit note' : 'Issue a credit note'} description={`Returns part of the fee to the account's bank, with GST at ${trimNumber(invoice.tax_rate_pct)}% in proportion. Up to ${formatMoney(invoice.open_to_credit)} of fees can still be credited.${second.required ? ' The note is issued when someone else with the checker or administrator role approves it.' : ''}`}>
       <FormGrid columns={2}>
         <Field label="Fee to credit, before tax" required error={errors.amount}><NumberInput allowNegative={false} value={amount} onChange={setAmount} /></Field>
-        <Field label="Reason" required error={errors.reason}><TextInput value={reason} onChange={setReason} /></Field>
+        <Field label="Reason" required error={errors.reason} help={second.required ? 'Shown to the person who approves, and printed on the note' : undefined}><TextInput value={reason} onChange={setReason} /></Field>
       </FormGrid>
-      <div className="fees-creditnote__actions"><Button disabled={!amount || !reason.trim()} busy={issue.isPending} onClick={() => issue.mutate()}>Issue credit note</Button></div>
+      <div className="fees-creditnote__actions"><Button disabled={!amount || !reason.trim()} busy={issue.isPending} onClick={() => issue.mutate()}>{second.required ? 'Send for approval' : 'Issue credit note'}</Button></div>
     </Card>
   );
 }
@@ -55,8 +58,11 @@ export function InvoiceDialog({ invoiceId, onClose }) {
   const invoice = useQuery({ queryKey: ['fees', 'invoice', invoiceId], queryFn: () => api.get(`/fees/invoices/${invoiceId}`) });
   const pdf = useMutation({ mutationFn: downloadInvoice, onError: (error) => toast.error(errorMessage(error)) });
   const inv = invoice.data;
+  const requests = usePendingRequests({ target_table: 'invoice', target_id: invoiceId });
+  const creditRequest = requests.find('fee_credit_note', invoiceId);
   const refresh = () => {
     invoice.refetch();
+    requests.refetch();
     queryClient.invalidateQueries({ queryKey: ['fees', 'invoices'] });
   };
   return (
@@ -91,7 +97,8 @@ export function InvoiceDialog({ invoiceId, onClose }) {
               ]} rows={inv.credit_notes} totals={{ number: 'Total', total: inv.credited_total }} />
             </Card>
           ) : null}
-          {inv.status === 'posted' && hasRole(user, 'admin', 'operations')
+          {creditRequest ? <PendingRequest request={creditRequest} onChanged={refresh} wide /> : null}
+          {inv.status === 'posted' && hasRole(user, 'admin', 'operations') && !creditRequest
             ? <CreditNoteForm invoice={inv} onDone={refresh} /> : null}
         </div>
       ) : null}
@@ -104,7 +111,13 @@ export function Invoices() {
   const [filters, setFilters] = useState({ q: '', status: '', from: '', to: '' });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [openId, setOpenId] = useState(null);
+  // /fees/invoices?invoice=12 opens that invoice (the approvals inbox links here).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [openId, setOpenId] = useState(() => Number(searchParams.get('invoice')) || null);
+  const closeInvoice = () => {
+    setOpenId(null);
+    if (searchParams.has('invoice')) setSearchParams({}, { replace: true });
+  };
   const scope = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined };
   const set = (patch) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -152,7 +165,7 @@ export function Invoices() {
           : { icon: Receipt, title: 'No invoices yet', description: 'Invoices appear here when a fee run is created.', action: <LinkButton to="/fees/runs">Open fee runs</LinkButton> }}
         footer={<Pagination page={page} pageSize={pageSize} total={invoices.data?.total} onPageChange={setPage} onPageSizeChange={setPageSize} />}
       />
-      {openId ? <InvoiceDialog invoiceId={openId} onClose={() => setOpenId(null)} /> : null}
+      {openId ? <InvoiceDialog invoiceId={openId} onClose={closeInvoice} /> : null}
     </>
   );
 }

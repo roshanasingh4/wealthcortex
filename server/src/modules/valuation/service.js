@@ -66,6 +66,20 @@ function openAccruals(db, accountIds, asOf) {
 }
 
 /**
+ * Accrued interest paid on purchase and not yet recovered through a coupon or a sale, per account + security:
+ * the RECEIVABLE ledger balance. The daily accruals only start on the purchase date, so this is the part of a
+ * bond's accrued interest that was earned by the seller and bought with the bond. Without it a bond bought
+ * between coupons would be worth less than was paid for it until the coupon arrives.
+ */
+function purchasedAccrued(db, accountIds, asOf) {
+  return many(db, `
+    select le.account_id, t.security_id, sum(le.debit - le.credit) as amount
+    from ledger_entry le join ledger_account la on la.id = le.ledger_account_id join txn t on t.id = le.txn_id
+    where le.account_id = any($1) and le.date <= $2 and la.code = 'RECEIVABLE' and t.security_id is not null
+    group by le.account_id, t.security_id having sum(le.debit - le.credit) <> 0`, [accountIds, asOf]);
+}
+
+/**
  * Everything needed to value a set of accounts on one date, in a handful of queries.
  * @returns { holdings: [...], accounts: [...] } - see holdingsAsOf and accountValue
  */
@@ -104,10 +118,11 @@ export async function valuationAsOf(db, accountIds, asOf) {
     left join px on px.security_id = pos.security_id
     order by pos.account_id, ac.sort_order, s.name, s.id`, [accountIds, asOf]);
 
-  const [cash, other, accruals, accountRows] = await inOrder([
+  const [cash, other, accruals, purchased, accountRows] = await inOrder([
     () => cashBalance(db, accountIds, asOf),
     () => otherAssets(db, accountIds, asOf),
     () => openAccruals(db, accountIds, asOf),
+    () => purchasedAccrued(db, accountIds, asOf),
     () => many(db, 'select id, code, name from account where id = any($1) order by id', [accountIds]),
   ]);
 
@@ -128,6 +143,16 @@ export async function valuationAsOf(db, accountIds, asOf) {
         accruedBySecurity.set(key, (accruedBySecurity.get(key) ?? ZERO).plus(D(r.amount)));
       }
     }
+  }
+
+  // Accrued interest bought with a holding counts for as long as the holding is there.
+  const held = new Set(positions.map((p) => `${p.account_id}:${p.security_id}`));
+  for (const r of purchased) {
+    const key = `${r.account_id}:${r.security_id}`;
+    const acc = accounts.get(r.account_id);
+    if (!acc || !held.has(key)) continue;
+    acc.accrued = acc.accrued.plus(D(r.amount));
+    accruedBySecurity.set(key, (accruedBySecurity.get(key) ?? ZERO).plus(D(r.amount)));
   }
 
   const holdings = positions.map((p) => {
@@ -209,7 +234,7 @@ const byAccount = (rows) => {
 };
 
 async function rebuildChunk(db, accountIds, from, to) {
-  const [lotEvents, cashEvents, otherEvents, accrualRows, flowRows, expenseRows] = await inOrder([
+  const [lotEvents, cashEvents, otherEvents, accrualRows, flowRows, expenseRows, purchasedRows] = await inOrder([
     () => many(db, `
       select account_id, security_id, date, sum(dq) as dq, sum(dc) as dc from (
         select account_id, security_id, open_date as date,
@@ -241,6 +266,11 @@ async function rebuildChunk(db, accountIds, from, to) {
       from txn t join txn_type tt on tt.id = t.txn_type_id
       where t.account_id = any($1) and t.status = 'posted' and tt.expense_kind is not null and t.trade_date between $2 and $3
       group by t.account_id, t.trade_date`, [accountIds, from, to]),
+    () => many(db, `
+      select le.account_id, t.security_id, le.date, sum(le.debit - le.credit) as amount
+      from ledger_entry le join ledger_account la on la.id = le.ledger_account_id join txn t on t.id = le.txn_id
+      where le.account_id = any($1) and le.date <= $2 and la.code = 'RECEIVABLE' and t.security_id is not null
+      group by le.account_id, t.security_id, le.date order by le.date`, [accountIds, to]),
   ]);
 
   const securityIds = [...new Set(lotEvents.map((e) => e.security_id))];
@@ -267,6 +297,7 @@ async function rebuildChunk(db, accountIds, from, to) {
   const accruals = byAccount(accrualRows);
   const flows = byAccount(flowRows);
   const expenses = byAccount(expenseRows);
+  const purchasedAccruals = byAccount(purchasedRows);
   const days = eachDay(from, to);
   const positionRows = [];
   const cashRows = [];
@@ -279,7 +310,7 @@ async function rebuildChunk(db, accountIds, from, to) {
   for (const accountId of accountIds) {
     const pos = new Map(); // security_id -> { q, c, accrued }
     const at = (sid) => {
-      if (!pos.has(sid)) pos.set(sid, { q: ZERO, c: ZERO, accrued: ZERO });
+      if (!pos.has(sid)) pos.set(sid, { q: ZERO, c: ZERO, accrued: ZERO, bought: ZERO });
       return pos.get(sid);
     };
     const s = { cash: ZERO, other: ZERO, accrued: ZERO, payables: ZERO };
@@ -287,6 +318,8 @@ async function rebuildChunk(db, accountIds, from, to) {
     const schedule = (date, fn) => (date < from ? fn() : pushEvent(events, date, fn));
 
     for (const e of lots.get(accountId) ?? []) schedule(e.date, () => { const p = at(e.security_id); p.q = p.q.plus(D(e.dq)); p.c = p.c.plus(D(e.dc)); });
+    // Accrued interest paid on purchase (see purchasedAccrued): counted while the holding is there.
+    for (const e of purchasedAccruals.get(accountId) ?? []) schedule(e.date, () => { const p = at(e.security_id); p.bought = p.bought.plus(D(e.amount)); });
     for (const e of cash.get(accountId) ?? []) schedule(e.date, () => { s.cash = s.cash.plus(D(e.amount)); });
     for (const e of other.get(accountId) ?? []) schedule(e.date, () => { s.other = s.other.plus(D(e.amount)); });
     for (const a of accruals.get(accountId) ?? []) {
@@ -313,16 +346,19 @@ async function rebuildChunk(db, accountIds, from, to) {
       for (const fn of events.get(day) ?? []) fn();
       for (const [sid, close] of priceOn.get(day) ?? []) price.set(sid, { close, date: day });
       let marketValue = ZERO;
+      let bought = ZERO;
       for (const [sid, p] of pos) {
         if (p.q.isZero()) continue;
         const px = price.get(sid);
         const { market_value: mv, unrealized_gain: ug } = valuePosition(p.q, p.c, px ? px.close : null, multiplier.get(sid) ?? 1);
         marketValue = marketValue.plus(mv);
-        positionRows.push([accountId, sid, day, f6(p.q), f6(p.q), f4(p.c), px ? px.close : null, px ? px.date : null, f4(mv), f4(p.accrued), f4(ug)]);
+        bought = bought.plus(p.bought);
+        positionRows.push([accountId, sid, day, f6(p.q), f6(p.q), f4(p.c), px ? px.close : null, px ? px.date : null, f4(mv), f4(p.accrued.plus(p.bought)), f4(ug)]);
       }
-      const net = marketValue.plus(s.cash).plus(s.accrued).plus(s.other).minus(s.payables);
+      const accrued = s.accrued.plus(bought);
+      const net = marketValue.plus(s.cash).plus(accrued).plus(s.other).minus(s.payables);
       cashRows.push([accountId, day, f4(s.cash)]);
-      valueRows.push([accountId, day, f4(marketValue), f4(s.cash), f4(s.accrued), f4(s.payables), f4(s.other), f4(net), f4(flowOn.get(day) ?? 0), f4(expenseOn.get(day) ?? 0)]);
+      valueRows.push([accountId, day, f4(marketValue), f4(s.cash), f4(accrued), f4(s.payables), f4(s.other), f4(net), f4(flowOn.get(day) ?? 0), f4(expenseOn.get(day) ?? 0)]);
     }
   }
 

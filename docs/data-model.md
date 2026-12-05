@@ -226,9 +226,14 @@ report time, so annualization rules stay configurable.
 | `app_user` | login, password_hash, staff_id, active, locked_until |
 | `role` / `permission` / `user_role` | role-based access |
 | `user_scope` | user_id, scope_kind, scope_id — which clients a user can see |
+| `user_session` | id (the `sid` of the session token), user_id, created_at, last_seen_at, expires_at, ip, user_agent, method, mfa_pending, revoked_at — one row per sign-in; signing out revokes it |
+| `user_mfa` | user_id, secret (encrypted), enabled_at, last_step, pending_secret (encrypted) — two-step sign-in |
+| `user_recovery_code` | user_id, code_hash, used_at — single-use recovery codes, hashed |
+| `sso_login` | state_hash, nonce, code_verifier (encrypted), browser_hash, code_hash, expires_at — a single sign-on attempt in flight |
 | `parameter` | category, key, value, data_type, description |
 | `approval_request` | entity, entity_id, action, payload (jsonb), requested_by, decided_by, decision, reason |
 | `audit_log` | entity, entity_id, action, before (jsonb), after (jsonb), user_id, at |
+| `action_request` | a request for a second approver: kind, target_table, target_id, target_label, target_path, summary, payload (jsonb), reason, status (`pending`, `approved`, `rejected`, `withdrawn`, `stale`), requested_by, requested_at, decided_by, decided_at, decision_reason, result (jsonb). One pending row per kind and target; never decided by its requester |
 | `job_run` | job, business_date, status, started_at, finished_at, log |
 | `note` / `task` | user notes and calendar tasks linked to a client |
 

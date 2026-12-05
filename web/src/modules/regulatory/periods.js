@@ -5,6 +5,14 @@ const pad = (n) => String(n).padStart(2, '0');
 const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
 const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
+/** The last complete calendar month before `today`. */
+export function lastMonth(today) {
+  let y = Number(today.slice(0, 4));
+  let m = Number(today.slice(5, 7)) - 1;
+  if (m < 1) { m = 12; y -= 1; }
+  return { from: iso(y, m, 1), to: iso(y, m, lastDay(y, m)) };
+}
+
 /** The last complete calendar quarter before `today`. */
 export function lastQuarter(today) {
   const y = Number(today.slice(0, 4));
