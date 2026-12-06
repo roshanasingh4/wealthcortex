@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { query, withTx } from '../../db.js';
 import { api, loginAs, makeBroker, makeExchange, makeSecurity, resetDb, seedBasics } from '../../../test/helpers.js';
 import { getReport } from '../../lib/reports.js';
@@ -21,8 +21,12 @@ const quantities = async (accounts, security) => {
 };
 
 // Alpha Industries is priced at 100. Estimated charges are 0.25% of order value.
+afterAll(() => query("update parameter set value = '7' where key = 'order_stale_price_days'"));
+
 beforeAll(async () => {
   await resetDb();
+  // These tests check orders today against prices dated 2025; the stale-price warning has its own test.
+  await query("update parameter set value = '0' where key = 'order_stale_price_days'");
   const base = await seedBasics();
   alpha = base.equity;
   await query("insert into price (security_id, date, close, source) values ($1, '2025-01-01', 100, 'manual')", [alpha.id]);
@@ -57,8 +61,10 @@ describe('pre-trade checks: cash', () => {
     expect(batch[0].batch_id).not.toBeNull();
     expect(batch[1].batch_id).toBe(batch[0].batch_id);
     expect(errorsOf(batch[0])).toEqual([]);
-    expect(batch[0].check_result.warnings).toMatchObject([{ code: 'cash_depends_on_sells' }]);
-    expect(warningsOf(batch[0])).toEqual(['Cash covers this buy only once open sell orders are executed: 80,200.00 is needed and 79,975.00 is available now']);
+    // The buy also repeats an open buy of the account and faces the sale in the same batch; both are pointed out.
+    expect(batch[0].check_result.warnings).toMatchObject([{ code: 'cash_depends_on_sells' }, { code: 'duplicate_order' }, { code: 'opposite_order' }]);
+    expect(warningsOf(batch[0])[0]).toBe('Cash covers this buy only once open sell orders are executed: 80,200.00 is needed and 79,975.00 is available now');
+    expect(warningsOf(batch[0])[2]).toBe(`This account also has an open sell order in Alpha Industries (order ${batch[1].id}); the two would trade against each other`);
     // even with the sale, another 100 does not fit: 90,000 - 10,025 - 80,200 = -225, plus 4,987.50 expected = 4,762.50 < 10,025
     const [third] = await make([{ account_id: a.id, security_id: alpha.id, side: 'buy', quantity: 100 }]);
     expect(errorsOf(third)).toEqual(['This buy needs 10,025.00 including estimated charges; -225.00 is available after other open buy orders, and 4,987.50 more is expected from open sell orders']);
@@ -248,7 +254,7 @@ describe('blocks, deals and allocation', () => {
     expect(preview.body.allocations.map((a) => [a.account_code, a.quantity, a.brokerage, a.taxes, a.other_charges])).toEqual([
       [d1.code, '51.000000', '5.0546', '1.6814', '0.5050'], [d2.code, '25.000000', '2.4777', '0.8243', '0.2475'], [d3.code, '25.000000', '2.4777', '0.8243', '0.2475'],
     ]);
-    expect(preview.body.totals).toEqual({ quantity: '101.000000', gross_amount: '10302.0000', brokerage: '10.0100', taxes: '3.3300', other_charges: '1.0000' });
+    expect(preview.body.totals).toEqual({ quantity: '101.000000', gross_amount: '10302.0000', brokerage: '10.0100', taxes: '3.3300', other_charges: '1.0000', accrued_interest: '0.0000' });
     expect((await query('select count(*)::int as n from deal_allocation where deal_id = $1', [deal1.id])).rows[0].n).toBe(0); // a preview saves nothing
     const saved = await dealer.post(`/api/orders/deals/${deal1.id}/allocate`);
     expect(saved.body.deal.status).toBe('allocated');
@@ -379,6 +385,9 @@ describe('systematic plans', () => {
     // weekly from Monday 3 Feb, ending on the 5th: exactly one run
     stp = (await post({ kind: 'stp', security_id: liquid.id, target_security_id: fund.id, amount: '2000', frequency: 'weekly', start_date: '2025-02-03', end_date: '2025-02-05' })).body;
     expect(stp).toMatchObject({ next_run_date: '2025-02-03', day_of_month: null });
+    // A plan is named by what it does, for whom and in which fund, not by a stored code and a row number.
+    const names = (await admin.get('/api/systematic-plans', { lookup: 1 })).body;
+    expect((names.rows ?? names).map((r) => r.label).sort()).toEqual([`SIP, ${p.code}, Sample Growth Fund`, `STP, ${p.code}, Sample Liquid Fund`]);
     const moved = await admin.put(`/api/systematic-plans/${sip.id}`, { day_of_month: 8 }); // 8 Feb 2025 is a Saturday
     expect(moved.body.next_run_date).toBe('2025-02-10');
     expect((await admin.put(`/api/systematic-plans/${sip.id}`, { day_of_month: 5 })).body.next_run_date).toBe('2025-02-05');

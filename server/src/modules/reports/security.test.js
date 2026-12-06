@@ -323,7 +323,8 @@ describe('schedules', () => {
     await makeDue(created.body.id);
     const out = await admin.post('/api/report-schedules/run-due');
     const entry = out.body.runs.find((r) => r.schedule_id === created.body.id);
-    expect(entry.status).toBe('failed');
+    // an unexpected failure is tried again later (see retryPlan); what it shows is still our own message
+    expect(entry.status).toBe('retrying');
     expect(JSON.stringify(entry)).not.toContain('table_that_is_not_there_xyz');
     const stored = (await query('select error from report_run where report_schedule_id = $1', [created.body.id])).rows[0];
     expect(stored.error).not.toContain('table_that_is_not_there_xyz');

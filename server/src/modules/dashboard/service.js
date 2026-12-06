@@ -8,6 +8,7 @@ import { coverageSchema, resolveAccounts, scopeLabel } from '../../lib/coverage.
 import { allResources, scopeCondition } from '../../lib/crud.js';
 import { addDays, addMonths, fyStart, isDate, monthEnd, monthStart, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
+import { pendingRequestCount } from '../../lib/secondApproval.js';
 import { loadHolidays, previousBusinessDay } from '../alerts/calendar.js';
 import { findStalePrices } from '../securities/prices.js';
 import { valuationAsOf } from '../valuation/service.js';
@@ -99,6 +100,8 @@ const FLOW_FROM = `
   from capital_flow cf left join txn ft on ft.id = cf.txn_id
   where cf.account_id = any($1) and (ft.id is null or ft.status = 'posted')`;
 
+const ACTION_REQUESTS = 'action-requests';
+
 async function pendingApprovals(ctx) {
   // The same per-client rules as the records themselves (lib/crud.js): a user limited to some clients counts only
   // what they could open; masters that are firm-wide reference data are counted for everyone.
@@ -111,6 +114,10 @@ async function pendingApprovals(ctx) {
       `select count(*)::int as n from ${def.table} t where t.approval_status = 'pending'${def.baseWhere ? ` and ${def.baseWhere}` : ''}${scoped ? ` and ${scoped}` : ''}`, params);
     if (n) out.push({ resource: def.name, label: def.labelPlural || `${def.label}s`, count: n });
   }
+  // Actions waiting for a second approver (lib/secondApproval.js): the same count as the approvals inbox and the
+  // sidebar (GET /api/approvals/summary), so the three never disagree.
+  const requests = await pendingRequestCount(ctx.db, ctx.user);
+  if (requests) out.push({ resource: ACTION_REQUESTS, label: 'Actions waiting for a second approver', count: requests });
   return out;
 }
 
@@ -396,7 +403,8 @@ export async function attention(ctx) {
   const hasTable = ctx.tableExists ?? ((table) => exists(db, table));
   // Corporate actions waiting for a checker are shown once, under their own kind and screen (see FOREIGN_ITEMS).
   for (const a of approvals) {
-    if (a.resource !== 'corporate-actions') push(`approval:${a.resource}`, a.count, `${a.label} awaiting approval`, '/approvals');
+    if (a.resource === ACTION_REQUESTS) push(`approval:${a.resource}`, a.count, plural(a.count, 'Action waiting for a second approver', a.label), '/approvals');
+    else if (a.resource !== 'corporate-actions') push(`approval:${a.resource}`, a.count, `${a.label} awaiting approval`, '/approvals');
   }
 
   const negative = core.accounts.filter((a) => D(a.cash).lt(0));

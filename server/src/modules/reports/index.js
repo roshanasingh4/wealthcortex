@@ -228,6 +228,17 @@ export default {
       res.json(await runDueSchedules(req.db, new Date(), req.user));
     }));
     router.get('/report-schedules/:id', reads, asyncHandler(async (req, res) => res.json(await loadSchedule(req.db, req.params.id, req.user))));
+    // What the schedule has produced, newest first: one row per file or failed attempt, without the file bytes.
+    router.get('/report-schedules/:id/runs', reads, asyncHandler(async (req, res) => {
+      const schedule = await loadSchedule(req.db, req.params.id, req.user);
+      const rows = await many(req.db, `
+        select r.id, r.code, r.title, r.status, r.format, r.file_name, r.file_size, r.row_count, r.coverage_label, r.error, r.started_at, r.finished_at, r.duration_ms
+        from report_run r where r.report_schedule_id = $1 order by r.started_at desc, r.id desc limit 200`, [schedule.id]);
+      res.json({
+        schedule_id: schedule.id, attempts: schedule.attempts, last_status: schedule.last_status, next_run_at: schedule.next_run_at, rows,
+        totals: { done: rows.filter((r) => r.status === 'done').length, failed: rows.filter((r) => r.status === 'failed').length },
+      });
+    }));
     router.post('/report-schedules', requireRole(...SCHEDULE_ROLES), asyncHandler(async (req, res) => {
       const row = await checkSchedule(req.db, req.body, req.user);
       const id = await withTx(async (tx) => {

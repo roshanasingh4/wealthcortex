@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChartLine, ChevronRight, CirclePlay, Clock, CornerDownLeft, Crosshair, FilePlus2, FileText, Keyboard, Plus, Search, SearchX, SunMoon, Upload, User, Users, UsersRound, Wallet } from 'lucide-react';
+import { ChartLine, ChevronRight, CirclePlay, Clock, CornerDownLeft, Crosshair, FilePlus2, FileText, Keyboard, Plus, Search, SearchX, ShieldCheck, SunMoon, Upload, User, Users, UsersRound, Wallet } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { scopeKind, useCoverage } from '../lib/coverage.jsx';
 import { humanize } from '../lib/format.js';
@@ -191,6 +191,7 @@ function CommandMenu({ onClose }) {
       { id: 'action:report', kind: 'action', label: 'Run a report', to: '/reports', icon: FileText, keywords: 'statement export pdf' },
       { id: 'action:add-client', kind: 'action', label: 'Add client', to: '/clients', icon: Plus, keywords: 'new family owner account' },
       { id: 'action:add-security', kind: 'action', label: 'New security', to: '/securities/new', icon: ChartLine, keywords: 'new share bond fund instrument' },
+      { id: 'action:account-security', kind: 'action', label: 'Account security', hint: 'Two-step sign-in and signed-in devices', to: '/account/security', icon: ShieldCheck, keywords: 'two-step sign-in mfa 2fa authenticator recovery codes sessions devices sign out' },
       { id: 'action:shortcuts', kind: 'action', label: 'Keyboard shortcuts', icon: Keyboard, keywords: 'keys hotkeys help', run: openShortcuts },
       { id: 'action:theme', kind: 'action', label: 'Toggle theme', hint: resolved === 'dark' ? 'Switch to light' : 'Switch to dark', icon: SunMoon, keywords: 'dark light mode appearance', run: toggleTheme, keepOpen: true },
     ],

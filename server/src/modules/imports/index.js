@@ -8,7 +8,7 @@ import { registerReport } from '../../lib/reports.js';
 import { downloadHeaders } from '../../lib/safeCell.js';
 import { registerActionKind, secondApprovalRequired, submitAction } from '../../lib/secondApproval.js';
 import {
-  approveBatch, createBatch, deleteBatch, deleteMapping, errorsCsv, getBatch, inspectFile, listBatches, listMappings, listRows, listTemplates,
+  approveBatch, createBatch, deleteBatch, deleteMapping, errorsCsv, getBatch, inspectFile, listBatches, listMappings, listMappingVersions, listRows, listTemplates,
   postBatch, rejectBatch, revalidateBatch, sampleCsv, saveMapping, submitBatch, syncTemplates, updateMapping, updateRow,
 } from './service.js';
 import './templates/index.js';
@@ -147,6 +147,8 @@ export default {
     const whole = requireUnrestricted;
 
     router.get('/imports/mappings', whole, asyncHandler(async (req, res) => res.json(await listMappings(req.db, typeof req.query.template_code === 'string' ? req.query.template_code : null))));
+    // Every version a saved mapping has had, and how many batches were loaded with each.
+    router.get('/imports/mappings/:id/versions', whole, asyncHandler(async (req, res) => res.json(await listMappingVersions(req.db, req.params.id))));
     const mappingBody = (body) => ({ template_code: body?.template_code, name: body?.name, mapping: body?.mapping });
     router.post('/imports/mappings', requireRole(...WRITE), whole, asyncHandler(async (req, res) => {
       res.status(201).json(await withTx((tx) => saveMapping(tx, mappingBody(req.body), req.user)));

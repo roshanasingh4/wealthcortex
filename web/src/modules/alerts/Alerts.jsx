@@ -4,9 +4,9 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { usePermission } from '../../lib/permissions.js';
-import { formatDate } from '../../lib/format.js';
-import { Archive, Bell, BellOff, BellRing, CalendarDays, ChartLine, ChartPie, Check, CheckCheck, History as History_, Inbox, RefreshCw, UserRound, Wallet } from 'lucide-react';
-import { Avatar, Button, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, IconButton, LinkButton, PageHeader, Pagination, SegmentedControl, Skeleton, StatusBadge, Tabs, Textarea, cx, useToast } from '../../ui';
+import { formatDate, today } from '../../lib/format.js';
+import { AlarmClock, AlarmClockOff, Archive, Bell, BellOff, BellRing, CalendarDays, ChartLine, ChartPie, Check, CheckCheck, History as History_, Inbox, RefreshCw, UserRound, Wallet } from 'lucide-react';
+import { Avatar, Banner, Button, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, IconButton, LinkButton, PageHeader, Pagination, SegmentedControl, Skeleton, StatusBadge, Tabs, Textarea, cx, useToast } from '../../ui';
 import { relativeDay } from '../admin/relativeTime.js';
 import { KINDS } from './sentence.js';
 import './alerts.css';
@@ -107,7 +107,58 @@ function DecideDialog({ target, onClose }) {
   );
 }
 
-function AlertRow({ event, canWrite, selected, onSelect, onDecide }) {
+function addDays(date, n) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Put an open alert aside until a date. It stays open and comes back by itself. */
+function SnoozeDialog({ event, onClose }) {
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const now = today();
+  const [until, setUntil] = useState(addDays(now, 7));
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const snooze = useMutation({
+    mutationFn: () => api.post(`/alerts/${event.id}/snooze`, { until, note: note.trim() || null }),
+    onSuccess: () => {
+      toast.success(`Alert snoozed until ${formatDate(until)}`);
+      queryClient.invalidateQueries({ queryKey: ['alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      onClose();
+    },
+    onError: (err) => setError(errorMessage(err)),
+  });
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Snooze alert"
+      size="md"
+      footer={(
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={snooze.isPending} disabled={!until || until <= now} onClick={() => { setError(''); snooze.mutate(); }}>Snooze alert</Button>
+        </>
+      )}
+    >
+      <div className="stack">
+        <p>{event.message}</p>
+        <p className="alerts-quiet">A snoozed alert stays open but leaves this list and is not escalated. It comes back on the date you choose.</p>
+        <Field label="Snooze until" required error={error} help="A date after today, at most a year away.">
+          <DateInput value={until} min={addDays(now, 1)} max={addDays(now, 366)} onChange={setUntil} />
+        </Field>
+        <Field label="Note" optional help="Why it can wait.">
+          <Textarea rows={2} value={note} onChange={setNote} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+function AlertRow({ event, canWrite, selected, onSelect, onDecide, onSnooze, onWake }) {
   const open = event.status === 'open';
   return (
     <li className={cx('alerts-row', selected && 'is-selected', !open && 'is-seen')}>
@@ -122,6 +173,8 @@ function AlertRow({ event, canWrite, selected, onSelect, onDecide }) {
         <span className="alerts-row__meta">
           <Subject event={event} />
           {!open ? <StatusBadge status="acknowledged" /> : null}
+          {event.snoozed ? <StatusBadge status="snoozed" tone="neutral" label={`Snoozed until ${formatDate(event.snoozed_until)}`} /> : null}
+          {event.escalated_at && open ? <StatusBadge status="escalated" tone="negative" label={`Escalated to ${String(event.escalated_to_role || 'a role').replace(/_/g, ' ')}`} /> : null}
         </span>
       </span>
       <span className="alerts-row__end">
@@ -129,6 +182,8 @@ function AlertRow({ event, canWrite, selected, onSelect, onDecide }) {
         {canWrite ? (
           <span className="alerts-row__actions">
             {open ? <IconButton size="sm" icon={Check} label={`Acknowledge: ${event.message}`} onClick={() => onDecide({ action: 'acknowledge', events: [event] })} /> : null}
+            {open && !event.snoozed ? <IconButton size="sm" icon={AlarmClock} label={`Snooze: ${event.message}`} onClick={() => onSnooze(event)} /> : null}
+            {event.snoozed ? <IconButton size="sm" icon={AlarmClockOff} label={`Bring back: ${event.message}`} onClick={() => onWake(event)} /> : null}
             <IconButton size="sm" icon={Archive} label={`Close: ${event.message}`} onClick={() => onDecide({ action: 'close', events: [event] })} />
           </span>
         ) : null}
@@ -154,12 +209,25 @@ function InboxSkeleton() {
   );
 }
 
-function OpenAlerts({ canWrite, summary }) {
+function OpenAlerts({ canWrite, summary, snoozed = false }) {
+  const toast = useToast();
+  const queryClient = useQueryClient();
   const [kind, setKind] = useState('');
   const [deciding, setDeciding] = useState(null);
+  const [snoozing, setSnoozing] = useState(null);
   const [selected, setSelected] = useState([]);
-  const params = { status: 'open,acknowledged', kind, pageSize: 500 };
+  // Snoozed alerts are open alerts put aside until a date: they have their own tab and are left out of this one.
+  const params = snoozed ? { status: 'open', snoozed: '1', kind, pageSize: 500 } : { status: 'open,acknowledged', snoozed: '0', kind, pageSize: 500 };
   const alerts = useQuery({ queryKey: ['alerts', 'open', params], queryFn: () => api.get('/alerts', params) });
+  const wake = useMutation({
+    mutationFn: (event) => api.post(`/alerts/${event.id}/unsnooze`, {}),
+    onSuccess: () => {
+      toast.success('Alert is back in the open list');
+      queryClient.invalidateQueries({ queryKey: ['alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
   const rows = alerts.data?.rows;
   const groups = useMemo(() => groupByRule(rows || []), [rows]);
 
@@ -167,7 +235,7 @@ function OpenAlerts({ canWrite, summary }) {
   const picked = (rows || []).filter((r) => selected.includes(r.id));
   const pickedOpen = picked.filter((r) => r.status === 'open');
   const toggle = (id) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
-  const byKind = summary?.by_kind || {};
+  const byKind = snoozed ? {} : summary?.by_kind || {};
   const kinds = [{ value: '', label: 'All' }, ...KINDS.map((k) => ({ value: k.value, label: byKind[k.value] ? <>{k.label}<span className="alerts-kindcount">{byKind[k.value]}</span></> : k.label, icon: kindIcon(k.value) }))];
 
   return (
@@ -180,8 +248,8 @@ function OpenAlerts({ canWrite, summary }) {
       {alerts.data && !groups.length ? (
         <EmptyState
           icon={BellOff}
-          title="No alerts are open"
-          description={kind ? 'No rule of this kind has an alert waiting. Choose another kind to see the rest.' : 'Alerts appear here when a rule fires during daily processing. Set up what to watch for under Alert rules.'}
+          title={snoozed ? 'No alerts are snoozed' : 'No alerts are open'}
+          description={snoozed ? 'An alert you snooze waits here until its date, then returns to the open list.' : kind ? 'No rule of this kind has an alert waiting. Choose another kind to see the rest.' : 'Alerts appear here when a rule fires during daily processing. Set up what to watch for under Alert rules.'}
           action={<LinkButton to="/alerts/rules">Open alert rules</LinkButton>}
         />
       ) : null}
@@ -208,7 +276,7 @@ function OpenAlerts({ canWrite, summary }) {
               </div>
               <ul>
                 {group.rows.map((event) => (
-                  <AlertRow key={event.id} event={event} canWrite={canWrite} selected={selected.includes(event.id)} onSelect={toggle} onDecide={setDeciding} />
+                  <AlertRow key={event.id} event={event} canWrite={canWrite} selected={selected.includes(event.id)} onSelect={toggle} onDecide={setDeciding} onSnooze={setSnoozing} onWake={(e) => wake.mutate(e)} />
                 ))}
               </ul>
             </section>
@@ -225,6 +293,7 @@ function OpenAlerts({ canWrite, summary }) {
         </div>
       ) : null}
       {deciding ? <DecideDialog target={deciding} onClose={() => setDeciding(null)} /> : null}
+      {snoozing ? <SnoozeDialog event={snoozing} onClose={() => setSnoozing(null)} /> : null}
     </>
   );
 }
@@ -331,9 +400,14 @@ export function Alerts() {
           </>
         }
       >
-        <Tabs label="Alerts" value={tab} onChange={setTab} tabs={[{ id: 'open', label: 'Open', count: live, icon: Inbox }, { id: 'history', label: 'History', icon: History_ }]} />
+        <Tabs label="Alerts" value={tab} onChange={setTab} tabs={[{ id: 'open', label: 'Open', count: live, icon: Inbox }, { id: 'snoozed', label: 'Snoozed', count: summary.data?.snoozed || undefined, icon: AlarmClock }, { id: 'history', label: 'History', icon: History_ }]} />
       </PageHeader>
-      {tab === 'open' ? <OpenAlerts canWrite={canWrite} summary={summary.data} /> : <History />}
+      {summary.data?.escalated && tab === 'open' ? (
+        <Banner tone="warning" title={summary.data.escalated === 1 ? '1 alert has been escalated' : `${summary.data.escalated} alerts have been escalated`}>
+          Nobody acknowledged {summary.data.escalated === 1 ? 'it' : 'them'} in the time the rule allows. Acknowledge or close {summary.data.escalated === 1 ? 'it' : 'them'} below.
+        </Banner>
+      ) : null}
+      {tab === 'history' ? <History /> : <OpenAlerts key={tab} canWrite={canWrite} summary={summary.data} snoozed={tab === 'snoozed'} />}
     </>
   );
 }

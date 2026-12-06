@@ -1,11 +1,12 @@
 // Income and gains reports.
 
 import { many } from '../../../db.js';
-import { addDays } from '../../../lib/dates.js';
+import { daysBetween } from '../../../lib/dates.js';
 import { D } from '../../../lib/money.js';
 import { registerReport } from '../../../lib/reports.js';
 import { expenses, income, openLots, realizedGains } from '../../accounting/books.js';
-import { termThresholds } from '../../transactions/service.js';
+import { holdingRule, longTermOn } from '../../transactions/engine.js';
+import { HOLDING_COLS, termThresholds } from '../../transactions/service.js';
 import { AS_OF, asOfLine, col, f4, FROM_FY, groupBy, humanize, periodLine, signed, sumBy, TO } from './util.js';
 
 registerReport({
@@ -148,13 +149,15 @@ registerReport({
     const lots = (await openLots(db, accountIds, params.as_of)).rows.filter((l) => l.term === 'short' && l.side !== 'short');
     const thresholds = await termThresholds(db);
     const securityIds = [...new Set(lots.map((l) => l.security_id))];
-    const equity = new Set((await many(db, `
-      select s.id from security s join security_subtype ss on ss.id = s.security_subtype_id where s.id = any($1) and ss.equity_oriented`, [securityIds])).map((r) => r.id));
+    const rules = new Map((await many(db, `
+      select s.id, ${HOLDING_COLS} from security s left join security_subtype ss on ss.id = s.security_subtype_id where s.id = any($1)`, [securityIds]))
+      .map((r) => [r.id, holdingRule(r, thresholds)]));
+    const months = (days) => (days % 365 === 0 ? `${(days / 365) * 12} months` : `${days} days`);
     const rows = lots.map((l) => {
-      // Long term once days held exceed the threshold, so the first long-term day is acquisition + threshold + 1.
-      const threshold = equity.has(l.security_id) ? thresholds.equity : thresholds.other;
-      return { ...l, long_term_on: addDays(l.acquired_date, threshold + 1), days_left: threshold + 1 - l.holding_days };
-    }).filter((l) => l.days_left > 0 && l.days_left <= params.days)
+      // The first long-term date comes from the shared holding-period rule; a security that is never long term has none.
+      const on = longTermOn(l.acquired_date, rules.get(l.security_id));
+      return { ...l, long_term_on: on, days_left: on ? daysBetween(params.as_of, on) : null };
+    }).filter((l) => l.days_left !== null && l.days_left > 0 && l.days_left <= params.days)
       .sort((a, b) => a.days_left - b.days_left || a.account_code.localeCompare(b.account_code) || a.security_name.localeCompare(b.security_name));
     const bySecurity = groupBy(rows, (r) => r.security_id).size;
     return {
@@ -165,7 +168,7 @@ registerReport({
         col('long_term_on', 'Long term on', 'date'), col('days_left', 'Days left', 'integer')],
       rows,
       totals: { security_name: `${rows.length} lot${rows.length === 1 ? '' : 's'} in ${bySecurity} securit${bySecurity === 1 ? 'y' : 'ies'}`, cost: f4(sumBy(rows, 'cost')), market_value: f4(sumBy(rows, 'market_value')), unrealized_gain: f4(sumBy(rows, 'unrealized_gain')) },
-      notes: [`Equity-oriented securities are long term after ${thresholds.equity} days; everything else after ${thresholds.other} days.`],
+      notes: [`Long term after ${months(thresholds.equity)} for equity and equity-oriented funds, ${months(thresholds.listed)} for other listed securities and ${months(thresholds.other)} for everything else. Securities that are never long term (${thresholds.specifiedFundFrom ? `debt fund units bought from ${thresholds.specifiedFundFrom}, ` : ''}market linked debentures${thresholds.unlistedDebtAlwaysShort ? ', unlisted bonds' : ''}) are left out.`],
     };
   },
 });

@@ -6,7 +6,7 @@ const names = (kind, values = {}) => fieldsFor(kind, { fraction_handling: 'drop'
 describe('fields by kind', () => {
   it('every kind has its own set of fields', () => {
     for (const { value } of KINDS) expect(fieldsFor(value, {}).length).toBeGreaterThan(0);
-    expect(names('dividend')).toEqual(['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate', 'taxable']);
+    expect(names('dividend')).toEqual(['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate', 'tds_threshold', 'tds_rate_non_resident', 'taxable']);
     expect(names('bonus')).toEqual(['ex_date', 'record_date', 'effective_date', 'ratio_new', 'ratio_old', 'fraction_handling']);
     expect(names('rights')).toEqual(['ex_date', 'record_date', 'ratio_new', 'ratio_old']);
     expect(names('name_change')).toEqual(['effective_date', 'new_name', 'new_code', 'new_isin']);

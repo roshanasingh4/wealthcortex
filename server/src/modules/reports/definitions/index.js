@@ -5,3 +5,6 @@ import './income.js';
 import './fixedIncome.js';
 import './management.js';
 import './operations.js';
+import './statements.js';
+import './exposure.js';
+import './ledger.js';

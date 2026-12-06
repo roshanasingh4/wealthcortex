@@ -102,6 +102,34 @@ describe('transactions', () => {
 });
 
 describe('opening balances', () => {
+  it('carries transaction tax, stamp duty and GST as parts of the taxes on a trade', async () => {
+    const account = await makeAccount({ name: 'Levies account' });
+    await postTxn({ account_id: account.id, type: 'DEPOSIT', trade_date: '2024-05-02', gross_amount: '100000' });
+    // Row 2: no total, so taxes = 10 + 1.50 + 3.60 = 15.10. Row 3: total 20 covers the parts (17), 3 is other levies.
+    // Row 4: total 5 is less than the parts (6), refused. Row 5: a negative part, refused.
+    const up = await uploadBatch(ops, 'transactions', csvOf([
+      ['Account', 'Type', 'Security', 'Trade date', 'Qty', 'Rate', 'Brokerage', 'Taxes', 'STT', 'Stamp duty', 'GST', 'Reference'],
+      [account.code, 'BUY', sec, '2024-05-06', '10', '100', '20', '', '10', '1.50', '3.60', 'LV-1'],
+      [account.code, 'BUY', sec, '2024-05-07', '10', '100', '0', '20', '12', '5', '', 'LV-2'],
+      [account.code, 'BUY', sec, '2024-05-08', '10', '100', '0', '5', '4', '2', '', 'LV-3'],
+      [account.code, 'BUY', sec, '2024-05-08', '10', '100', '0', '', '-1', '', '', 'LV-4'],
+    ]));
+    expect(up.status).toBe(201);
+    expect(up.body.mapping).toMatchObject({ STT: 'stt', 'Stamp duty': 'stamp_duty', GST: 'gst', Taxes: 'taxes' });
+    expect(problems(await rowsOf(ops, up.body.id))).toEqual([
+      [4, 'taxes: Less than the transaction tax, stamp duty and GST on this row (6.00). Leave it empty to use their sum'],
+      [5, 'stt: Cannot be negative'],
+    ]);
+    for (const [who, step] of [[ops, 'submit'], [checker, 'approve']]) expect((await who.post(`/api/imports/batches/${up.body.id}/${step}`)).status).toBe(200);
+    const post = await ops.post(`/api/imports/batches/${up.body.id}/post`);
+    expect(post.body).toMatchObject({ status: 'posted', posted_rows: 2, error_rows: 2 });
+    const { rows } = await query("select external_ref, taxes, stt, stamp_duty, gst, net_amount from txn where account_id = $1 and external_ref like 'LV-%' order by external_ref", [account.id]);
+    expect(rows).toEqual([
+      { external_ref: 'LV-1', taxes: '15.1000', stt: '10.0000', stamp_duty: '1.5000', gst: '3.6000', net_amount: '-1035.1000' },
+      { external_ref: 'LV-2', taxes: '20.0000', stt: '12.0000', stamp_duty: '5.0000', gst: '0.0000', net_amount: '-1020.0000' },
+    ]);
+  });
+
   it('brings holdings in at their original cost and date, and cash as capital', async () => {
     const account = await makeAccount({ name: 'Transferred in' });
     const bond = await makeBond({ code: 'BOND30', maturity_date: '2030-03-31' });

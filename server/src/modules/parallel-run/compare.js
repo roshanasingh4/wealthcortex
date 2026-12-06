@@ -10,8 +10,8 @@ import { dayFraction, valuationBasis } from '../fees/calc.js';
 import { navPerUnit } from '../funds/calc.js';
 import { computeReturns } from '../performance/service.js';
 import { accruedInterest, DAY_COUNTS, lastCouponDate } from '../processing/accruals.js';
-import { replay } from '../transactions/engine.js';
-import { termThresholds } from '../transactions/service.js';
+import { holdingRule, replay } from '../transactions/engine.js';
+import { HOLDING_COLS, termThresholds } from '../transactions/service.js';
 import { valuationAsOf, valueSeries } from '../valuation/service.js';
 
 export const METRICS = {
@@ -117,7 +117,7 @@ export function singleMatch(txns, difference, valueOf, tol = '0.005') {
  * Replay one account + security up to a date under a lot method, optionally leaving charges out of cost.
  * @returns { cost: Decimal (open lots), lots: n, closures: [...] } or null when the replay is not possible
  */
-export function replayPair(txns, asOf, method, { without = null, longTermDays = 365 } = {}) {
+export function replayPair(txns, asOf, method, { without = null, longTermDays = 365, rule = null } = {}) {
   const rows = txns.filter((t) => t.trade_date <= asOf && (t.lot_action !== 'none' || t.income_kind === 'interest')).map((t) => {
     if (!without) return t;
     const strip = { ...t };
@@ -126,7 +126,7 @@ export function replayPair(txns, asOf, method, { without = null, longTermDays = 
     return strip;
   });
   try {
-    const { state, steps } = replay(rows, { lotMethod: method, longTermDays });
+    const { state, steps } = replay(rows, { lotMethod: method, longTermDays, holdingRule: rule ?? undefined });
     const open = state.lots.filter((l) => l.quantity_remaining.gt(0));
     return { cost: sum(open, (l) => (l.side === 'short' ? l.cost_remaining.neg() : l.cost_remaining)), lots: open.length, closures: steps.flatMap((s) => s.closures) };
   } catch {
@@ -287,7 +287,7 @@ export async function compareBook(ws, run, files, book) {
   const txnsOfPair = (id, sid) => allTxns.filter((t) => t.account_id === id && t.security_id === sid);
   const prices = await many(ws, 'select security_id, date, close from price order by date');
   const securityRows = new Map((await many(ws, `
-    select s.id, s.name, s.face_value, s.coupon_rate, s.coupon_frequency, s.day_count, s.issue_date, s.maturity_date, st.family, coalesce(ss.equity_oriented, false) as equity_oriented
+    select s.id, s.name, s.face_value, s.coupon_rate, s.coupon_frequency, s.day_count, s.issue_date, s.maturity_date, st.family, ${HOLDING_COLS}
     from security s join security_type st on st.id = s.security_type_id left join security_subtype ss on ss.id = s.security_subtype_id`)).map((s) => [s.id, s]));
   const thresholds = await termThresholds(ws);
   const rejectedFor = (account, securityName = null) => book.issues.filter((i) => i.severity === 'rejected' && i.account === account && (securityName === null || (i.security && String(i.security).trim().toLowerCase() === String(securityName).trim().toLowerCase())));
@@ -436,8 +436,11 @@ export async function compareBook(ws, run, files, book) {
         let total = ZERO; let short = ZERO; let long = ZERO;
         for (const sid of pairs) {
           const s = securityRows.get(sid);
-          const days = opts.thresholdFor ? opts.thresholdFor(s) : (s.equity_oriented ? thresholds.equity : thresholds.other);
-          const alt = replayPair(txnsOfPair(accountId, sid), g.to, method, { without: opts.without ?? null, longTermDays: days });
+          // A rule being tried overrides the security's own; otherwise the same rule the books were kept under.
+          const own = holdingRule(s, thresholds);
+          const days = opts.thresholdFor ? opts.thresholdFor(s) : (own.days ?? Infinity);
+          const term = opts.thresholdFor ? { longTermDays: days } : { rule: own };
+          const alt = replayPair(txnsOfPair(accountId, sid), g.to, method, { without: opts.without ?? null, ...term });
           if (!alt) return null;
           for (const c of alt.closures.filter((x) => x.close_date >= g.from && x.close_date <= g.to)) {
             total = total.plus(c.gain);
@@ -482,9 +485,9 @@ export async function compareBook(ws, run, files, book) {
           ['36 months for securities that are not equity oriented', { thresholdFor: (s) => (s.equity_oriented ? thresholds.equity : 1095) }],
         ];
         for (const [text, opts] of tries) {
-          if (fits(gainUnder(run.lot_method, opts))) return { cause: 'holding_period_rule', detail: `The total gain agrees; the split agrees when the long-term test is ${text}. Here it is ${thresholds.equity / 365 * 12} months for equity-oriented securities and ${Math.round(thresholds.other / 365 * 12)} months for the rest.`, evidence: { rule_matching: text } };
+          if (fits(gainUnder(run.lot_method, opts))) return { cause: 'holding_period_rule', detail: `The total gain agrees; the split agrees when the long-term test is ${text}. Here it is ${thresholds.equity / 365 * 12} months for equity and equity-oriented funds, ${Math.round(thresholds.listed / 365 * 12)} months for other listed securities and ${Math.round(thresholds.other / 365 * 12)} months for the rest, with debt fund units, market linked debentures and unlisted bonds always short term.`, evidence: { rule_matching: text } };
         }
-        const near = mine.rows.filter((c) => { const t = securityRows.get(c.security_id)?.equity_oriented ? thresholds.equity : thresholds.other; return Math.abs(c.holding_days - t) <= 7; });
+        const near = mine.rows.filter((c) => { const t = holdingRule(securityRows.get(c.security_id) ?? {}, thresholds).days; return t !== null && Math.abs(c.holding_days - t) <= 7; });
         const nil = mine.rows.filter((c) => D(c.cost).isZero());
         if (nil.length) return { cause: 'holding_period_rule', detail: `The total gain agrees but the split does not. ${nil.length} of the lots sold have nil cost (bonus or split units): the reference may date them from the original purchase, where this run dates them as loaded.`, evidence: { closure_ids: nil.map((c) => c.closure_id) } };
         if (near.length) return { cause: 'holding_period_rule', detail: `The total gain agrees but the split does not. ${near.length} of the lots sold were held within a week of the long-term threshold (for example ${near[0].security_name}: bought ${near[0].buy_date}, sold ${near[0].sell_date}, ${near[0].holding_days} days).`, evidence: { closure_ids: near.map((c) => c.closure_id) } };

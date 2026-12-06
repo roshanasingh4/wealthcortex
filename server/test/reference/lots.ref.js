@@ -7,6 +7,10 @@
 // - Cost of a purchase = consideration + brokerage + taxes + other charges (cost of acquisition
 //   includes expenditure incurred wholly and exclusively in connection with it; sale expenses
 //   reduce the full value of consideration: Income-tax Act 1961, s.48).
+// - Securities transaction tax charged to expense (`stt` on an event, already inside `charges`): it is paid like
+//   every other charge but is neither cost of acquisition nor an expense of transfer (s.48, fifth proviso: no
+//   deduction for securities transaction tax in computing capital gains). So a purchase costs
+//   gross + charges - stt, and a sale's proceeds for gain are gross - charges + stt.
 // - FIFO: the earliest acquired units are sold first (the rule for dematerialised holdings,
 //   s.45(2A) read with CBDT Circular 768 of 24 June 1998). LIFO, highest cost and average cost
 //   are management-reporting methods with no tax standing in India.
@@ -85,7 +89,8 @@ export function isLongTermByMonths(acquired, sold, months) {
 
 /**
  * Replay buys and sells of one security.
- * @param events [{ id, kind: 'buy' | 'sell', date, acquired?, quantity, gross, charges }] in posting order (date, id); decimal strings
+ * @param events [{ id, kind: 'buy' | 'sell', date, acquired?, quantity, gross, charges, stt? }] in posting order (date, id); decimal strings.
+ *               `stt` is the part of `charges` that is transaction tax charged to expense (left out of cost and gain)
  * @param method 'fifo' | 'lifo' | 'highest_cost' | 'average'
  * @param months long-term threshold in months
  * @returns { lots: [{ id, acquired, open, quantity, cost }], closures: [{ sell, lot, quantity, cost, proceeds, gain, days, term }] } (strings)
@@ -95,12 +100,12 @@ export function replayReference(events, method = 'fifo', months = 12) {
   const closures = [];
   for (const e of events) {
     if (e.kind === 'buy') {
-      const cost = money(e.gross) + money(e.charges ?? '0');
+      const cost = money(e.gross) + money(e.charges ?? '0') - money(e.stt ?? '0');
       lots.push({ id: e.id, acquired: e.acquired ?? e.date, open: e.date, q: qty(e.quantity), c: e.cost !== undefined ? money(e.cost) : cost });
       continue;
     }
     const selling = qty(e.quantity);
-    const net = money(e.gross) - money(e.charges ?? '0');
+    const net = money(e.gross) - money(e.charges ?? '0') + money(e.stt ?? '0');
     const open = lots.filter((l) => l.q > 0n);
     // oldest first: acquisition date, then opening date, then the opening transaction
     open.sort((a, b) => (a.acquired < b.acquired ? -1 : a.acquired > b.acquired ? 1 : a.open < b.open ? -1 : a.open > b.open ? 1 : a.id - b.id));

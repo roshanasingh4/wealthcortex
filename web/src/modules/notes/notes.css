@@ -326,3 +326,29 @@ a.notes-task__entity:hover {
 .notes-dialog__delete {
   margin-right: auto;
 }
+
+/* History of a task, in its dialog */
+.notes-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.notes-history li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.notes-history__when {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}

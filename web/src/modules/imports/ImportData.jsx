@@ -239,10 +239,13 @@ function MappingStep({ template, inspected, file, onBack, stepper }) {
 
   const load = useMutation({
     mutationFn: async () => {
-      if (saveName.trim()) await api.post('/imports/mappings', { template_code: template.code, name: saveName.trim(), mapping });
+      // The batch records which saved mapping, and which version of it, the file was loaded with.
+      let mappingId = savedId;
+      if (saveName.trim()) mappingId = (await api.post('/imports/mappings', { template_code: template.code, name: saveName.trim(), mapping }))?.id ?? savedId;
       const form = new FormData();
       form.append('template_code', template.code);
       form.append('mapping', JSON.stringify(mapping));
+      if (mappingId) form.append('mapping_id', String(mappingId));
       if (force) form.append('options', JSON.stringify({ force: true }));
       form.append('file', file);
       return api.upload('/imports/batches', form);
@@ -303,7 +306,7 @@ function MappingStep({ template, inspected, file, onBack, stepper }) {
               value={savedId}
               onChange={applySaved}
               placeholder="Apply a saved mapping"
-              options={saved.data.map((m) => ({ value: String(m.id), label: m.name }))}
+              options={saved.data.map((m) => ({ value: String(m.id), label: m.version > 1 ? `${m.name} (version ${m.version})` : m.name }))}
             />
           ) : null}
           footer={unused.length ? `Not used from the file: ${unused.join(', ')}.` : undefined}

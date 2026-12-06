@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { getModuleNav, NAV_GROUPS } from './modules.js';
+import { ACTIONS } from '../lib/permissions.js';
+import { getModuleNav, getModuleRoutes, NAV_GROUPS } from './modules.js';
 import { activePath, buildNav } from './nav.js';
+import { hasNavIcon } from './navIcons.js';
 
 const flat = (groups) => groups.map((g) => [g.group, g.links.map((l) => l.label)]);
 
@@ -80,10 +82,18 @@ describe('the navigation the modules declare', () => {
     expect(new Set(nav.map((n) => n.label)).size).toBe(nav.length);
   });
 
+  it('gives every link an icon of its own and names only permissions that exist', () => {
+    // A page added without an icon gets its group's; add its path to PATH_ICONS in navIcons.js.
+    expect(nav.filter((item) => !hasNavIcon(item.path)).map((item) => item.path)).toEqual([]);
+    const named = [...nav, ...getModuleRoutes()].map((item) => item.permission).filter((permission) => typeof permission === 'string');
+    expect([...new Set(named)].filter((permission) => !ACTIONS[permission])).toEqual([]);
+    expect(ACTIONS['parallelRun.read']).toEqual({ roles: ['operations', 'checker', 'compliance'], firmWide: true });
+  });
+
   it('puts the everyday pages first in their groups', () => {
     const groups = Object.fromEntries(buildNav(nav, []).map((g) => [g.group, g.links.map((l) => l.label)]));
     expect(groups.Overview[0]).toBe('Home');
-    expect(groups.Transactions).toEqual(['New transaction', 'Transactions', 'Quick batch entry']);
+    expect(groups.Transactions).toEqual(['New transaction', 'Transactions', 'Quick batch entry', 'Transfer between accounts', 'Unsettled trades']);
     expect(groups.Clients[0]).toBe('Client directory');
     expect(groups.Securities.slice(0, 2)).toEqual(['Securities', 'Price entry']);
     expect(groups.Portfolio[0]).toBe('Holdings');

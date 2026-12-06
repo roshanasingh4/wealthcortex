@@ -5,6 +5,7 @@ import { Receipt } from 'lucide-react';
 import { api } from '../../lib/api.js';
 import { formatDate, formatQty } from '../../lib/format.js';
 import { Card, DataTable, ErrorState, KeyValue, LinkButton, MetricCard, MetricRow, SkeletonTable, SkeletonText, StatusBadge } from '../../ui';
+import { FeeExceptions } from './FeeExceptions.jsx';
 import { InvoiceDialog } from './Invoices.jsx';
 import { Rupees } from './LineDetail.jsx';
 import { FREQUENCIES, labelOf } from './util.js';
@@ -66,6 +67,7 @@ export function AccountFees({ accountId }) {
           empty={{ icon: Receipt, title: 'No invoices for this account yet', description: t ? 'Invoices appear after the next fee run.' : 'Assign a fee template first.', action: t ? null : <LinkButton to="/fees/assignments">Assign fee templates</LinkButton> }}
         />
       </Card>
+      <FeeExceptions accountId={accountId} />
       {openId ? <InvoiceDialog invoiceId={openId} onClose={() => { setOpenId(null); summary.refetch(); }} /> : null}
     </div>
   );

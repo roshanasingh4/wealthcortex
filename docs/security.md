@@ -139,7 +139,9 @@ Five actions that undo or move money cannot be done by one person:
   page ("Waiting for approval", with who asked, when and why) and in the approvals inbox.
 - If the object has changed so that the action is no longer possible when it is approved (the invoice was credited
   in full, the distribution was cancelled, a row can no longer be undone), nothing is done, the approver gets the
-  action's own 409 or 422 with an explanation, and the request is closed as `stale`.
+  action's own 409 or 422 with an explanation, and the request is closed as `stale`. When the refusal names what is
+  in the way (the rows of an import batch that cannot be undone), the approver sees that list on the page, in the
+  approvals inbox and on the batch, not only a passing message.
 - Per-client isolation: a request is visible, and can be decided, only by a user whose coverage holds every account
   of the object (the invoice's account, every account billed in the fee run, the fund account and every investor
   of the fund). Requests about import batches span the firm and are never shown to a user limited to some clients.
@@ -149,6 +151,11 @@ Five actions that undo or move money cannot be done by one person:
 - The parameter `second_approval_required` (General, boolean, default `true`) is the firm setting. Only an
   administrator can change a parameter and the change is audited. When it is `false` the five routes act at once,
   as they did before this control existed. Leave it `true`; there is no per-user or per-request way around it.
+  The Parameters screen asks for confirmation before turning it off, saying what will then be done by one person,
+  and keeps a warning beside the setting while it is off. That is advice in the web app; the server accepts the
+  change from an administrator either way and audits it.
+- The home page's count of pending approvals includes these requests, with the same number as the approvals inbox
+  and the sidebar.
 - The service functions (`issueCreditNote`, `cancelFeeRun`, `supersedeNav`, `deleteBatch`, `payDistribution`) do the
   work and do not ask for a second approver themselves; the control is in the routes. Server code that calls them
   directly (a new job, a new route) must go through `submitAction` instead.
@@ -226,15 +233,96 @@ Five actions that undo or move money cannot be done by one person:
   deny-all `Content-Security-Policy`, `Referrer-Policy: no-referrer`, and HSTS in production. CORS is closed unless
   `CORS_ORIGINS` lists an origin. Error responses never include stack traces or PostgreSQL message details.
 
+### Security posture for administrators (`modules/admin/posture.js`)
+
+`GET /api/admin/security-posture` (administrators only) returns, and Administration > Parameters shows in a
+read-only card: whether the second approver is on, the roles that must use two-step sign-in, whether single sign-on
+is configured, whether users who are not administrators may sign in with a password, whether a data key is set
+(false = the built-in development key is in use), and how many active users, and how many administrators among
+them, have no two-step sign-in. It returns no secret, key id or user name: only flags and counts. On a server in
+production mode the Parameters screen also advises, without blocking, against emptying `mfa_required_roles`.
+
 ### Feed files and outbound downloads (`modules/feeds`)
 
 - Feed uploads (exchange, AMFI and registrar files) follow the import rules: role guard before the body is read,
   firm-wide users only, one file of at most 25 MB, a zip limited to one entry and 64 MB inflated. A registrar
   file's bytes are kept only until the run is committed or discarded; PAN and bank columns are never read.
+- Every committed feed run is an import batch, the derivatives bhavcopy included (its settlement prices go through
+  the `prices` template), so every load is attributable, can be undone, and deleting what it posted needs the
+  second approver like any other posted batch.
 - The server makes outbound requests only if the firm switches `feeds_auto_download` on and an administrator
   enables a source. Addresses must be https on a named public host (no IP literals, local names or credentials)
   and redirects are not followed. A public name that resolves to a private address is not detected: restrict
   egress at the network where that matters. Details in `modules/feeds/README.md`.
+
+### Closing days, access reviews and bulk administration (`modules/processing`, `modules/admin`, `modules/dashboard`, `modules/imports`)
+
+- **Closing a day** needs every other step of that day finished, and passes the close checks
+  (`processing/closeChecks.js`): a parameter per check says whether a finding stops the close, warns or is not
+  looked at. They are parameters, so only an administrator changes them and the change is audited.
+- **Reopening a closed day** (`POST /api/processing/reopen`, administrators who see the whole firm) moves the
+  firm's processing date back. It needs a reason and a second approver (kind `processing_reopen`, the sixth action
+  under "Second approver" above): the request changes nothing, and a different checker or administrator approves.
+  At most `reopen_max_days` back. Audited as `firm` / `reopen_day`; kept in `processing_reopen`. Nothing posted is
+  undone. Entries dated on a closed day after it was valued are listed (`GET /api/processing/backdated`) until
+  those days are run again; running them again and retrying a failed run are for administrators and operations,
+  and audited. None of these routes answers a user limited to some clients.
+- **Access review** (`/api/admin/access-review`, also as CSV; administrators and compliance) shows per user the
+  roles, access rules and the client counts the rules resolve to, with the same resolution requests use. The
+  export is audited. **Dormant users** can be deactivated in bulk by an administrator: never the caller, never the
+  last active administrator; each one's sessions end at once and each is audited with the reason.
+- **Access rules in bulk** (`POST /api/admin/users/scopes/bulk`, administrators): because a user without rules
+  sees every client, removing a user's only rule is refused per user unless the request says
+  `allow_unrestricted`, and users narrowed or opened up by the change are named in the answer. Audited per user.
+- **The audit log as a file** (`/api/admin/audit-log.csv`) is capped at 10,000 entries, formula-safe, and the
+  export itself is audited. **Data retention** is parameters and a read-only report: the application deletes
+  nothing.
+- **Role home** (`GET /api/dashboard/role-home`) answers only for a role the caller holds and only for their
+  coverage; the firm's own work is not counted for a user limited to some clients.
+- **Imports**: a row that says the same as a row an earlier batch posted is flagged as a warning (it is not
+  refused); a batch records the saved mapping and version it was loaded with.
+
+### Closed periods, transfers and identifier checks (`modules/transactions`, `modules/clients`)
+
+- **Closed periods.** The parameter `books_locked_through` (administrators only, audited like every parameter)
+  closes the books up to a date: no transaction dated on or before it can be posted, amended or reversed by
+  anyone or anything (manual entry, imports, fees, corporate actions, orders). The check is in the posting
+  service, so no route can skip it.
+- **Transfers between accounts** (`POST /api/transactions/transfer`, `/transfer/reverse`; admin, operations)
+  write to two accounts: both must be inside the caller's coverage, otherwise 404 for the whole request.
+  One side of a transfer cannot be reversed or amended alone.
+- **Duplicate identifiers without decrypting.** A second owner with the same tax ID, and a repeated tax ID among
+  the holders of one account, are found by comparing blind indexes (`searchKeys`), never by reading the stored
+  values. The refusal names the other owner by code and name, which the caller (a user who maintains owners)
+  may see anyway; it never echoes the identifier.
+- **Nominee dates of birth** are hidden from users who cannot edit, like the other dates of birth.
+- **KYC review** (`GET /api/clients/kyc-review`, `POST /api/clients/kyc-expire`) is limited to the accounts the
+  caller may see; expiring writes one audit row per account.
+
+### Reconciliation sign-off, alert e-mail and linked tasks (`modules/reconciliation`, `modules/alerts`, `modules/notes`)
+
+- **Tolerance rules are maker-checker.** A wider tolerance hides differences, so a rule in `recon_tolerance`
+  counts only once someone other than its author has approved it, and only while active. A run keeps a copy of
+  the rules it used. A tolerance typed into one run is recorded on that run (`tolerance_source: request`).
+- **Sign-off of a reconciliation run** is refused while a break is open and to the person who started the run or
+  ran it last (`allow_self_approval` applies, as for every maker-checker step). A signed-off run cannot be rerun
+  and its breaks cannot change status until the sign-off is taken back with a reason. Sign-off, reopening,
+  assignment, comments and every status change are in `audit_log`. Runs, and so sign-off, stay limited to users
+  who see every client; break assignment, comments and the ageing summary follow the break's account (404 or
+  left out of the count for anyone else).
+- **Alert e-mail never leaves the firm's users, and never widens what a user sees.** A rule may be mailed only to
+  the address of an active user; escalation goes to the active users holding a role. Each message is built from
+  the alerts its recipient may see (the same rule as the Alerts page) and is checked again just before it is
+  sent: a recipient who was switched off, whose address changed, or who lost access to one of its alerts gets
+  nothing and the message is cancelled. The queue (`alert_outbox`) is listed without message text, to operations
+  and compliance users who see every client. Nothing is sent unless the deployment registers a mail transport;
+  none is shipped, and the tests use one that only records.
+- **Snoozing an alert** is a state change like acknowledging it: same roles, same coverage rule, audited. A
+  snoozed alert is not escalated until its date.
+- **A task about a reconciliation break or an alert** must point at one the user may see and belongs to that
+  record's account, so it is visible to exactly the people who may see the break or alert. Completing several
+  tasks at once is all or nothing; the history of a task is read from the audit log and follows the task's own
+  visibility.
 
 ## Deployment checklist
 
@@ -285,7 +373,11 @@ app itself and sends the policy of item 3.
    `false`. Set `OIDC_MFA_AT_PROVIDER=true` only if the provider enforces a second step for every user.
 10. **Monitoring**: watch `security_event` for `login_failed`, `login_locked`, `rate_limited`,
    `permission_denied`, `mfa_failed`, `mfa_reset`, `sessions_revoked` and `sso_failed`; ship server logs somewhere
-   they cannot be edited; run `npm audit --omit=dev` regularly.
+   they cannot be edited; run `npm audit --omit=dev` regularly. Administration > Parameters shows the security
+   posture in one card: check it after going live.
+11. **Build pipeline**: `.github/workflows/ci.yml` runs with read-only permissions and no secrets, and its
+   third-party actions are pinned to full commit SHAs (the release is in a comment beside each). Keep it that way
+   when adding a step: a tag can be moved to other code, a commit cannot.
 
 ## Known limitations
 

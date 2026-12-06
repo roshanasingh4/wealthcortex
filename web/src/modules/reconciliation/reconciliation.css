@@ -223,3 +223,57 @@ td.reconciliation-notecell {
   margin: 0;
   color: var(--text-secondary);
 }
+
+/* Comment thread of a break */
+.reconciliation-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.reconciliation-comment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.reconciliation-comment__who {
+  font-size: var(--fs-12);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.reconciliation-comment__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reconciliation-commentlink {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-12);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.reconciliation-commentlink:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+/* Open breaks by age, above the list of runs */
+.reconciliation-ageing {
+  margin-bottom: var(--space-4);
+}

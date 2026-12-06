@@ -101,6 +101,9 @@ const fromTxn = (txn) => ({
   gross_amount: formatQty(txn.gross_amount, { maxDecimals: 4 }).replace(/,/g, ''),
   brokerage: !isZero(txn.brokerage) ? formatQty(txn.brokerage).replace(/,/g, '') : '',
   taxes: !isZero(txn.taxes) ? formatQty(txn.taxes).replace(/,/g, '') : '',
+  stt: !isZero(txn.stt) ? formatQty(txn.stt).replace(/,/g, '') : '',
+  stamp_duty: !isZero(txn.stamp_duty) ? formatQty(txn.stamp_duty).replace(/,/g, '') : '',
+  gst: !isZero(txn.gst) ? formatQty(txn.gst).replace(/,/g, '') : '',
   other_charges: !isZero(txn.other_charges) ? formatQty(txn.other_charges).replace(/,/g, '') : '',
   accrued_interest: !isZero(txn.accrued_interest) ? formatQty(txn.accrued_interest).replace(/,/g, '') : '',
   broker_id: txn.broker_id,
@@ -204,6 +207,17 @@ export function TransactionForm() {
   const show = fieldsFor(type, { familyId, securityFamily });
   const labels = labelsFor(type);
   const family = ENTRY_FAMILIES.find((f) => f.id === familyId);
+
+  // The usual settlement date for this instrument, offered while the field is empty; and the closing date of the books.
+  const settlement = useQuery({
+    queryKey: ['settlement-date', values.trade_date, values.security_id],
+    queryFn: () => api.get('/transactions/settlement-date', { trade_date: values.trade_date, security_id: values.security_id || undefined }),
+    enabled: Boolean(values.trade_date) && Boolean(show.quantity && show.gross) && !values.settle_date,
+    staleTime: 5 * 60 * 1000,
+  });
+  const booksLock = useQuery({ queryKey: ['books-lock'], queryFn: () => api.get('/transactions/books-lock'), staleTime: 60 * 1000 });
+  const lockedThrough = booksLock.data?.locked_through || null;
+  const inClosedPeriod = Boolean(lockedThrough && values.trade_date && values.trade_date <= lockedThrough);
 
   const account = useQuery({
     queryKey: ['account-full', values.account_id],
@@ -342,6 +356,8 @@ export function TransactionForm() {
         values.account_id && held !== null ? `Holding in this account ${formatQty(held)}` : null,
       ].filter(Boolean).join(' · ');
 
+  const sttHelp = account.data?.stt_treatment === 'expense' ? 'Charged as an expense for this account: not part of cost or of the gain' : 'Part of cost on a buy; reduces proceeds on a sell';
+
   const number = (key, label, extra = {}) => (
     <Field label={label} error={errors[key]} {...extra.field}>
       <NumberInput value={values[key]} allowNegative={false} onChange={(v) => set({ [key]: v })} {...extra.input} />
@@ -405,10 +421,25 @@ export function TransactionForm() {
 
             <FormSection title="Trade" description="When it happened, in which account, and what was traded." columns={2}>
               {/* Dates come first so the keyboard path from account to figures has no date fields in it. */}
-              <Field label="Trade date" required error={errors.trade_date}>
+              <Field
+                label="Trade date"
+                required
+                error={errors.trade_date || (inClosedPeriod ? `The books are closed up to ${formatDate(lockedThrough)}. Use a later date` : undefined)}
+              >
                 <DateInput value={values.trade_date} onChange={(v) => set({ trade_date: v })} />
               </Field>
-              <Field label="Settle date" error={errors.settle_date}>
+              <Field
+                label="Settle date"
+                error={errors.settle_date}
+                help={settlement.data?.settle_date && !values.settle_date ? `Usually ${formatDate(settlement.data.settle_date)} for this instrument` : undefined}
+                action={
+                  settlement.data?.settle_date && !values.settle_date ? (
+                    <Button size="sm" variant="ghost" onClick={() => set({ settle_date: settlement.data.settle_date })}>
+                      Use usual date
+                    </Button>
+                  ) : undefined
+                }
+              >
                 <DateInput value={values.settle_date} min={values.trade_date || undefined} onChange={(v) => set({ settle_date: v })} />
               </Field>
               <Field label="Account" required error={errors.account_id} help={accountHelp} span="full">
@@ -462,7 +493,10 @@ export function TransactionForm() {
                 </Field>
               ) : null}
               {show.brokerage ? number('brokerage', 'Brokerage') : null}
-              {show.taxes ? number('taxes', labels.taxes) : null}
+              {show.taxes ? number('taxes', labels.taxes, show.tax_parts ? { field: { help: 'All taxes on the trade. Leave blank to add up the three below' } } : {}) : null}
+              {show.tax_parts ? number('stt', 'of which transaction tax (STT)', { field: { help: sttHelp } }) : null}
+              {show.tax_parts ? number('stamp_duty', 'of which stamp duty') : null}
+              {show.tax_parts ? number('gst', 'of which GST') : null}
               {show.other_charges ? number('other_charges', labels.other_charges) : null}
               {show.accrued_interest ? number('accrued_interest', 'Accrued interest', { field: { help: 'Paid to the seller on a buy, received on a sell. Not part of cost' } }) : null}
               {show.cost_override ? number('cost_override', 'Total cost', { field: { help: 'Cost of the lot. Left blank, it is quantity × price' } }) : null}

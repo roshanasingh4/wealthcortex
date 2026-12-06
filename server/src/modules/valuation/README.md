@@ -43,8 +43,10 @@ How values are worked out
 
 `rebuildDaily`
 
-- Run it inside `withTx`. It deletes then inserts the range, so it is idempotent, and
-  rebuilding any sub-range gives the same rows as rebuilding the whole.
+- Run it inside `withTx`. It leaves the range exactly as a delete and insert of every row would, so it is
+  idempotent, and rebuilding any sub-range gives the same rows as rebuilding the whole. Only days whose rows
+  differ from what is stored are written (compared per account and day), so repeating a rebuild of days that
+  are already right reads but does not write.
 - Per batch of 50 accounts it loads lot events, cash movements, accruals, flows and prices once
   and rolls forward in memory; inserts are batched.
 - `account_value_daily.net_flow` = sum of `capital_flow` on the date; `expenses` = fee and

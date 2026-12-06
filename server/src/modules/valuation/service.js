@@ -1,6 +1,7 @@
 // Holdings and daily values, derived from tax lots, closures, posted transactions and prices.
 // Nothing here is a source of truth: position_daily, cash_daily and account_value_daily can be rebuilt at any time.
 
+import { createHash } from 'node:crypto';
 import { many } from '../../db.js';
 import { eachDay } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
@@ -57,7 +58,7 @@ async function otherAssets(db, accountIds, asOf) {
 }
 
 /** Accruals not yet settled as of the date: [{ account_id, security_id, kind, amount }]. */
-function openAccruals(db, accountIds, asOf) {
+export function openAccruals(db, accountIds, asOf) {
   return many(db, `
     select ia.account_id, ia.security_id, ia.kind, sum(ia.amount) as amount
     from income_accrual ia left join txn st on st.id = ia.settled_txn_id
@@ -99,9 +100,13 @@ export async function valuationAsOf(db, accountIds, asOf) {
       group by l.account_id, l.security_id
       having sum(l.quantity_open - coalesce(c.quantity, 0)) <> 0
     ), px as (
-      select distinct on (p.security_id) p.security_id, p.close, p.date
-      from price p where p.date <= $2 and p.security_id in (select security_id from pos)
-      order by p.security_id, p.date desc, p.id desc
+      -- Latest price per security held: one index probe each (price_lookup_idx), not a pass over the price table.
+      select h.security_id, p.close, p.date
+      from (select distinct security_id from pos) h
+      cross join lateral (
+        select p.close, p.date from price p where p.security_id = h.security_id and p.date <= $2
+        order by p.date desc, p.id desc limit 1
+      ) p
     )
     select pos.account_id, a.code as account_code, a.name as account_name,
       pos.security_id, s.code as security_code, s.name as security_name, s.isin, s.sector, s.multiplier,
@@ -233,6 +238,21 @@ const byAccount = (rows) => {
   return m;
 };
 
+/** Delete the given 'account|date' days of a daily table (all of the range when every stored day is being replaced). */
+async function replaceDays(db, table, range, days, storedDays) {
+  if (!days.length) return;
+  if (days.length === storedDays) {
+    await db.query(`delete from ${table} where account_id = any($1) and date between $2 and $3`, range);
+    return;
+  }
+  const size = 20000;
+  for (let i = 0; i < days.length; i += size) {
+    const part = days.slice(i, i + size).map((k) => k.split('|'));
+    await db.query(`delete from ${table} t using unnest($1::bigint[], $2::date[]) as d(account_id, date) where t.account_id = d.account_id and t.date = d.date`,
+      [part.map((d) => d[0]), part.map((d) => d[1])]);
+  }
+}
+
 async function rebuildChunk(db, accountIds, from, to) {
   const [lotEvents, cashEvents, otherEvents, accrualRows, flowRows, expenseRows, purchasedRows] = await inOrder([
     () => many(db, `
@@ -276,9 +296,14 @@ async function rebuildChunk(db, accountIds, from, to) {
   const securityIds = [...new Set(lotEvents.map((e) => e.security_id))];
   const [secRows, openingPrices, rangePrices] = securityIds.length ? await inOrder([
     () => many(db, 'select s.id, s.multiplier, st.family from security s join security_type st on st.id = s.security_type_id where s.id = any($1)', [securityIds]),
+    // Latest price on or before `from` per security: one index probe each instead of reading their whole history.
     () => many(db, `
-      select distinct on (security_id) security_id, date, close from price
-      where security_id = any($1) and date <= $2 order by security_id, date desc, id desc`, [securityIds, from]),
+      select h.security_id, p.date, p.close
+      from unnest($1::bigint[]) as h(security_id)
+      cross join lateral (
+        select p.date, p.close from price p where p.security_id = h.security_id and p.date <= $2
+        order by p.date desc, p.id desc limit 1
+      ) p`, [securityIds, from]),
     () => many(db, `
       select security_id, date, close from price
       where security_id = any($1) and date > $2 and date <= $3 order by security_id, date, id`, [securityIds, from, to]),
@@ -362,14 +387,55 @@ async function rebuildChunk(db, accountIds, from, to) {
     }
   }
 
-  for (const table of ['position_daily', 'cash_daily', 'account_value_daily']) {
-    await db.query(`delete from ${table} where account_id = any($1) and date between $2 and $3`, [accountIds, from, to]);
+  // Write only what differs from what is stored. Most rebuilds repeat days that are already right (a fee run
+  // refreshing its period, the nightly performance step after the valuation step), and rewriting them cost more
+  // than everything else here put together. The tables end up exactly as a delete and insert of the whole range
+  // would leave them: a day is compared as text, column by column, and replaced when anything differs.
+  const range = [accountIds, from, to];
+  const key = (r, dateAt) => `${r[0]}|${r[dateAt]}`;
+
+  // position_daily: one fingerprint per account and day over its rows in security order.
+  const POSITION_COLS = ['account_id', 'security_id', 'date', 'quantity', 'saleable_quantity', 'cost', 'price', 'price_date', 'market_value', 'accrued_income', 'unrealized_gain'];
+  const POSITION_TYPES = ['bigint', 'bigint', 'date', 'numeric', 'numeric', 'numeric', 'numeric', 'date', 'numeric', 'numeric', 'numeric'];
+  const stored = new Map((await many(db, `
+    select account_id, date, md5(string_agg(concat_ws('|', security_id, quantity, saleable_quantity, cost, coalesce(price::text, ''), coalesce(price_date::text, ''),
+      market_value, accrued_income, unrealized_gain), ';' order by security_id)) as mark
+    from position_daily where account_id = any($1) and date between $2 and $3 group by account_id, date`, range)).map((r) => [`${r.account_id}|${r.date}`, r.mark]));
+  const byDay = new Map(); // 'account|date' -> its rows
+  for (const r of positionRows) {
+    const k = key(r, 2);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(r);
   }
-  await insertColumns(db, 'position_daily',
-    ['account_id', 'security_id', 'date', 'quantity', 'saleable_quantity', 'cost', 'price', 'price_date', 'market_value', 'accrued_income', 'unrealized_gain'],
-    ['bigint', 'bigint', 'date', 'numeric', 'numeric', 'numeric', 'numeric', 'date', 'numeric', 'numeric', 'numeric'], positionRows);
-  await insertColumns(db, 'cash_daily', ['account_id', 'date', 'balance'], ['bigint', 'date', 'numeric'], cashRows);
-  await insertColumns(db, 'account_value_daily',
+  const mark = (rows) => createHash('md5').update([...rows].sort((a, b) => a[1] - b[1])
+    .map((r) => [r[1], r[3], r[4], r[5], r[6] ?? '', r[7] ?? '', r[8], r[9], r[10]].join('|')).join(';')).digest('hex');
+  const stale = []; // days stored that are now different or empty
+  const fresh = []; // rows to insert
+  for (const [k, rows] of byDay) {
+    if (!stored.has(k)) fresh.push(...rows);
+    else if (stored.get(k) !== mark(rows)) { stale.push(k); fresh.push(...rows); }
+  }
+  for (const k of stored.keys()) if (!byDay.has(k)) stale.push(k);
+  await replaceDays(db, 'position_daily', range, stale, stored.size);
+  await insertColumns(db, 'position_daily', POSITION_COLS, POSITION_TYPES, fresh);
+
+  // cash_daily and account_value_daily: one row per account and day, compared whole.
+  const single = async (table, cols, types, rows) => {
+    const had = new Map((await many(db, `
+      select account_id, date, concat_ws('|', ${cols.slice(2).join(', ')}) as v from ${table} where account_id = any($1) and date between $2 and $3`, range))
+      .map((r) => [`${r.account_id}|${r.date}`, r.v]));
+    const changed = [];
+    const add = [];
+    for (const r of rows) {
+      const k = key(r, 1);
+      if (!had.has(k)) add.push(r);
+      else if (had.get(k) !== r.slice(2).join('|')) { changed.push(k); add.push(r); }
+    }
+    await replaceDays(db, table, range, changed, had.size);
+    await insertColumns(db, table, cols, types, add);
+  };
+  await single('cash_daily', ['account_id', 'date', 'balance'], ['bigint', 'date', 'numeric'], cashRows);
+  await single('account_value_daily',
     ['account_id', 'date', 'market_value', 'cash', 'accrued', 'payables', 'other_assets', 'net_value', 'net_flow', 'expenses'],
     ['bigint', 'date', 'numeric', 'numeric', 'numeric', 'numeric', 'numeric', 'numeric', 'numeric', 'numeric'], valueRows);
   return { positions: positionRows.length, days: days.length };

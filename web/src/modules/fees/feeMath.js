@@ -48,21 +48,24 @@ export function annualFee(basis, slabs, mode) {
 
 /**
  * What a template charges on a level value for a number of days (of a 365-day year):
- * slab fee, top-up to the pro-rated minimum, pro-rated fixed charge, GST on top.
+ * slab fee, top-up to the pro-rated minimum, reduction to the pro-rated maximum, pro-rated fixed charge, GST on top.
  * Every amount is rounded half up to 2 decimals, as on the server.
- * @returns { fee, top_up, fixed, subtotal, tax, total } as '0.00' strings, or null when basis or days are not usable
+ * @returns { fee, top_up, reduction, fixed, subtotal, tax, total } as '0.00' strings, or null when basis or days are not usable
  */
-export function workedExample({ basis, days, slabs = [], slab_mode = 'stepped', min_annual, fixed_annual, tax_rate_pct }) {
+export function workedExample({ basis, days, slabs = [], slab_mode = 'stepped', min_annual, max_annual, fixed_annual, tax_rate_pct }) {
   const n = Number(days);
   if (parse(basis) === null || !Number.isInteger(n) || n < 1 || n > 365) return null;
   const prorate = (annualScaled) => divRound(annualScaled * BigInt(n) * 100n, 365n * SCALE);
   const fee = prorate(annualFee(basis, slabs.filter((s) => !s.asset_class_id), slab_mode));
   const minimum = prorate(parse(min_annual) ?? 0n);
   const topUp = minimum > fee ? minimum - fee : 0n;
+  // The maximum, like the minimum, is pro-rated and compared with the slab fee only; empty or zero means none.
+  const maximum = prorate(parse(max_annual) ?? 0n);
+  const reduction = maximum > 0n && fee > maximum ? fee - maximum : 0n;
   const fixed = prorate(parse(fixed_annual) ?? 0n);
-  const subtotal = fee + topUp + fixed;
+  const subtotal = fee + topUp - reduction + fixed;
   const tax = divRound(subtotal * (parse(tax_rate_pct) ?? 0n), 100n * SCALE);
-  return { fee: centsText(fee), top_up: centsText(topUp), fixed: centsText(fixed), subtotal: centsText(subtotal), tax: centsText(tax), total: centsText(subtotal + tax) };
+  return { fee: centsText(fee), top_up: centsText(topUp), reduction: centsText(reduction), fixed: centsText(fixed), subtotal: centsText(subtotal), tax: centsText(tax), total: centsText(subtotal + tax) };
 }
 
 /** Problems with a set of slab rows that the server would also reject: [{ index, field, message }]. */

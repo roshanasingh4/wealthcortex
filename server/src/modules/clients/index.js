@@ -10,7 +10,7 @@ import { accountsFromRequest } from '../../lib/coverage.js';
 import { downloadHeaders, looksLikeText, safeContentType, safeFileName, sniffType } from '../../lib/safeCell.js';
 import { mask } from '../../lib/sensitive.js';
 import { isDate, today } from '../../lib/dates.js';
-import { changeAccountStatus, getAccount, getAccountFull, LIFECYCLE_ACTIONS } from './accounts.js';
+import { changeAccountStatus, expireLapsedKyc, getAccount, getAccountFull, KYC_REVIEW_MAX_DAYS, kycReview, LIFECYCLE_ACTIONS } from './accounts.js';
 import { drawdownAgeing, generateDrawdownPayments, receiveDrawdownPayment } from './drawdowns.js';
 import { resources } from './resources.js';
 
@@ -175,6 +175,26 @@ export default {
 
     router.get('/clients/search', asyncHandler(async (req, res) => {
       res.json(await clientSearch(req.db, req.query.q, await visibleAccountIds(req.db, req.user)));
+    }));
+
+    // ---- KYC validity ----
+    router.get('/clients/kyc-review', asyncHandler(async (req, res) => {
+      const asOf = req.query.as_of || today();
+      if (!isDate(asOf)) throw badRequest('Give the date as YYYY-MM-DD', [{ path: 'as_of', message: 'Must be a date (YYYY-MM-DD)' }]);
+      let withinDays = null;
+      if (req.query.within_days !== undefined && req.query.within_days !== '') {
+        if (!/^\d{1,3}$/.test(String(req.query.within_days)) || Number(req.query.within_days) > KYC_REVIEW_MAX_DAYS) {
+          throw badRequest(`Give a number of days from 0 to ${KYC_REVIEW_MAX_DAYS}`, [{ path: 'within_days', message: `From 0 to ${KYC_REVIEW_MAX_DAYS}` }]);
+        }
+        withinDays = Number(req.query.within_days);
+      }
+      res.json(await kycReview(req.db, { asOf, withinDays, accountIds: await visibleAccountIds(req.db, req.user) }));
+    }));
+
+    // Marks lapsed KYC as expired, for the accounts the user may see. The date is always today: nobody can expire early.
+    router.post('/clients/kyc-expire', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const accountIds = await visibleAccountIds(req.db, req.user);
+      res.json(await withTx((tx) => expireLapsedKyc(tx, today(), req.user, accountIds)));
     }));
 
     // ---- drawdowns ----

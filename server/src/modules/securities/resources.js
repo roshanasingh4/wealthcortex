@@ -1,6 +1,7 @@
 // Security master, classification, ratings, prices and benchmarks as CRUD resources.
-import { one } from '../../db.js';
+import { insert, one } from '../../db.js';
 import { badRequest, rule } from '../../http.js';
+import { addDays, today } from '../../lib/dates.js';
 import { D } from '../../lib/money.js';
 
 const text = (name, label, extra = {}) => ({ name, label, type: 'text', ...extra });
@@ -35,11 +36,42 @@ const merged = (data, existing) => ({ ...(existing || {}), ...data });
 const has = (v) => v !== null && v !== undefined && v !== '';
 const positive = (v) => has(v) && D(v).gt(0);
 
+/** The shape of an ISIN: a two-letter prefix, nine letters or digits, and a check digit. */
+export const ISIN_SHAPE = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
+export const LISTING_STATUSES = opts(['listed', 'Listed'], ['unlisted', 'Unlisted'], ['suspended', 'Trading suspended'], ['delisted', 'Delisted']);
+/** The identifiers whose earlier values are kept so that old files and searches still find the security. */
+export const TRACKED_IDENTIFIERS = ['code', 'isin', 'name'];
+
+/**
+ * Keep the identifiers a security had before a change. `previous` and `changes` are objects keyed by `code`,
+ * `isin` or `name`; a key is recorded when both are given and differ. `validUntil` is the last day the old value
+ * was in use (default: yesterday).
+ * @returns the rows written
+ */
+export async function recordIdentifierChange(db, securityId, previous, changes, { user = null, validUntil = addDays(today(), -1), note = null } = {}) {
+  const written = [];
+  for (const kind of TRACKED_IDENTIFIERS) {
+    const before = previous?.[kind];
+    if (!has(before) || changes?.[kind] === undefined || String(changes[kind] ?? '') === String(before)) continue;
+    written.push(await insert(db, 'security_identifier_history', {
+      security_id: securityId, kind, value: String(before), valid_until: validUntil, note, created_by: user?.id ?? null, updated_by: user?.id ?? null,
+    }));
+  }
+  return written;
+}
+
 /** Cross-field rules for a security, by the family of its type. Exported for tests and imports. */
 export async function validateSecurity(db, data, { existing } = {}) {
   const row = merged(data, existing);
   const c = checker();
   if (typeof data.isin === 'string') data.isin = data.isin.trim().toUpperCase() || null;
+  if (has(data.isin) && !ISIN_SHAPE.test(data.isin)) c.add('isin', 'An ISIN is twelve characters: two letters, nine letters or digits and a final digit');
+  if (has(row.settlement_days) && (!Number.isInteger(Number(row.settlement_days)) || Number(row.settlement_days) < 0 || Number(row.settlement_days) > 30)) {
+    c.add('settlement_days', 'Must be a whole number of days from 0 to 30');
+  }
+  if (has(row.listing_status_date) && row.listing_status_date > today()) c.add('listing_status_date', 'Cannot be in the future');
+  // A change of status with no date given took effect today.
+  if (existing && has(data.listing_status) && data.listing_status !== existing.listing_status && !has(data.listing_status_date)) data.listing_status_date = today();
 
   const type = await one(db, 'select id, family from security_type where id = $1', [row.security_type_id]);
   if (!type) {
@@ -103,6 +135,7 @@ export const resources = [
     fields: [
       ref('asset_class_id', 'Asset class', 'asset-classes', { required: true }), code, name,
       { name: 'family', label: 'Family', type: 'select', options: FAMILIES, required: true, help: 'Decides which terms a security needs and how it is processed' },
+      { name: 'settlement_days', label: 'Settlement days', type: 'integer', default: 1, help: 'Business days from trade to settlement (0 = same day)' },
     ],
   },
   {
@@ -111,6 +144,10 @@ export const resources = [
     fields: [
       ref('security_type_id', 'Security type', 'security-types', { required: true }), code, name,
       { name: 'equity_oriented', label: 'Equity oriented', type: 'boolean', default: false, help: 'Equity-oriented instruments get the shorter long-term holding period' },
+      { name: 'holding_period_class', label: 'Holding period', type: 'select', help: 'When a gain on these securities is long term. The periods themselves are parameters (Accounting). Empty: by the equity-oriented flag',
+        options: opts(['equity', 'Equity: the equity period'], ['by_listing', 'By listing: the listed period when listed, else the other period'],
+          ['debt', 'Bonds: the listed period when listed, always short term when not'], ['specified_fund', 'Debt fund units: always short term from the parameter date'],
+          ['always_short', 'Always short term'], ['other', 'Other assets: the other period']) },
     ],
   },
   {
@@ -130,6 +167,10 @@ export const resources = [
     name: 'securities', table: 'security', label: 'Security', labelPlural: 'Securities', group: 'Securities', hidden: true,
     searchFields: ['code', 'name', 'isin'], defaultSort: 'name', approval: true,
     beforeSave: validateSecurity,
+    // The code, ISIN and name a security had before an edit stay findable (price files and searches by the old one).
+    async afterSave(db, row, { user, existing }) {
+      if (existing) await recordIdentifierChange(db, row.id, existing, row, { user, note: 'Edited in the security master' });
+    },
     fields: [
       code, name, text('isin', 'ISIN'),
       ref('security_type_id', 'Security type', 'security-types', { required: true }),
@@ -143,6 +184,10 @@ export const resources = [
       text('sector', 'Sector'),
       text('market_cap_bucket', 'Market-cap bucket', { list: false }),
       active,
+      { name: 'listing_status', label: 'Listing status', type: 'select', default: 'listed', list: false, options: LISTING_STATUSES,
+        help: 'A suspended or delisted security cannot be bought; it can still be received, sold off-market and valued' },
+      date('listing_status_date', 'Listing status since', { list: false }),
+      { name: 'settlement_days', label: 'Settlement days', type: 'integer', list: false, help: 'Business days from trade to settlement. Leave empty to use the security type\'s' },
       // debt and deposits
       dec('coupon_rate', 'Coupon rate (%)', { list: false }),
       { name: 'coupon_frequency', label: 'Coupon frequency', type: 'select', list: false,
@@ -171,6 +216,22 @@ export const resources = [
       ref('security_id', 'Security', 'securities', { required: true }), date('date', 'Date', { required: true }),
       { name: 'kind', label: 'Kind', type: 'select', required: true, options: opts(['coupon', 'Coupon'], ['call', 'Call'], ['put', 'Put'], ['principal', 'Principal']) },
       dec('amount', 'Amount'), dec('rate', 'Rate'),
+    ],
+  },
+  {
+    scope: false, // reference data: the same for every client
+    name: 'security-identifier-history', table: 'security_identifier_history', label: 'Former identifier', group: 'Securities', labelField: 'value',
+    searchFields: ['value'], defaultSort: 'valid_until', hidden: true,
+    async beforeSave(db, data, { existing }) {
+      const row = merged(data, existing);
+      if (typeof data.value === 'string') data.value = row.kind === 'name' ? data.value.trim() : data.value.trim().toUpperCase();
+      if (row.kind === 'isin' && has(data.value) && !ISIN_SHAPE.test(data.value)) throw badRequest('Some fields are not valid', [{ path: 'value', message: 'Not an ISIN' }]);
+      if (has(row.valid_until) && row.valid_until > today()) throw badRequest('Some fields are not valid', [{ path: 'valid_until', message: 'Cannot be in the future' }]);
+    },
+    fields: [
+      ref('security_id', 'Security', 'securities', { required: true }),
+      { name: 'kind', label: 'Identifier', type: 'select', required: true, options: opts(['code', 'Code'], ['isin', 'ISIN'], ['name', 'Name']) },
+      text('value', 'Former value', { required: true }), date('valid_until', 'Used until', { required: true }), text('note', 'Note'),
     ],
   },
   {

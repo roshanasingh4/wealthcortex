@@ -8,8 +8,10 @@ import {
   allocation, attention, aumSeries, bestWorst, flows, intParam, loadContext, makeContext, newAccounts, overview, recentActivity, summary,
   topClients, topHoldings,
 } from './service.js';
+import { roleHome } from './roleHome.js';
 
 export * from './service.js';
+export * from './roleHome.js';
 
 function minValue(value) {
   if (value === undefined || value === '') return 0;
@@ -93,5 +95,7 @@ export default {
     route('attention', (ctx) => attention(ctx));
     route('aum-series', (ctx, q) => aumSeries(ctx, intParam(q.months, 24, 1, 240)));
     route('overview', (ctx, q) => overview(ctx, { limit: intParam(q.limit, 10, 1, 50) }));
+    // The figures for what the user does (operations, fund manager, relationship manager, compliance): roleHome.js.
+    route('role-home', (ctx, q) => roleHome(ctx, q.role));
   },
 };

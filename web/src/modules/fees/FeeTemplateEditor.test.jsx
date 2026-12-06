@@ -93,6 +93,48 @@ describe('fee template editor', () => {
   });
 });
 
+describe('fee template options', () => {
+  it('shows the reduction to the maximum in the example and saves the options', async () => {
+    const fetchMock = mockFetch({
+      'POST /api/fees/example': { subtotal: '74794.52', tax: '13463.01', total: '88257.53' },
+      'POST /api/fees/templates': (url, init) => [201, { id: 9, ...JSON.parse(init.body), approval_status: 'pending', account_count: 0 }],
+    });
+    show();
+    await userEvent.type(screen.getByLabelText(/^Name/), 'Capped');
+    await userEvent.type(screen.getByLabelText('Rate % a year, slab 1'), '1');
+    // 5,00,00,000 x 1% x 91 / 365 = 1,24,657.53; maximum 3,00,000 x 91 / 365 = 74,794.52: reduction 49,863.01
+    await userEvent.type(screen.getByLabelText(/^Maximum fee a year/), '300000');
+    const example = within(screen.getByRole('region', { name: 'Worked example' })).getByText(/this charges/).closest('.fees-example');
+    expect(example).toHaveTextContent('this charges ₹74,794.52');
+    expect(within(example).getByText('Reduction to the maximum').nextSibling).toHaveTextContent('-49,863.01');
+    await userEvent.click(screen.getByLabelText('Charge on investments only'));
+    await userEvent.click(screen.getByLabelText("Find the slab from the family's combined assets"));
+    await userEvent.click(screen.getByRole('button', { name: 'Save fee template' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/api/fees/templates') && init?.method === 'POST')).toBe(true));
+    const body = JSON.parse(fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/fees/templates') && init?.method === 'POST')[1].body);
+    expect(body).toMatchObject({ name: 'Capped', max_annual: '300000', basis_excludes_cash: true, aggregate_family: true });
+  });
+
+  it('sends no maximum when the field is empty, and no family slabs when rates are by asset class', async () => {
+    const fetchMock = mockFetch({
+      'POST /api/fees/example': { subtotal: '0.00', tax: '0.00', total: '0.00' },
+      'GET /api/asset-classes': [],
+      'POST /api/fees/templates': (url, init) => [201, { id: 9, ...JSON.parse(init.body), approval_status: 'pending', account_count: 0 }],
+    });
+    show();
+    await userEvent.type(screen.getByLabelText(/^Name/), 'By class');
+    await userEvent.type(screen.getByLabelText('Rate % a year, slab 1'), '1');
+    await userEvent.click(screen.getByLabelText("Find the slab from the family's combined assets"));
+    await userEvent.click(screen.getByRole('radio', { name: 'Each asset class' }));
+    expect(screen.getByLabelText("Find the slab from the family's combined assets")).toBeDisabled();
+    expect(screen.getByText('Available when rates are set for the whole portfolio.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save fee template' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/api/fees/templates') && init?.method === 'POST')).toBe(true));
+    const body = JSON.parse(fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/fees/templates') && init?.method === 'POST')[1].body);
+    expect(body).toMatchObject({ max_annual: null, basis_excludes_cash: false, aggregate_family: false, rate_level: 'asset_class' });
+  });
+});
+
 describe('fee template list', () => {
   it('lists templates with their rate range and approval state', async () => {
     mockFetch({

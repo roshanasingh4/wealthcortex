@@ -96,7 +96,8 @@ describe('Home', () => {
     expect(screen.getByText(/Processed up to 15 May 2025/)).toHaveTextContent('behind the last business day (16 May 2025)');
     // Everything came from one request, sent with the coverage.
     const calls = fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/dashboard/'));
-    expect(calls).toEqual(['/api/dashboard/overview?scope_kind=firm']);
+    // (the figures for the user's role are a second request with the same coverage: RoleHome.test.jsx).
+    expect(calls).toEqual(['/api/dashboard/overview?scope_kind=firm', '/api/dashboard/role-home?scope_kind=firm']);
   });
 
   it('lists what needs attention as rows with a count, each a link', async () => {

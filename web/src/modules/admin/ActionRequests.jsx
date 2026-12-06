@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
-import { useRequestDecision } from '../../crud/secondApproval.jsx';
+import { RefusalList, useRequestDecision } from '../../crud/secondApproval.jsx';
 import { Avatar, Badge, Banner, Button, Card, ConfirmDialog, DataTable, Field, LinkButton, Textarea } from '../../ui';
 import { approvalLabel } from './approvalLabel.js';
 import { exactTime, relativeTime } from './relativeTime.js';
@@ -21,7 +21,10 @@ export function ActionRequests({ requests }) {
     setAsking(null);
     setReason('');
   };
-  const decide = useRequestDecision({ onDone: close });
+  // An approval that was refused with a list of what is in the way (rows of an import batch that cannot be undone):
+  // the list stays on the page, with a link to the object, instead of passing by in a toast.
+  const [refusal, setRefusal] = useState(null); // { message, details, request }
+  const decide = useRequestDecision({ onDone: close, onRefused: (refused, { request }) => setRefusal({ ...refused, request }) });
 
   if (requests.error) {
     return (
@@ -31,14 +34,25 @@ export function ActionRequests({ requests }) {
     );
   }
   const rows = requests.rows;
-  if (!rows.length) return null;
-
   const nameOf = (r) => approvalLabel(r.target_label) || `${r.kind_label} ${r.target_id}`;
   const target = (r) => (r.target_path ? <Link to={r.target_path}>{nameOf(r)}</Link> : nameOf(r));
+  const refused = refusal ? (
+    <Banner
+      tone="error" title={`Not done: ${refusal.request.kind_label.toLowerCase()}, ${nameOf(refusal.request)}`} onDismiss={() => setRefusal(null)}
+      actions={refusal.request.target_path ? <LinkButton size="sm" to={refusal.request.target_path}>Open</LinkButton> : null}
+    >
+      <p className="admin-request__refusal">{refusal.message}</p>
+      <RefusalList details={refusal.details} className="admin-request__refusal-list" />
+    </Banner>
+  ) : null;
+  // The refused request is closed, so it may have been the last one waiting: the list of rows still has to show.
+  if (!rows.length) return refused;
+
   const current = asking?.request;
 
   return (
     <>
+      {refused}
       <Card title="Actions waiting for a second approver" description="Asked for by one person. Nothing happens until a different checker or administrator approves." flush actions={<Badge tone="warning">{rows.length} waiting</Badge>}>
         <DataTable
           frame={false}

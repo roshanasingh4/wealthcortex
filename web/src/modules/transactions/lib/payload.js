@@ -5,6 +5,9 @@ import { fieldsFor } from './txnTypes.js';
 
 const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
 
+/** The levies that can be broken out of the taxes on a purchase or sale. */
+export const TAX_PARTS = ['stt', 'stamp_duty', 'gst'];
+
 export const EMPTY_VALUES = {
   account_id: null,
   security_id: null,
@@ -15,6 +18,9 @@ export const EMPTY_VALUES = {
   gross_amount: '',
   brokerage: '',
   taxes: '',
+  stt: '',
+  stamp_duty: '',
+  gst: '',
   other_charges: '',
   accrued_interest: '',
   broker_id: null,
@@ -49,6 +55,8 @@ export function buildPayload(type, values, { familyId, securityFamily, grossEdit
   for (const key of ['quantity', 'price', 'brokerage', 'taxes', 'other_charges', 'accrued_interest', 'cost_override', 'acquired_date']) {
     if (show[key]) put(key, values[key]);
   }
+  // The parts of taxes on a trade. With them filled in and taxes left blank, the server adds them up.
+  if (show.tax_parts) for (const key of TAX_PARTS) put(key, values[key]);
   if (show.gross && (show.grossIsAmount || grossEdited)) put('gross_amount', values.gross_amount);
   if (show.broker) put('broker_id', values.broker_id);
   if (show.capital_treatment) body.capital_treatment = values.capital_treatment || defaultTreatment || 'cash';
@@ -72,7 +80,7 @@ export function missingFields(type, values, { familyId, securityFamily } = {}) {
 
 const FIELD_LABELS = {
   account_id: 'Account', security_id: 'Security', type: 'Transaction type', trade_date: 'Trade date', settle_date: 'Settle date', quantity: 'Quantity',
-  price: 'Price', gross_amount: 'Gross amount', brokerage: 'Brokerage', taxes: 'Taxes', other_charges: 'Other charges', accrued_interest: 'Accrued interest',
+  price: 'Price', gross_amount: 'Gross amount', brokerage: 'Brokerage', taxes: 'Taxes', stt: 'Transaction tax', stamp_duty: 'Stamp duty', gst: 'GST', stt_treatment: 'Transaction tax treatment', other_charges: 'Other charges', accrued_interest: 'Accrued interest',
   net_amount: 'Net amount', broker_id: 'Broker', capital_treatment: 'Capital treatment', cost_override: 'Total cost', acquired_date: 'Original acquisition date',
   external_ref: 'External reference', narration: 'Narration', reason: 'Reason',
 };

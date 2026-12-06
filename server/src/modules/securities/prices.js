@@ -15,11 +15,58 @@ export const MAX_SOURCE_LENGTH = 40;
 const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : null);
 
 /**
- * Latest price row on or before `date` (any source), or null.
- * When several sources have a price for that day, the row entered last (highest id) wins.
+ * `order by` that picks one price among those a security has for the same day, over rows of `price` aliased
+ * `alias`: the source listed first in the parameter `price_source_priority` (comma separated) wins, sources not
+ * listed come after those that are, then the row entered last. With the parameter empty: "entered last wins".
+ */
+export const sourceRank = (alias = 'price') => `coalesce(array_position(regexp_split_to_array(nullif(btrim((select value from parameter where key = 'price_source_priority')), ''), '\\s*,\\s*'), ${alias}.source), 1000000), ${alias}.id desc`;
+
+/**
+ * Subquery text for "the price of security `securityExpr` on the latest date `dateTest` allows" (`dateTest` is a
+ * condition on `p.date`, e.g. `p.date <= $2`). The latest date is found on the (security, date) index first and the
+ * source is chosen only among that day's rows, so the cost does not grow with the length of the price history.
+ */
+export const latestPriceSql = (securityExpr, dateTest, columns = 'p.*') => `
+  select ${columns} from price p
+  where p.security_id = ${securityExpr}
+    and p.date = (select max(p.date) from price p where p.security_id = ${securityExpr} and ${dateTest})
+  order by ${sourceRank('p')} limit 1`;
+
+/**
+ * Latest price row on or before `date`, or null.
+ * When several sources have a price for that day the preferred source wins (see sourceRank).
  */
 export function getPrice(db, securityId, date) {
-  return one(db, 'select * from price where security_id = $1 and date <= $2 order by date desc, id desc limit 1', [securityId, date]);
+  return one(db, latestPriceSql('$1', 'p.date <= $2'), [securityId, date]);
+}
+
+/** The percent change above which a new price is flagged (parameter price_change_alert_pct, default 20; 0 = never). */
+export async function priceAlertPct(db) {
+  const row = await one(db, "select value from parameter where key = 'price_change_alert_pct'");
+  return row && /^\d{1,6}(\.\d{1,6})?$/.test(row.value ?? '') ? D(row.value) : D(20);
+}
+
+/**
+ * Compare prices about to be saved with the price before each of them.
+ * @param items [{ security_id, date, close }]
+ * @returns one entry per item, in order: null when there is no earlier price, else
+ *          { previous_date, previous_close, change_pct (signed, 2 dp), flagged }
+ */
+export async function priceChanges(db, items, alertPct = null) {
+  if (!items.length) return [];
+  const limit = alertPct ?? await priceAlertPct(db);
+  const rows = await many(db, `
+    select v.idx, lp.close, lp.date
+    from unnest($1::int[], $2::bigint[], $3::date[]) as v(idx, security_id, date)
+    left join lateral (${latestPriceSql('v.security_id', 'p.date < v.date', 'p.close, p.date')}
+    ) lp on true`, [items.map((_, i) => i), items.map((p) => p.security_id), items.map((p) => p.date)]);
+  const out = items.map(() => null);
+  for (const r of rows) {
+    if (r.close === null || !D(r.close).gt(0)) continue;
+    const change = D(items[r.idx].close).div(r.close).minus(1).times(100);
+    out[r.idx] = { previous_date: r.date, previous_close: r.close, change_pct: change.toFixed(2), flagged: limit.gt(0) && change.abs().gt(limit) };
+  }
+  return out;
 }
 
 /** Latest price on or before `date` for many securities in one query: Map(securityId -> { close, date }). */
@@ -29,9 +76,10 @@ export async function getPrices(db, securityIds, date) {
   if (!ids.length) return out;
   const rows = await many(
     db,
-    `select distinct on (security_id) security_id, close, date from price
-     where security_id = any($1::bigint[]) and date <= $2
-     order by security_id, date desc, id desc`,
+    `select distinct on (p.security_id) p.security_id, p.close, p.date
+     from (select security_id, max(date) as date from price where security_id = any($1::bigint[]) and date <= $2 group by security_id) m
+     join price p on p.security_id = m.security_id and p.date = m.date
+     order by p.security_id, ${sourceRank('p')}`,
     [ids, date],
   );
   for (const r of rows) out.set(r.security_id, { close: r.close, date: r.date });
@@ -96,7 +144,7 @@ export function findStalePrices(db, date, securityIds = null) {
      left join lateral (
        select p.date, p.close from price p where p.security_id = s.id and p.date <= $1::date order by p.date desc, p.id desc limit 1
      ) lp on true
-     where s.active and st.family <> 'cash'
+     where s.active and st.family <> 'cash' and s.listing_status <> 'delisted'
        and coalesce(s.expiry_date, s.maturity_date, $1::date) >= $1::date
        and (lp.date is null or lp.date < $1::date - ${STALE_AFTER_DAYS})
        and ($2::bigint[] is null or s.id = any($2::bigint[]))

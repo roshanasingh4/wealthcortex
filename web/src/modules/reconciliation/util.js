@@ -21,3 +21,23 @@ export const breakShort = (type) => BREAK_TYPES.find((b) => b.value === type)?.s
 export const BREAK_STATUSES = [{ value: 'open', label: 'Open' }, { value: 'explained', label: 'Explained' }, { value: 'resolved', label: 'Resolved' }];
 // An open break needs attention (red, where the shared mapping reads "open" as healthy); explained is settled, resolved is done.
 export const breakTone = (status) => ({ open: 'negative', explained: 'neutral', resolved: 'positive' }[status] || 'neutral');
+
+/** Why a break was explained or resolved. The same codes as REASON_CODES on the server. */
+export const REASON_CODES = [
+  { value: 'timing', label: 'Timing: clears on settlement' },
+  { value: 'missing_transaction', label: 'Transaction not booked yet' },
+  { value: 'corporate_action', label: 'Corporate action not applied yet' },
+  { value: 'booking_error', label: 'Error in the books' },
+  { value: 'statement_error', label: 'Error on the statement' },
+  { value: 'fees_charges', label: 'Fees, charges or interest' },
+  { value: 'rounding', label: 'Rounding' },
+  { value: 'other', label: 'Other' },
+];
+export const reasonLabel = (code) => REASON_CODES.find((r) => r.value === code)?.label || code || '';
+
+/** "Today", "1 day", "12 days": how long a break has been open since it was first seen. */
+export const ageLabel = (days) => (days === null || days === undefined ? '—' : Number(days) <= 0 ? 'Today' : Number(days) === 1 ? '1 day' : `${days} days`);
+/** Older breaks stand out: a week is a warning, a month is late. */
+export const ageTone = (days) => (Number(days) > 30 ? 'negative' : Number(days) > 7 ? 'warning' : 'neutral');
+
+export const ASSIGNED = [{ value: 'mine', label: 'To me' }, { value: 'unassigned', label: 'To nobody' }];

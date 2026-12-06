@@ -42,8 +42,8 @@ const show = (route, routes) => {
 describe('Books', () => {
   it('has a tab for every book', () => {
     show('/accounting', {});
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Bank book', 'Security ledger', 'Capital register', 'Open lots', 'Trial balance', 'Profit and loss', 'Balance sheet', 'Income', 'Expenses']);
-    expect(BOOKS).toHaveLength(9);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Bank book', 'Security ledger', 'Capital register', 'Open lots', 'Trial balance', 'Movements', 'Profit and loss', 'Balance sheet', 'Income', 'Expenses']);
+    expect(BOOKS).toHaveLength(10);
   });
 
   it('shows the trial balance totals and says it is in balance', async () => {
@@ -55,6 +55,24 @@ describe('Books', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('row', { name: /^BANK/ })).toHaveTextContent('Asset');
     expect(screen.getByText(/As of 1 Dec 2026/)).toBeInTheDocument();
+  });
+
+  it('shows opening balances, movements and closing balances of the ledger for a period', async () => {
+    show('/accounting?book=trial-balance-movement', {
+      'GET /api/accounting/trial-balance-movement': {
+        from: '2025-01-01', to: '2025-03-31',
+        columns: [{ key: 'code', label: 'Code' }, { key: 'name', label: 'Ledger account' }, { key: 'opening_debit', label: 'Opening debit', type: 'money' }, { key: 'opening_credit', label: 'Opening credit', type: 'money' },
+          { key: 'debit', label: 'Debits', type: 'money' }, { key: 'credit', label: 'Credits', type: 'money' }, { key: 'closing_debit', label: 'Closing debit', type: 'money' }, { key: 'closing_credit', label: 'Closing credit', type: 'money' }],
+        rows: [
+          { code: 'BANK', name: 'Bank', kind: 'asset', opening_debit: '924220.0000', opening_credit: '0.0000', debit: '3711.0000', credit: '2721.0000', closing_debit: '925210.0000', closing_credit: '0.0000' },
+          { code: 'CAPITAL', name: 'Capital', kind: 'capital', opening_debit: '0.0000', opening_credit: '924220.0000', debit: '0.0000', credit: '990.0000', closing_debit: '0.0000', closing_credit: '925210.0000' },
+        ],
+        totals: { opening_debit: '924220.0000', opening_credit: '924220.0000', debit: '3711.0000', credit: '3711.0000', closing_debit: '925210.0000', closing_credit: '925210.0000', difference: '0.0000' },
+      },
+    });
+    // an account with nothing on one side shows a blank there, not 0.00
+    expect(cells(await screen.findByRole('row', { name: /^BANK/ }))).toEqual(['BANK', 'Bank', '9,24,220.00', '', '3,711.00', '2,721.00', '9,25,210.00', '']);
+    expect(cells(screen.getByRole('row', { name: /^Total/ }))).toEqual(['Total', '', '9,24,220.00', '9,24,220.00', '3,711.00', '3,711.00', '9,25,210.00', '9,25,210.00']);
   });
 
   it('says by how much the trial balance is out', async () => {

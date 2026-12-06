@@ -46,6 +46,17 @@ export function transactionTemplate({ code, name, description, columns, dateKey,
   return registerTemplate({
     code, name, description, target: 'transaction', columns, requiresApproval: true,
 
+    // What the row would post, for finding the same row in another batch (the framework's flagDuplicates). One key
+    // space for every transaction template, so a deposit in a capital-flows file meets the same deposit in a
+    // transactions file. A row with an external reference is identified by that instead: the same reference again
+    // is skipped when posting.
+    keySpace: 'transaction',
+    businessKey(parsed) {
+      if (has(parsed.external_ref)) return null;
+      const t = toInput(parsed, null) || {};
+      return [t.account_id, t.type, t.security_id, t.trade_date, t.quantity, t.price, t.gross_amount, t.net_amount];
+    },
+
     validateRow(ctx, row) {
       return [...accountErrors(ctx, row, dateKey), ...securityErrors(ctx, row), ...(validateRow ? validateRow(ctx, row) || [] : [])];
     },
@@ -137,8 +148,12 @@ transactionTemplate({
     amount('price', 'Price', { aliases: ['rate', 'nav'], example: '251.40' }),
     amount('gross_amount', 'Gross amount', { aliases: ['gross', 'amount', 'trade value'], example: '25140.00' }),
     amount('brokerage', 'Brokerage', { example: '25.14' }),
-    amount('taxes', 'Taxes', { aliases: ['tax', 'stt', 'gst'], example: '30.20' }),
-    amount('other_charges', 'Other charges', { aliases: ['charges', 'other charge', 'stamp duty'], example: '0' }),
+    amount('taxes', 'Taxes (total)', { aliases: ['tax', 'taxes', 'total taxes', 'total tax'], example: '30.20' }),
+    // Parts of the taxes. With no total given the total is their sum; with one, it must cover them.
+    amount('stt', 'Securities transaction tax', { aliases: ['stt', 'ctt', 'transaction tax', 'securities transaction tax'], example: '25.14' }),
+    amount('stamp_duty', 'Stamp duty', { aliases: ['stamp duty', 'stamp', 'stamp charges'], example: '0.54' }),
+    amount('gst', 'GST', { aliases: ['gst', 'gst on brokerage', 'service tax', 'igst', 'cgst sgst'], example: '4.52' }),
+    amount('other_charges', 'Other charges', { aliases: ['charges', 'other charge'], example: '0' }),
     amount('accrued_interest', 'Accrued interest', { example: '' }),
     amount('net_amount', 'Net amount', { aliases: ['net', 'settlement amount'], example: '25195.34' }),
     col('broker', 'Broker code', 'code', { lookup: 'broker', aliases: ['broker'], example: '' }),
@@ -147,7 +162,12 @@ transactionTemplate({
   ],
   validateRow(ctx, row) {
     const p = row.parsed;
-    const out = nonNegative(row, ['price', 'brokerage', 'taxes', 'other_charges']);
+    const out = nonNegative(row, ['price', 'brokerage', 'taxes', 'stt', 'stamp_duty', 'gst', 'other_charges']);
+    const parts = ['stt', 'stamp_duty', 'gst'].filter((k) => has(p[k]));
+    if (has(p.taxes) && parts.length && out.length === 0) {
+      const sum = parts.reduce((s, k) => s.plus(D(p[k])), D(0));
+      if (sum.gt(D(p.taxes))) out.push({ path: 'taxes', message: `Less than the transaction tax, stamp duty and GST on this row (${sum.toFixed(2)}). Leave it empty to use their sum` });
+    }
     if (p.settle_date && p.settle_date < p.trade_date) out.push({ path: 'settle_date', message: 'Cannot be before the trade date' });
     const type = ctx.record('txn_type', p.type);
     if (type && type.qty_effect !== 0) {
@@ -161,7 +181,8 @@ transactionTemplate({
     trade_date: p.trade_date, settle_date: val(p.settle_date),
     // Files often show sells and outflows as negative figures; the type already says the direction.
     quantity: abs(p.quantity), price: val(p.price), gross_amount: abs(p.gross_amount),
-    brokerage: val(p.brokerage), taxes: val(p.taxes), other_charges: val(p.other_charges), accrued_interest: abs(p.accrued_interest),
+    brokerage: val(p.brokerage), taxes: val(p.taxes), stt: val(p.stt), stamp_duty: val(p.stamp_duty), gst: val(p.gst),
+    other_charges: val(p.other_charges), accrued_interest: abs(p.accrued_interest),
     net_amount: val(p.net_amount), broker_id: p.broker_id ?? undefined, external_ref: val(p.external_ref), narration: val(p.narration),
   }),
 });

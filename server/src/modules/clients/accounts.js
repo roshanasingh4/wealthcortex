@@ -2,6 +2,8 @@
 import { insert, many, one } from '../../db.js';
 import { notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
+import { addDays, isDate, today } from '../../lib/dates.js';
+import { getParam } from '../../lib/params.js';
 import { revealRow, revealRows } from '../../lib/sensitive.js';
 
 /** The account row, or a 404. */
@@ -37,7 +39,7 @@ export const defaultBank = (db, accountId) => defaultLink(
   db,
   'account_bank',
   `select ab.*, b.code as bank_code, b.name as bank_name from account_bank ab join bank b on b.id = ab.bank_id
-   where ab.account_id = $1 order by ab.is_default desc, ab.id limit 2`,
+   where ab.account_id = $1 and ab.active order by ab.is_default desc, ab.id limit 2`,
   accountId,
 );
 
@@ -164,4 +166,54 @@ export async function getAccountFull(db, id) {
   revealRows('account_bank', banks);
   revealRows('account_custody', custody);
   return { ...account, holders, nominees, banks, custody, brokers, benchmarks, status_history };
+}
+
+// ---- KYC validity ----
+
+export const KYC_REVIEW_MAX_DAYS = 366;
+
+/**
+ * Accounts whose KYC needs attention on `asOf`: not verified yet, expired, lapsed (still marked verified but the
+ * validity date has passed) or due to lapse within `withinDays`. Closed accounts are left out.
+ *
+ * @param options { asOf = today, withinDays = parameter kyc_review_days (30), accountIds = null (every account) }
+ * @returns { as_of, within_days, rows: [{ account_id, code, name, owner_code, owner_name, status, kyc_status,
+ *            kyc_verified_on, kyc_valid_until, days_left, review: 'pending' | 'expired' | 'lapsed' | 'due' }],
+ *            totals: { pending, expired, lapsed, due } }
+ */
+export async function kycReview(db, { asOf = today(), withinDays = null, accountIds = null } = {}) {
+  const configured = Number(await getParam(db, 'kyc_review_days', 30));
+  const days = Math.min(KYC_REVIEW_MAX_DAYS, Math.max(0, Number.isInteger(withinDays) ? withinDays : (Number.isInteger(configured) ? configured : 30)));
+  const rows = await many(db, `
+    select a.id as account_id, a.code, a.name, o.code as owner_code, o.name as owner_name, a.status, a.kyc_status, a.kyc_verified_on, a.kyc_valid_until,
+           (a.kyc_valid_until - $1::date) as days_left
+    from account a join owner o on o.id = a.owner_id
+    where a.status <> 'closed' and ($3::bigint[] is null or a.id = any($3::bigint[]))
+      and (a.kyc_status <> 'verified' or (a.kyc_valid_until is not null and a.kyc_valid_until <= $2::date))
+    order by a.kyc_valid_until nulls first, a.code
+    limit 2000`, [asOf, addDays(asOf, days), accountIds]);
+  const totals = { pending: 0, expired: 0, lapsed: 0, due: 0 };
+  for (const r of rows) {
+    if (r.kyc_status === 'pending') r.review = 'pending';
+    else if (r.kyc_status === 'expired') r.review = 'expired';
+    else r.review = r.days_left < 0 ? 'lapsed' : 'due';
+    totals[r.review] += 1;
+  }
+  return { as_of: asOf, within_days: days, rows, totals };
+}
+
+/**
+ * Mark as expired every account still shown as verified whose validity date is before `asOf`.
+ * This is a consequence of a date the maker and checker already agreed, so the account is not sent back for
+ * approval. One audit row per account. Call inside a transaction.
+ * @returns { as_of, expired: [{ account_id, code, kyc_valid_until }] }
+ */
+export async function expireLapsedKyc(db, asOf = today(), user = null, accountIds = null) {
+  if (!isDate(asOf)) throw new Error('expireLapsedKyc needs a date');
+  const expired = await many(db, `
+    update account set kyc_status = 'expired', updated_at = now()
+    where kyc_status = 'verified' and kyc_valid_until < $1::date and status <> 'closed' and ($2::bigint[] is null or id = any($2::bigint[]))
+    returning id as account_id, code, kyc_valid_until`, [asOf, accountIds]);
+  for (const a of expired) await audit(db, user, 'account', a.account_id, 'kyc_expire', { kyc_status: 'verified' }, { kyc_status: 'expired', kyc_valid_until: a.kyc_valid_until, as_of: asOf });
+  return { as_of: asOf, expired };
 }

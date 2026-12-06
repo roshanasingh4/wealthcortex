@@ -23,11 +23,21 @@ export const RULE_KINDS = {
   min_cash_amount: { label: 'Minimum cash (amount)', targets: ['none'], unit: 'amount' },
   freeze_quantity: { label: 'Frozen quantity', targets: ['security'], unit: 'count' },
   max_order_value: { label: 'Maximum order value', targets: ['none'], unit: 'amount' },
+  max_order_pct: { label: 'Maximum order size (% of portfolio)', targets: ['none'], unit: 'pct' },
+  max_security_type_pct: { label: 'Maximum in a security type', targets: ['security_type'], unit: 'pct' },
+  min_security_pct: { label: 'Minimum in a security', targets: ['security'], unit: 'pct' },
+  min_positions: { label: 'Minimum number of positions', targets: ['none'], unit: 'count' },
+  max_cash_pct: { label: 'Maximum cash (%)', targets: ['none'], unit: 'pct' },
 };
 
 const SPECIFICITY = { account: 4, family_group: 3, strategy: 2, firm: 1 };
-const MIN_KINDS = new Set(['min_asset_class_pct', 'min_cash_pct', 'min_cash_amount']);
-const TRADE_ONLY = new Set(['no_buy', 'no_sell', 'max_order_value']);
+const MIN_KINDS = new Set(['min_asset_class_pct', 'min_cash_pct', 'min_cash_amount', 'min_security_pct', 'min_positions']);
+const TRADE_ONLY = new Set(['no_buy', 'no_sell', 'max_order_value', 'max_order_pct']);
+
+/** True for a rule that sets a floor: its breach gets worse as the figure falls. */
+export const isMinKind = (kind) => MIN_KINDS.has(kind);
+/** Is measurement `a` further past a rule's limit than `b`? */
+export const furtherOut = (kind, a, b) => (MIN_KINDS.has(kind) ? D(a).lt(D(b)) : D(a).gt(D(b)));
 
 /** 14.2, 10, 0.05: at most `dp` decimals, no trailing zeros. */
 export function plain(v, dp = 2) {
@@ -189,7 +199,19 @@ function measure(rule, portfolio) {
       const name = rule.target_label || inClass[0]?.asset_class || 'this asset class';
       return [(rule.kind === 'max_asset_class_pct' ? max : min)('class', name, pctOf(value, net))];
     }
+    case 'max_security_type_pct': {
+      if (!net.gt(0)) return [];
+      const ofType = positions.filter((p) => matchesTarget(rule, p));
+      return [max('type', rule.target_label || 'this security type', pctOf(ofType.reduce((s, p) => s.plus(D(p.market_value)), ZERO), net))];
+    }
+    case 'min_security_pct': {
+      if (!net.gt(0)) return [];
+      const p = positions.find((x) => Number(x.security_id) === Number(rule.target_id));
+      return [min(`s${rule.target_id}`, p?.security_name || rule.target_label || 'the security', p ? pctOf(p.market_value, net) : ZERO)];
+    }
     case 'max_positions': return [max('count', 'positions', D(positions.length))];
+    case 'min_positions': return [min('count', 'positions', D(positions.length))];
+    case 'max_cash_pct': return net.gt(0) ? [max('cash', 'Cash', pctOf(portfolio.cash, net))] : [];
     case 'min_cash_pct': return net.gt(0) ? [min('cash', 'Cash', pctOf(portfolio.cash, net))] : [];
     case 'min_cash_amount': return [min('cash', 'Cash', D(portfolio.cash))];
     case 'freeze_quantity': {
@@ -210,7 +232,11 @@ function message(rule, m, future) {
     case 'max_issuer_pct': return `Securities of ${m.name} ${future ? 'would be' : 'are'} ${a}% of the portfolio; the limit is ${l}%`;
     case 'max_asset_class_pct': return `${m.name} ${is} ${a}% of the portfolio; the limit is ${l}%`;
     case 'min_asset_class_pct': return `${m.name} ${is} ${a}% of the portfolio; the minimum is ${l}%`;
+    case 'max_security_type_pct': return `${m.name} ${is} ${a}% of the portfolio; the limit is ${l}%`;
+    case 'min_security_pct': return `${m.name} ${is} ${a}% of the portfolio; the minimum is ${l}%`;
     case 'max_positions': return `The portfolio ${future ? 'would hold' : 'holds'} ${a} positions; the limit is ${l}`;
+    case 'min_positions': return `The portfolio ${future ? 'would hold' : 'holds'} ${a} positions; the minimum is ${l}`;
+    case 'max_cash_pct': return `Cash ${is} ${a}% of the portfolio; the limit is ${l}%`;
     case 'min_cash_pct': return `Cash ${is} ${a}% of the portfolio; the minimum is ${l}%`;
     case 'min_cash_amount': return `Cash ${is} ${grouped(m.actual)}; the minimum is ${grouped(m.limit)}`;
     default: return '';
@@ -252,6 +278,11 @@ export function evaluate(rules, portfolio, proposedTrades = []) {
           out.push(violation(rule, { actual: f6(value), limit: f6(0), message: `${name} is on the no-buy list${why}`, subject_key: `s${t.security_id}`, subject_name: name, security_id: Number(t.security_id) }));
         } else if (rule.kind === 'no_sell' && t.side === 'sell' && matchesTarget(rule, sec)) {
           out.push(violation(rule, { actual: f6(value), limit: f6(0), message: `${name} is on the no-sell list${why}`, subject_key: `s${t.security_id}`, subject_name: name, security_id: Number(t.security_id) }));
+        } else if (rule.kind === 'max_order_pct' && D(portfolio.net_value).gt(0) && pctOf(value, portfolio.net_value).gt(D(rule.limit_value))) {
+          out.push(violation(rule, {
+            actual: f6(pctOf(value, portfolio.net_value)), limit: f6(rule.limit_value), subject_key: `s${t.security_id}`, subject_name: name, security_id: Number(t.security_id),
+            message: `This order is ${plain(pctOf(value, portfolio.net_value))}% of the portfolio; the limit per order is ${plain(rule.limit_value)}%`,
+          }));
         } else if (rule.kind === 'max_order_value' && value.gt(D(rule.limit_value))) {
           out.push(violation(rule, {
             actual: f6(value), limit: f6(rule.limit_value), subject_key: `s${t.security_id}`, subject_name: name, security_id: Number(t.security_id),
@@ -348,7 +379,12 @@ export function ruleSentence(rule) {
     case 'max_issuer_pct': text = `${who} may hold at most ${l}% in securities of ${rule.target_kind === 'issuer' ? t || 'the chosen issuer' : 'any one issuer'}`; break;
     case 'max_asset_class_pct': text = `${who} may hold at most ${l}% in ${t || 'the chosen asset class'}`; break;
     case 'min_asset_class_pct': text = `${who} must hold at least ${l}% in ${t || 'the chosen asset class'}`; break;
+    case 'max_security_type_pct': text = `${who} may hold at most ${l}% in securities of type ${t || 'the chosen type'}`; break;
+    case 'min_security_pct': text = `${who} must hold at least ${l}% in ${t || 'the chosen security'}`; break;
     case 'max_positions': text = `${who} may hold at most ${l} positions`; break;
+    case 'min_positions': text = `${who} must hold at least ${l} positions`; break;
+    case 'max_cash_pct': text = `${who} may keep at most ${l}% in cash`; break;
+    case 'max_order_pct': text = `${who} may not place a single order above ${l}% of the portfolio`; break;
     case 'min_cash_pct': text = `${who} must keep at least ${l}% in cash`; break;
     case 'min_cash_amount': text = `${who} must keep at least ${amount} in cash`; break;
     case 'freeze_quantity': text = `${who} must keep ${l} units of ${t || 'the chosen security'}; they are frozen and may not be sold`; break;

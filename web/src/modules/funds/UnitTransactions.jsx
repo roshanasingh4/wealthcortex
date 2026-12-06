@@ -4,9 +4,9 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate, formatMoney, today } from '../../lib/format.js';
 import { ArrowLeftRight, Ban, CheckCheck, MoreHorizontal, Plus, Repeat, SearchX, Undo2 } from 'lucide-react';
-import { Banner, Button, DataTable, DateInput, Dialog, DropdownMenu, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem, NumberInput, SegmentedControl, Select, Textarea, useToast } from '../../ui';
+import { Banner, Button, DataTable, DateInput, Dialog, DropdownMenu, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem, NumberInput, SegmentedControl, Select, Textarea, TextInput, useToast } from '../../ui';
 import { Investor, MappedStatus } from './parts.jsx';
-import { classOptions, compareDecimal, formatNav, formatUnits, investorOptions, isPositive, KIND_LABELS, TXN_STATUS, WRITE_ROLES } from './util.js';
+import { afterCutoff, classOptions, compareDecimal, formatNav, formatUnits, investorOptions, isPositive, isTime, KIND_LABELS, shortTime, TXN_STATUS, WRITE_ROLES } from './util.js';
 
 const STATUS_OPTIONS = [{ value: 'pending', label: 'Pending NAV' }, { value: 'allotted', label: 'Allotted' }, { value: 'cancelled', label: 'Cancelled' }];
 
@@ -52,7 +52,7 @@ export function SubscriptionDialog({ open, onClose, fund, investors, classes }) 
     <EntryDialog
       open={open} onClose={onClose} title="Record subscription"
       description="The money is posted to the fund account on this date. Units are allotted once the NAV of the date is published." submitLabel="Record subscription" formId="funds-subscribe" done="Subscription recorded"
-      initial={{ investor_account_id: '', date: today(), amount: '', entry_load: '', class: '' }}
+      initial={{ investor_account_id: '', date: today(), amount: '', entry_load: '', class: '', received_time: '' }}
       validate={(v) => {
         const e = {};
         if (!v.investor_account_id) e.investor_account_id = 'Choose the investor.';
@@ -60,9 +60,10 @@ export function SubscriptionDialog({ open, onClose, fund, investors, classes }) 
         if (!isPositive(v.amount)) e.amount = 'Enter an amount greater than zero.';
         else if (v.entry_load && compareDecimal(v.entry_load, v.amount) >= 0) e.entry_load = 'The entry load must be less than the amount.';
         if (fund.classes_enabled && !v.class) e.class = 'Choose the unit class.';
+        if (v.received_time && !isTime(v.received_time)) e.received_time = 'Enter the time as hours and minutes, like 14:30.';
         return e;
       }}
-      send={(v) => api.post(`/funds/${fund.id}/subscribe`, { investor_account_id: Number(v.investor_account_id), date: v.date, amount: v.amount, entry_load: v.entry_load || undefined, class: v.class || undefined })}
+      send={(v) => api.post(`/funds/${fund.id}/subscribe`, { investor_account_id: Number(v.investor_account_id), date: v.date, amount: v.amount, entry_load: v.entry_load || undefined, class: v.class || undefined, received_time: v.received_time || undefined })}
     >
       {({ v, set, errors }) => (
         <>
@@ -74,6 +75,14 @@ export function SubscriptionDialog({ open, onClose, fund, investors, classes }) 
             <Field label="Amount" required error={errors.amount}><NumberInput value={v.amount} onChange={set('amount')} allowNegative={false} /></Field>
             <Field label="Entry load" help="An amount kept by the fund; units are bought with the rest" error={errors.entry_load}><NumberInput value={v.entry_load} onChange={set('entry_load')} allowNegative={false} /></Field>
             {fund.classes_enabled ? <Field label="Unit class" required error={errors.class}><Select value={v.class} onChange={set('class')} placeholder="Choose a class" options={classOptions(classes)} /></Field> : null}
+            {fund.dealing_cutoff_time ? (
+              <Field label="Time received" error={errors.received_time} span="full"
+                help={afterCutoff(fund, v.received_time)
+                  ? `After the ${shortTime(fund.dealing_cutoff_time)} cut-off: it is dealt at the NAV of the next day, not of this date`
+                  : `The cut-off is ${shortTime(fund.dealing_cutoff_time)}. Later than that is dealt at the NAV of the next day. Leave empty if it was in time`}>
+                <TextInput value={v.received_time} onChange={set('received_time')} placeholder="14:30" inputMode="numeric" />
+              </Field>
+            ) : null}
           </FormGrid>
         </>
       )}
@@ -86,17 +95,18 @@ export function RedemptionDialog({ open, onClose, fund, investors, classes }) {
     <EntryDialog
       open={open} onClose={onClose} title="Record redemption"
       description="The redemption is priced at the NAV published for its date. The money leaves the fund account when it is allotted." submitLabel="Record redemption" formId="funds-redeem" done="Redemption recorded"
-      initial={{ investor_account_id: '', date: today(), by: 'units', quantity: '', exit_load_pct: '', class: '' }}
+      initial={{ investor_account_id: '', date: today(), by: 'units', quantity: '', exit_load_pct: '', class: '', received_time: '' }}
       validate={(v) => {
         const e = {};
         if (!v.investor_account_id) e.investor_account_id = 'Choose the investor.';
         if (!v.date) e.date = 'Enter the redemption date.';
         if (!isPositive(v.quantity)) e.quantity = v.by === 'units' ? 'Enter the units to redeem.' : 'Enter the amount to redeem.';
         if (fund.classes_enabled && !v.class) e.class = 'Choose the unit class.';
+        if (v.received_time && !isTime(v.received_time)) e.received_time = 'Enter the time as hours and minutes, like 14:30.';
         return e;
       }}
       send={(v) => api.post(`/funds/${fund.id}/redeem`, {
-        investor_account_id: Number(v.investor_account_id), date: v.date, [v.by]: v.quantity, exit_load_pct: v.exit_load_pct || undefined, class: v.class || undefined,
+        investor_account_id: Number(v.investor_account_id), date: v.date, [v.by]: v.quantity, exit_load_pct: v.exit_load_pct || undefined, class: v.class || undefined, received_time: v.received_time || undefined,
       })}
     >
       {({ v, set, errors }) => (
@@ -110,6 +120,14 @@ export function RedemptionDialog({ open, onClose, fund, investors, classes }) {
             <Field label={v.by === 'units' ? 'Units' : 'Amount'} help={v.by === 'units' ? undefined : 'The value of the units redeemed'} required error={errors.quantity || errors.units || errors.amount}><NumberInput value={v.quantity} onChange={set('quantity')} allowNegative={false} /></Field>
             <Field label="Exit load %" help="Of the value redeemed" error={errors.exit_load_pct}><NumberInput value={v.exit_load_pct} onChange={set('exit_load_pct')} allowNegative={false} /></Field>
             {fund.classes_enabled ? <Field label="Unit class" required error={errors.class}><Select value={v.class} onChange={set('class')} placeholder="Choose a class" options={classOptions(classes)} /></Field> : null}
+            {fund.dealing_cutoff_time ? (
+              <Field label="Time received" error={errors.received_time} span="full"
+                help={afterCutoff(fund, v.received_time)
+                  ? `After the ${shortTime(fund.dealing_cutoff_time)} cut-off: it is dealt at the NAV of the next day, not of this date`
+                  : `The cut-off is ${shortTime(fund.dealing_cutoff_time)}. Later than that is dealt at the NAV of the next day. Leave empty if it was in time`}>
+                <TextInput value={v.received_time} onChange={set('received_time')} placeholder="14:30" inputMode="numeric" />
+              </Field>
+            ) : null}
           </FormGrid>
         </>
       )}
@@ -222,9 +240,14 @@ export function UnitTransactions({ fund, classes, navDate }) {
           { key: 'kind', label: 'Transaction', format: (v) => KIND_LABELS[v] ?? v },
           { key: 'amount', label: 'Amount', format: 'money' },
           { key: 'nav_per_unit', label: 'NAV per unit', align: 'right', format: (v) => formatNav(v) },
-          { key: 'units', label: 'Units', align: 'right', format: (v, row) => formatUnits(v ?? row.requested_units) },
+          { key: 'units', label: 'Units', align: 'right', format: (v, row) => formatUnits(v ?? row.requested_units, fund.unit_precision) },
           { key: 'proceeds', label: 'Paid out', format: 'money' },
-          { key: 'status', label: 'Status', render: (row) => <MappedStatus status={row.status} map={TXN_STATUS} /> },
+          { key: 'status', label: 'Status', render: (row) => (
+            <>
+              <MappedStatus status={row.status} map={TXN_STATUS} />
+              {row.status === 'pending' && row.dealing_date ? <span className="funds-tablenote"> Received after the cut-off: dealt from {formatDate(row.dealing_date)}</span> : null}
+            </>
+          ) },
         ]}
         rowActions={canWrite ? (row) => (row.status === 'pending'
           ? <IconButton icon={Ban} label="Cancel" size="sm" onClick={() => { setCancelling(row); setReason(''); setReasonError(''); }} /> : null) : undefined}

@@ -5,7 +5,8 @@ import { asyncHandler, badRequest } from '../../http.js';
 import { accountsFromRequest } from '../../lib/coverage.js';
 import { isDate, today } from '../../lib/dates.js';
 import {
-  balanceSheet, bankBook, capitalRegister, expenses, income, openLots, profitLoss, realizedGains, securityLedger, trialBalance,
+  balanceSheet, bankBook, capitalRegister, expenses, generalLedger, income, ledgerAccounts, openLots, profitLoss, realizedGains, securityLedger, trialBalance,
+  trialBalanceMovement,
 } from './books.js';
 
 export * from './books.js';
@@ -60,6 +61,14 @@ export default {
       return income(req.db, ids, from, to, kind);
     });
     ranged('expenses', (req, ids, from, to) => expenses(req.db, ids, from, to));
+    ranged('trial-balance-movement', (req, ids, from, to) => trialBalanceMovement(req.db, ids, from, to));
+    ranged('general-ledger', async (req, ids, from, to) => {
+      const raw = req.query.ledger;
+      const code = raw === undefined || raw === '' ? null : String(raw);
+      const known = await ledgerAccounts(req.db);
+      if (code !== null && !known.some((l) => l.code === code)) throw badRequest('ledger is not a ledger account code', [{ path: 'ledger', message: `One of: ${known.map((l) => l.code).join(', ')}` }]);
+      return { ledger: code, ledgers: known, ...(await generalLedger(req.db, ids, code, from, to)) };
+    });
 
     dated('open-lots', (req, ids, asOf) => openLots(req.db, ids, asOf, { securityId: securityFilter(req) }));
     dated('trial-balance', (req, ids, asOf) => trialBalance(req.db, ids, asOf));

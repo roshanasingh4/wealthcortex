@@ -15,7 +15,15 @@ export const RULE_KINDS = {
   min_cash_amount: { label: 'Minimum cash (amount)', targets: ['none'], unit: 'amount' },
   freeze_quantity: { label: 'Frozen quantity', targets: ['security'], unit: 'count' },
   max_order_value: { label: 'Maximum order value', targets: ['none'], unit: 'amount' },
+  max_order_pct: { label: 'Maximum order size (% of portfolio)', targets: ['none'], unit: 'pct' },
+  max_security_type_pct: { label: 'Maximum in a security type', targets: ['security_type'], unit: 'pct' },
+  min_security_pct: { label: 'Minimum in a security', targets: ['security'], unit: 'pct' },
+  min_positions: { label: 'Minimum number of positions', targets: ['none'], unit: 'count' },
+  max_cash_pct: { label: 'Maximum cash (%)', targets: ['none'], unit: 'pct' },
 };
+
+/** Kinds that only stop a trade: nothing is left in breach afterwards, so they have no period to cure one. */
+export const TRADE_ONLY_KINDS = ['no_buy', 'no_sell', 'max_order_value', 'max_order_pct', 'freeze_quantity'];
 
 export const SCOPES = [
   { value: 'firm', label: 'Every account', resource: null },

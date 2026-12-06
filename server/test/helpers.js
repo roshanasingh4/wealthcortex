@@ -107,7 +107,7 @@ export const closeDb = () => pool.end();
 
 // ---- accounting factories ----
 
-/** A corporate bond (not equity oriented: long term after 1095 days). */
+/** A corporate bond. Unlisted (always short term) unless given an exchange_id, which makes it long term after 12 months. */
 export const makeBond = (o = {}) => makeSecurity({ subtype: 'BOND_CORP', name: 'Sample Bond 8% 2030', face_value: '1000', coupon_rate: '8', coupon_frequency: 2, ...o });
 
 /** A stock future with a contract multiplier. */

@@ -1,0 +1,78 @@
+/* Access review, parameter changes and data retention. Colours, sizes and spacing come from ui/tokens.css. */
+
+.admin-sees {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-sees__rule {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-tablefoot {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+}
+
+.admin-bulkform,
+.admin-bulkresult {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.admin-bulkresult p {
+  margin: 0;
+}
+
+.admin-bulkresult__list {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.admin-deactivate__who {
+  margin: 0 0 var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.admin-dormantdays {
+  width: 240px;
+}
+
+.admin-paramchange {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-12);
+}
+
+.admin-paramchange__old {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
+
+.admin-paramchange__new {
+  font-weight: 500;
+}
+
+.admin-paramkey {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-recordid {
+  width: 120px;
+}
+
+.admin-retention__note {
+  max-width: 960px;
+  margin-bottom: var(--space-4);
+}

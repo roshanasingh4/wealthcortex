@@ -9,13 +9,21 @@ import { CalendarX2, Layers, MoreHorizontal, Pencil, Plus, SearchX, Trash2, User
 import { useFirmContext } from '../../lib/firm.jsx';
 import {
   Banner, Button, Card, CardHeader, ConfirmDialog, DataTable, DateInput, Delta, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FormGrid, IconButton, KeyValue,
-  MenuItem, MenuSeparator, MetricCard, MetricRow, PageHeader, RefPicker, SearchInput, Skeleton, SkeletonText, StatusBadge, TextInput, Textarea, useToast,
+  MenuItem, MenuSeparator, MetricCard, MetricRow, NumberInput, PageHeader, RefPicker, SearchInput, SegmentedControl, Select, Skeleton, SkeletonText, StatusBadge,
+  TextInput, Textarea, useToast,
 } from '../../ui';
 import { Notes } from './PeriodTable.jsx';
 import './performance.css';
 
 const WRITE_ROLES = ['admin', 'operations', 'fund_manager'];
-const BLANK = { code: '', name: '', strategy_id: null, benchmark_id: null, inception_date: '', description: '' };
+const BLANK = { code: '', name: '', strategy_id: null, benchmark_id: null, inception_date: '', membership_rule: 'daily', minimum_assets: '', dispersion_min_accounts: '6', description: '' };
+const MEMBERSHIP_RULES = [
+  { value: 'daily', label: 'From the entry date to the exit date' },
+  { value: 'full_months', label: 'For full calendar months only' },
+];
+const WEIGHTINGS = [{ value: 'asset', label: 'Asset-weighted' }, { value: 'equal', label: 'Equal-weighted' }];
+const YEAR_KINDS = [{ value: 'financial', label: 'Financial years' }, { value: 'calendar', label: 'Calendar years' }];
+const ruleLabel = (value) => MEMBERSHIP_RULES.find((r) => r.value === value)?.label || MEMBERSHIP_RULES[0].label;
 
 /** Create or edit a composite. `composite` is the row being edited, `{}` for a new one, or null when closed. */
 function CompositeDialog({ composite, onClose, onSaved }) {
@@ -26,7 +34,7 @@ function CompositeDialog({ composite, onClose, onSaved }) {
   const [failure, setFailure] = useState('');
   useEffect(() => {
     if (!composite) return;
-    setV({ ...BLANK, ...Object.fromEntries(Object.keys(BLANK).map((k) => [k, composite[k] ?? BLANK[k]])) });
+    setV({ ...BLANK, ...Object.fromEntries(Object.keys(BLANK).map((k) => [k, composite[k] ?? BLANK[k]])), dispersion_min_accounts: String(composite.dispersion_min_accounts ?? BLANK.dispersion_min_accounts) });
     setErrors({});
     setFailure('');
   }, [composite]);
@@ -50,9 +58,14 @@ function CompositeDialog({ composite, onClose, onSaved }) {
     const missing = {};
     if (!v.code.trim()) missing.code = 'Enter a code.';
     if (!v.name.trim()) missing.name = 'Enter a name.';
+    const needed = String(v.dispersion_min_accounts).trim();
+    if (!/^\d+$/.test(needed) || Number(needed) < 2) missing.dispersion_min_accounts = 'Enter a whole number, 2 or more.';
     setErrors(missing);
     if (Object.keys(missing).length) return;
-    save.mutate({ ...v, code: v.code.trim(), name: v.name.trim(), inception_date: v.inception_date || null, description: v.description.trim() || null });
+    save.mutate({
+      ...v, code: v.code.trim(), name: v.name.trim(), inception_date: v.inception_date || null, description: v.description.trim() || null,
+      minimum_assets: String(v.minimum_assets ?? '').trim() || null, dispersion_min_accounts: Number(needed),
+    });
   };
 
   return (
@@ -79,6 +92,15 @@ function CompositeDialog({ composite, onClose, onSaved }) {
           <Field label="Inception date" help="Leave empty to start at the first entry date" error={errors.inception_date}>
             <DateInput value={v.inception_date} onChange={(inception_date) => set({ inception_date })} />
           </Field>
+          <Field label="Accounts count" help="Full calendar months: an account joins at the start of its first full month and leaves at the end of its last full month" error={errors.membership_rule}>
+            <Select value={v.membership_rule} onChange={(membership_rule) => set({ membership_rule })} options={MEMBERSHIP_RULES} />
+          </Field>
+          <Field label="Minimum account size" help="An account below this at the start of a month is left out for that month. Leave empty for no minimum" error={errors.minimum_assets}>
+            <NumberInput allowNegative={false} value={v.minimum_assets ?? ''} onChange={(minimum_assets) => set({ minimum_assets })} />
+          </Field>
+          <Field label="Accounts needed to show dispersion" help="Dispersion is left empty for a year with fewer accounts in the composite all year" error={errors.dispersion_min_accounts}>
+            <NumberInput integer allowNegative={false} value={v.dispersion_min_accounts} onChange={(dispersion_min_accounts) => set({ dispersion_min_accounts })} />
+          </Field>
           <Field label="Description" span="full" error={errors.description}><Textarea value={v.description} onChange={(description) => set({ description })} rows={3} /></Field>
         </FormGrid>
       </form>
@@ -103,7 +125,7 @@ export function Composites() {
     <>
       <PageHeader
         title="Composites"
-        description="The asset-weighted return of the accounts managed to one strategy, each counted for the days it was a member."
+        description="The return of the accounts managed to one strategy taken together, each counted for the time it was a member."
         actions={newButton}
       />
       {all?.length ? (
@@ -170,8 +192,12 @@ export function CompositePage() {
   const base = ['performance', 'composite', String(id)];
   const composite = useQuery({ queryKey: [...base, 'row'], queryFn: () => api.get(`/composites/${id}`) });
   const members = useQuery({ queryKey: [...base, 'members'], queryFn: () => api.get('/composite-members', { composite_id: id, pageSize: 500, sort: 'entry_date' }) });
-  const returnsParams = { to: coverage.as_of || undefined };
+  const [weighting, setWeighting] = useState('asset');
+  const [yearKind, setYearKind] = useState('financial');
+  const returnsParams = { to: coverage.as_of || undefined, weighting: weighting === 'asset' ? undefined : weighting };
   const returns = useQuery({ queryKey: [...base, 'returns', returnsParams], queryFn: () => api.get(`/performance/composites/${id}/returns`, returnsParams) });
+  const annualParams = { ...returnsParams, year: yearKind === 'financial' ? undefined : yearKind };
+  const annual = useQuery({ queryKey: [...base, 'annual', annualParams], queryFn: () => api.get(`/performance/composites/${id}/annual`, annualParams) });
   const reload = () => queryClient.invalidateQueries({ queryKey: base });
 
   const addMember = useMutation({
@@ -271,7 +297,8 @@ export function CompositePage() {
       <div className="performance-stack">
         {total || returns.isPending ? (
           <MetricRow columns={5} className="performance-riskrow">
-            <MetricCard label={total?.annualized ? 'Return, annualized' : 'Return'} loading={returns.isPending} value={formatPct(total?.return_pct, { sign: true })} signValue={total?.return_pct} hint={returns.data ? `Since ${formatDate(returns.data.from)}` : undefined} />
+            <MetricCard label={total?.annualized ? 'Return, annualized' : 'Return'} loading={returns.isPending} value={formatPct(total?.return_pct, { sign: true })} signValue={total?.return_pct}
+              hint={returns.data ? `After expenses, since ${formatDate(returns.data.from)}${total?.gross_return_pct ? `. Before expenses ${formatPct(total.gross_return_pct, { sign: true })}` : ''}` : undefined} />
             <MetricCard label="Benchmark" loading={returns.isPending} value={formatPct(total?.benchmark_return_pct, { sign: true })} hint={row.benchmark_id_label || 'No benchmark'} />
             <MetricCard label="Excess" loading={returns.isPending} value={formatPct(total?.excess_return_pct, { sign: true })} signValue={total?.excess_return_pct} hint="Composite less benchmark" />
             <MetricCard label="Accounts" icon={Users} loading={returns.isPending} value={formatQty(total?.accounts)} hint="At the latest month end" />
@@ -284,10 +311,13 @@ export function CompositePage() {
           { label: 'Strategy', value: row.strategy_id_label },
           { label: 'Benchmark', value: row.benchmark_id_label },
           { label: 'Inception date', value: row.inception_date ? formatDate(row.inception_date) : null },
+          { label: 'Accounts count', value: ruleLabel(row.membership_rule) },
+          { label: 'Minimum account size', value: row.minimum_assets ? formatMoney(row.minimum_assets, { currency, decimals: 0 }) : 'None' },
+          { label: 'Accounts needed to show dispersion', value: formatQty(row.dispersion_min_accounts ?? 6) },
         ]} />
 
         <Card>
-          <CardHeader title="Members" description="Each account counts from its entry date to its exit date" divided />
+          <CardHeader title="Members" description={row.membership_rule === 'full_months' ? 'Each account counts for the full calendar months between its entry date and its exit date' : 'Each account counts from its entry date to its exit date'} divided />
           {canWrite ? (
             <form className="performance-addmember" onSubmit={submitAdd} noValidate>
               <Field label="Account" required error={addErrors.account_id} className="performance-addmember__wide">
@@ -330,10 +360,49 @@ export function CompositePage() {
         </Card>
 
         <Card
-          title="Monthly returns"
-          description="The composite against its benchmark, month by month"
+          title="Returns by year"
+          description="After and before expenses, with the size of the composite, the spread between its accounts and three-year risk"
           flush
-          footer={<Notes asOf={returns.data?.to} notes={['Number of accounts and composite assets are as at each month end. Monthly returns are not annualized.']} />}
+          actions={
+            <div className="performance-range">
+              <SegmentedControl size="sm" aria-label="Weighting of the composite return" value={weighting} onChange={setWeighting} options={WEIGHTINGS} />
+              <SegmentedControl size="sm" aria-label="Kind of year" value={yearKind} onChange={setYearKind} options={YEAR_KINDS} />
+            </div>
+          }
+          footer={<Notes asOf={annual.data?.to} notes={annual.data?.notes} />}
+        >
+          <DataTable
+            caption="Returns by year"
+            frame={false}
+            rowKey="to"
+            maxHeight={420}
+            columns={[
+              { key: 'label', label: 'Year', render: (y) => (y.full_year ? y.label : `${y.label} (part year)`) },
+              { key: 'gross_return_pct', label: 'Before expenses', format: 'pct', signed: true },
+              { key: 'net_return_pct', label: 'After expenses', format: 'pct', signed: true },
+              { key: 'benchmark_return_pct', label: 'Benchmark', format: 'pct', className: 'performance-benchmark' },
+              { key: 'accounts', label: 'Accounts', format: 'qty' },
+              { key: 'assets', label: 'Composite assets', format: 'money' },
+              { key: 'pct_of_firm_assets', label: 'Share of firm assets', format: 'pct' },
+              { key: 'dispersion_asset_weighted_pct', label: 'Dispersion, asset-weighted', format: 'pct' },
+              { key: 'dispersion_equal_weighted_pct', label: 'Dispersion, equal-weighted', format: 'pct' },
+              { key: 'three_year_sd_pct', label: '3-year standard deviation', format: 'pct' },
+              { key: 'benchmark_three_year_sd_pct', label: 'Benchmark 3-year standard deviation', format: 'pct', className: 'performance-benchmark' },
+            ]}
+            rows={annual.data?.rows}
+            loading={annual.isPending}
+            error={annual.error}
+            onRetry={annual.refetch}
+            skeletonRows={3}
+            empty={{ icon: Layers, title: 'No returns yet', description: 'Returns appear once the composite has a member with an entry date on or before the as-of date.' }}
+          />
+        </Card>
+
+        <Card
+          title="Monthly returns"
+          description={`The composite against its benchmark, month by month, ${weighting === 'equal' ? 'equal-weighted' : 'asset-weighted'}`}
+          flush
+          footer={<Notes asOf={returns.data?.to} notes={['Number of accounts and composite assets are as at each month end. Monthly returns are not annualized.', ...(returns.data?.notes || [])]} />}
         >
           <DataTable
             caption="Monthly returns"
@@ -342,7 +411,8 @@ export function CompositePage() {
             maxHeight={480}
             columns={[
               { key: 'label', label: 'Month' },
-              { key: 'return_pct', label: 'Composite return', format: 'pct', signed: true },
+              { key: 'return_pct', label: 'After expenses', format: 'pct', signed: true },
+              { key: 'gross_return_pct', label: 'Before expenses', format: 'pct', signed: true },
               { key: 'benchmark_return_pct', label: 'Benchmark', format: 'pct', className: 'performance-benchmark' },
               { key: 'excess_return_pct', label: 'Excess', align: 'right', render: (m) => (m.excess_return_pct === null || m.excess_return_pct === undefined ? <span className="subtle">—</span> : <Delta value={m.excess_return_pct} />) },
               { key: 'cumulative_return_pct', label: 'Cumulative', format: 'pct', signed: true },

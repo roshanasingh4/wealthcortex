@@ -48,18 +48,30 @@ registerReport({
     return {
       title: `Unit holder register: ${fund.name}`, subtitle: `As of ${params.as_of}`,
       columns: [col('investor_code', 'Investor'), col('investor_name', 'Name'), ...(fund.classes_enabled ? [col('class_code', 'Class')] : []), col('units', 'Units', 'quantity'),
-        col('cost', 'Cost', 'money'), col('nav_per_unit', 'NAV per unit', 'price'), col('value', 'Value', 'money'), col('gain', 'Gain', 'money', { signed: true }), col('pct_of_fund', '% of fund', 'percent')],
+        col('cost', 'Cost', 'money'), col('nav_per_unit', 'NAV per unit', 'price'), col('value', 'Value', 'money'), col('gain', 'Gain', 'money', { signed: true }), col('pct_of_fund', '% of fund', 'percent'),
+        ...(reg.has_commitments ? [col('committed', 'Committed', 'money'), col('called', 'Drawn (called)', 'money'), col('received', 'Received', 'money'), col('undrawn', 'Undrawn', 'money')] : [])],
       rows: reg.rows,
-      totals: { units: reg.totals.units, cost: reg.totals.cost, value: reg.totals.value, gain: reg.totals.gain, pct_of_fund: reg.totals.pct_of_fund },
-      notes: [reg.nav_date ? `Valued at the NAV published for ${reg.nav_date}.` : 'No NAV is published on or before this date, so holdings are not valued.', 'Cost is the money paid in, at average cost after redemptions and transfers.'],
+      totals: { units: reg.totals.units, cost: reg.totals.cost, value: reg.totals.value, gain: reg.totals.gain, pct_of_fund: reg.totals.pct_of_fund, ...(reg.commitment_totals ?? {}) },
+      notes: [reg.nav_date ? `Valued at the NAV published for ${reg.nav_date}.` : 'No NAV is published on or before this date, so holdings are not valued.', 'Cost is the money paid in, at average cost after redemptions and transfers.',
+        ...(reg.has_commitments ? ['Commitments are as of the same date and cover the unit holders listed; an investor who has committed but holds no units yet is in the commitment status report.'] : [])],
     };
   },
 });
 
 /** Sections of the investor capital account statement (also used by the screen's download). */
 export function statementSections(s) {
+  const dp = s.fund.unit_precision ?? 4;
   const unitCols = [col('date', 'NAV date', 'date'), col('kind', 'Transaction'), col('amount', 'Amount', 'money'), col('load', 'Load', 'money'), col('nav_per_unit', 'NAV per unit', 'price'),
-    col('units', 'Units', 'quantity'), col('proceeds', 'Paid out', 'money'), col('balance_units', 'Unit balance', 'quantity')];
+    col('units', 'Units', 'quantity'), col('proceeds', 'Paid out', 'money'), col('cost', 'Cost of units', 'money'), col('gain', 'Realised gain', 'money', { signed: true }), col('balance_units', 'Unit balance', 'quantity')];
+  const commitment = s.commitment ? [{
+    title: 'Commitment',
+    columns: [col('line', 'Item'), col('amount', 'Amount', 'money')],
+    rows: [
+      { line: 'Committed', amount: s.commitment.committed }, { line: 'Drawn (called)', amount: s.commitment.called }, { line: 'Received', amount: s.commitment.received },
+      { line: 'Called, not yet received', amount: s.commitment.outstanding }, { line: 'Of which overdue', amount: s.commitment.overdue },
+      { line: 'Undrawn commitment', amount: s.commitment.undrawn, _style: 'subtotal' },
+    ],
+  }] : [];
   return [
     {
       title: 'Capital account',
@@ -67,8 +79,8 @@ export function statementSections(s) {
       rows: [
         { line: `Opening balance, ${s.opening.date}`, units: s.opening.units, value: s.opening.value },
         { line: 'Subscribed in the period', units: s.units.subscribed, value: s.totals.subscribed },
-        { line: 'Redeemed in the period', units: D(s.units.redeemed).neg().toFixed(4), value: D(s.totals.redeemed).neg().toFixed(2) },
-        { line: 'Transferred in less transferred out', units: D(s.units.transferred_in).minus(D(s.units.transferred_out)).toFixed(4), value: null },
+        { line: 'Redeemed in the period', units: D(s.units.redeemed).neg().toFixed(dp), value: D(s.totals.redeemed).neg().toFixed(2) },
+        { line: 'Transferred in less transferred out', units: D(s.units.transferred_in).minus(D(s.units.transferred_out)).toFixed(dp), value: null },
         { line: 'Distributions received (before tax)', units: null, value: s.totals.distributions_gross },
         { line: `Closing balance, ${s.closing.date}`, units: s.closing.units, value: s.closing.value, _style: 'subtotal' },
       ],
@@ -95,6 +107,17 @@ export function statementSections(s) {
       rows: s.fees,
       totals: { amount: s.totals.fees },
     },
+    {
+      title: 'Cost and gain',
+      columns: [col('line', 'Item'), col('amount', 'Amount', 'money', { signed: true })],
+      rows: [
+        { line: `Cost of the units held on ${s.opening.date} (average cost)`, amount: s.costs.opening },
+        { line: `Cost of the units held on ${s.closing.date} (average cost)`, amount: s.costs.closing },
+        { line: 'Gain on the units held at the close, not realised', amount: s.costs.unrealised_gain },
+        { line: 'Gain realised on redemptions in the period (paid out less cost)', amount: s.totals.realised_gain },
+      ],
+    },
+    ...commitment,
   ];
 }
 
@@ -127,7 +150,7 @@ registerReport({
     const rows = (await listUnitTxns(db, fund.id, { from: params.from, to: params.to, status: params.status })).reverse().map((t) => ({
       date: t.date, nav_date: t.nav_date, investor_code: t.investor_code, investor_name: t.investor_name, class_code: t.class_code, kind: KIND_LABELS[t.kind] ?? t.kind,
       amount: t.amount, load: t.kind === 'redemption' ? t.exit_load : t.entry_load, nav_per_unit: t.nav_per_unit === null ? null : D(t.nav_per_unit).toFixed(4),
-      units: t.units === null ? null : D(t.units).times(['redemption', 'transfer_out'].includes(t.kind) ? -1 : 1).toFixed(4), proceeds: t.proceeds, status: t.status,
+      units: t.units === null ? null : D(t.units).times(['redemption', 'transfer_out'].includes(t.kind) ? -1 : 1).toFixed(fund.unit_precision), proceeds: t.proceeds, status: t.status,
     }));
     return {
       title: `Investor ledger: ${fund.name}`, subtitle: period(params),
@@ -135,7 +158,7 @@ registerReport({
         col('kind', 'Transaction'), col('amount', 'Amount', 'money'), col('load', 'Load', 'money'), col('nav_per_unit', 'NAV per unit', 'price'), col('units', 'Units', 'quantity', { signed: true }),
         col('proceeds', 'Paid out', 'money'), col('status', 'Status')],
       rows,
-      totals: { units: rows.reduce((s, r) => s.plus(D(r.units ?? 0)), ZERO).toFixed(4) },
+      totals: { units: rows.reduce((s, r) => s.plus(D(r.units ?? 0)), ZERO).toFixed(fund.unit_precision) },
     };
   },
 });
@@ -201,7 +224,7 @@ registerReport({
         {
           title: 'Units and NAV',
           columns: [col('class_code', 'Class'), col('units', 'Units outstanding', 'quantity'), col('nav_date', 'NAV date', 'date'), col('nav_per_unit', 'NAV per unit', 'price'), col('value', 'Units x NAV', 'money')],
-          rows: s.units, totals: { units: s.units.reduce((t, r) => t.plus(D(r.units)), ZERO).toFixed(4), value: sum(s.units, 'value') },
+          rows: s.units, totals: { units: s.units.reduce((t, r) => t.plus(D(r.units)), ZERO).toFixed(s.fund.unit_precision ?? 4), value: sum(s.units, 'value') },
         },
       ],
       notes: [`Net assets are those after the dealing of ${params.as_of}. Units x NAV uses the latest published NAV, so it differs from net assets by market movement since that NAV date and by rounding.`],

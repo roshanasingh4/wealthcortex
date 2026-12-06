@@ -156,8 +156,12 @@ long-term-days parameter). Throws 422 if the replay finds a close larger than th
   `account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize,
   sort (trade_date|id|net_amount|quantity|created_at|settle_date), dir`.
 - `listTxnTypes(db)`: all types with flags.
-- `termThresholds(db) → { equity, other }`: long-term holding-day thresholds from `parameter`
-  (`equity_long_term_days`, default 365; `debt_long_term_days`, default 1095).
+- `termThresholds(db) → { equity, listed, other, specifiedFundFrom, unlistedDebtAlwaysShort }`: the
+  holding-period settings from `parameter` (`equity_long_term_days` 365, `listed_long_term_days` 365,
+  `debt_long_term_days` 730, `specified_fund_short_term_from` 2023-04-01,
+  `unlisted_debt_always_short_term` true).
+- `HOLDING_COLS`: the columns `holdingRule` needs, for a query with security `s` and its subtype
+  left-joined as `ss` (`holding_period_class`, `equity_oriented`, `listed`).
 - `INPUT_FIELDS`: the input field names.
 
 From `engine.js` (pure): `computeAmounts(type, input, security)`, `considerationOf(txnRow)`,
@@ -172,12 +176,36 @@ From `engine.js` (pure): `computeAmounts(type, input, security)`, `consideration
   remaining quantity, so the cost of a sale is the average cost of the holding while each lot
   keeps its own holding period.
 - `lot_closure.holding_days` = close date − `tax_lot.acquired_date`. `term` is `long` when the lot
-  was held for **more than** the threshold: `equity_long_term_days` when the security's subtype is
-  `equity_oriented`, otherwise `debt_long_term_days`. A threshold that is a whole number of years
-  (365, 730, 1095) is counted in calendar months, as tax law does: bought 15 Jan 2024, long term
-  from 16 Jan 2025 whether or not a 29 February falls in between. Any other threshold is a plain
-  day count. `engine.js` exports `isLongTerm(acquired, date, thresholdDays)` and
-  `longTermFrom(acquired, thresholdDays)`; use them instead of comparing days.
+  was held for **more than** the period of its kind of security. See "Holding period" below.
+
+## Holding period
+
+Which period applies is data, not code. Each detailed security type has a
+`security_subtype.holding_period_class` (Reference data), and the periods are parameters (category
+Accounting). The defaults follow the Income-tax Act, 2025 s.2(101) and s.76 (the 1961 Act as amended
+in 2024); `docs/calculation-review.md` section 2 has the rule set, the sources and what is open.
+
+| Class | Long term after | Shipped for |
+|---|---|---|
+| `equity` | `equity_long_term_days` (365) | listed equity, equity ETF, equity funds |
+| `by_listing` | `listed_long_term_days` (365) when the security has an exchange, else `debt_long_term_days` (730) | preference shares, gold ETF, sovereign gold bonds, treasury bills, commercial paper, certificates of deposit |
+| `debt` | `listed_long_term_days` when listed; never when unlisted (unless `unlisted_debt_always_short_term` is off, then `debt_long_term_days`) | corporate bonds, government securities, tax-free bonds |
+| `specified_fund` | never when acquired on or after `specified_fund_short_term_from` (2023-04-01); older units as `by_listing` | debt and liquid funds |
+| `always_short` | never | market linked debentures |
+| `other` | `debt_long_term_days` (730) | unlisted equity, hybrid funds, alternative fund units, everything else |
+
+A type without a class is `equity` when `equity_oriented`, else `other`. A period that is a whole
+number of years (365, 730, 1095) is counted in calendar months, as tax law does: bought 15 Jan 2024,
+long term from 16 Jan 2025 whether or not a 29 February falls in between. Any other period is a plain
+day count. Only the classification is modelled: no rates, indexation or grandfathering.
+
+`engine.js` exports `holdingRule(security, thresholds) → { days, shortIfAcquiredFrom }`,
+`longTermOn(acquired, rule)` (the first long-term date, or null when there is none) and
+`termOf(acquired, date, rule)`; `applyTxn` takes the rule as `ctx.holdingRule` (or a plain
+`ctx.longTermDays`). **Use these wherever a term or a "long term on" date is needed**; do not add days
+to a threshold. `isLongTerm` and `longTermFrom` remain for a plain threshold. The term of a closure is
+stored when the sale is posted: after changing a class or a parameter, `rebuildLots` the pairs
+affected.
 - Short lots (`side = 'short'`, derivatives only): `cost_total` holds the proceeds received at
   open. On a closure `proceeds` = that share of the open proceeds, `cost` = cost of buying
   back, `gain` = proceeds − cost.
@@ -342,3 +370,87 @@ account that does not exist. See "Security" at the end.
   properties. A repeated query parameter counts once (the last value).
 
 Exported for this: `SOURCES`, `STATUSES`, `REASON_MAX`.
+
+## Levies, closed periods, transfers and settlement (migration 103)
+
+### Parts of `taxes` and the treatment of transaction tax
+
+`stt`, `stamp_duty` and `gst` break `taxes` down on a purchase or sale (any type that moves both quantity
+and cash). They are optional. With `taxes` left out it is their sum; with `taxes` given it is the total and
+must be at least their sum (422 otherwise), the rest being other levies. On any other type they are refused
+(422). The database enforces `stt + stamp_duty + gst <= taxes`.
+
+`stt_treatment` (`cost` | `expense`, default: the account's own `account.stt_treatment`, itself `cost`)
+says how the transaction tax is booked. Cash is the same either way.
+
+| Treatment | Purchase | Sale |
+|---|---|---|
+| `cost` | part of the lot's cost, like every other charge | reduces the proceeds a gain is measured on |
+| `expense` | Dr STT (expense), left out of cost: cost = gross + charges − stt | Dr STT, added back to proceeds: proceeds for gain = gross − charges + stt |
+
+Short positions follow the same rule (`SELL_OPEN` proceeds, `BUY_CLOSE` cost). The ledger account `STT`
+("Securities transaction tax", expense) is used only by the `expense` treatment. A reversal mirror copies
+the parts and the treatment, and a rebuild replays them. `engine.js` exports `TAX_PARTS` and `isCashTrade(type)`.
+
+Worked example (`expense`): buy 100 at 200 with brokerage 20, stt 20, stamp duty 3, GST 3.60: cash out
+20,046.60, cost 20,026.60, STT 20. Sell 40 at 250 with brokerage 10, stt 10, GST 1.80: cash in 9,978.20,
+proceeds for gain 9,988.20, cost 8,010.64, gain 1,977.56.
+
+### Closed periods
+
+The parameter `books_locked_through` (Accounting, a date, empty = no lock) closes the books up to and
+including that date. `postTransaction` / `postTransactions` refuse a `trade_date` on or before it, and
+`reverseTransaction`, `reverseTransactions` and `amendTransaction` refuse to touch a transaction dated
+on or before it (422 `business_rule`, detail path `trade_date`). This applies to every caller: imports,
+fees, corporate actions and orders included. `booksLockedThrough(db)` returns the date or null.
+It is separate from the processing date: a day can be reprocessed after late entries, a closed period cannot
+take any.
+
+### What cannot be opened
+
+- A position cannot be opened (`lot_action` `open` / `open_short`, corporate actions excepted) on a
+  `trade_date` after the security's `expiry_date` or `maturity_date` (422). Closing after the date is fine.
+- A security whose `listing_status` is `suspended` or `delisted` cannot be bought (a type that opens a lot
+  and moves cash). It can still be received (`SEC_IN`, `IPO_ALLOT`, corporate actions) and sold.
+
+### Transfers between accounts
+
+`transferSecurities(db, { from_account_id, to_account_id, security_id, trade_date, quantity, price, narration? }, user)`
+→ `{ transfer_ref, out: { txn, closures }, in: [{ txn, lots }], quantity, cost, value }`.
+
+- The source account gets one `SEC_OUT` with `carry_cost: true`: lots leave by the account's tax-lot
+  method **at cost, with no gain** (Dr CAPITAL / Cr INVESTMENTS at cost), while the capital flow is the
+  transfer value (quantity × price). Without `carry_cost` a `SEC_OUT` with a price books a gain, as before.
+  `carry_cost` is accepted only on `SEC_OUT`.
+- The receiving account gets one `SEC_IN` per lot that left, with that lot's `cost_override` and
+  `acquired_date`, so cost and holding period carry on. Its capital flow is quantity × price per lot.
+- All legs share `source_ref = 'transfer:<uuid>'` (`TRANSFER_PREFIX`). All or nothing: when the receiving
+  account refuses (not active, before inception, closed period) the transfer out is undone too.
+- A leg cannot be reversed or amended on its own (422). `reverseTransfer(db, transfer_ref, user, reason)`
+  reverses both sides together and fails as a whole when a later sale in the receiving account depends on it.
+  `transferLegs(db, ref)` lists the legs.
+- Per-lot values are rounded to 4 places, so the flows in can differ from the flow out by a fraction of a paisa.
+
+### Settlement
+
+- `settlementDate(db, { trade_date, security_id?, exchange_id? })` → `{ settle_date, days, basis }`.
+  A `settlement_calendar` row for the exchange and trade date wins (`basis: 'calendar'`). Otherwise business
+  days are counted (`basis: 'cycle'`): `security.settlement_days`, else `security_type.settlement_days`
+  (0 for deposits and cash, 2 for funds, 1 for the rest), else the parameter `default_settlement_days` (1).
+  Saturdays, Sundays and `holiday` rows (the exchange's and those for every exchange) are skipped.
+  Posting does **not** fill `settle_date` in by itself: the entry screen offers the date and the user accepts it.
+- `unsettledTrades(db, accountIds, asOf)` → `{ as_of, rows, totals: { cash_to_receive, cash_to_pay, net, trades } }`:
+  posted transactions with `trade_date <= asOf < settle_date` (at most 2,000).
+
+### Routes
+
+| Route | Roles | Result |
+|---|---|---|
+| `GET /api/transactions/settlement-date?trade_date&security_id&exchange_id` | any | `settlementDate` |
+| `GET /api/transactions/books-lock` | any | `{ locked_through }` |
+| `GET /api/transactions/unsettled?as_of&scope_kind&scope_id` | any | `unsettledTrades`, limited to the caller's coverage |
+| `POST /api/transactions/transfer` | admin, operations | 201 with the `transferSecurities` result. Both accounts must be inside the caller's coverage (404 otherwise) |
+| `POST /api/transactions/transfer/reverse` `{ transfer_ref, reason }` | admin, operations | `{ transfer_ref, reversed }`; 404 when any leg is outside the caller's coverage |
+
+`POST /api/transactions` (and preview, batch, amend) also read `stt`, `stamp_duty`, `gst`, `stt_treatment`
+and `carry_cost` from the body. An audit row `txn` / `transfer` is written on the transfer out.

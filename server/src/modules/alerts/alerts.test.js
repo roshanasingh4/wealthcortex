@@ -167,9 +167,9 @@ describe('evaluateAlerts', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ date: AS_OF, rules_evaluated: 1, rules_skipped: 2, rules_failed: 0, events_created: 3, events_existing: 0 });
     expect(res.body.rules).toEqual([
-      { id: weight.id, name: 'Concentration', due: true, fired: 3, created: 3, existing: 0 },
-      { id: weekly.id, name: 'Expired KYC', due: false, fired: 0, created: 0, existing: 0 },
-      { id: monthly.id, name: 'Quiet accounts', due: false, fired: 0, created: 0, existing: 0 },
+      { id: weight.id, name: 'Concentration', due: true, fired: 3, created: 3, existing: 0, suppressed: 0 },
+      { id: weekly.id, name: 'Expired KYC', due: false, fired: 0, created: 0, existing: 0, suppressed: 0 },
+      { id: monthly.id, name: 'Quiet accounts', due: false, fired: 0, created: 0, existing: 0, suppressed: 0 },
     ]);
     expect(res.body.rules.some((r) => r.id === inactive.id)).toBe(false);
     const job = (await query('select * from job_run where id = $1', [res.body.job_run_id])).rows[0];
@@ -205,7 +205,7 @@ describe('evaluateAlerts', () => {
     expect(tuesday).toMatchObject({ rules_evaluated: 0, rules_skipped: 1 });
     const monday = await evaluateAlerts(db, '2025-05-19', null, { ruleIds: [weekly.id] });
     expect(monday).toMatchObject({ rules_evaluated: 1, events_created: 1 });
-    expect(monday.rules).toEqual([{ id: weekly.id, name: 'Expired KYC', due: true, fired: 1, created: 1, existing: 0 }]);
+    expect(monday.rules).toEqual([{ id: weekly.id, name: 'Expired KYC', due: true, fired: 1, created: 1, existing: 0, suppressed: 0 }]);
 
     const exchange = await makeExchange();
     await insert(db, 'holiday', { exchange_id: exchange.id, date: '2025-05-26', description: 'Sample holiday' });
@@ -289,7 +289,7 @@ describe('alert events', () => {
     expect((await client.get('/api/alerts', { from: '2025-05-16' })).body.total).toBe(0);
     expect((await client.get('/api/alerts', { status: 'closed' })).body.total).toBe(0);
     expect((await client.get('/api/alerts', { status: 'gone' })).status).toBe(400);
-    expect((await client.get('/api/alerts/summary')).body).toEqual({ open: 5, by_kind: { portfolio: 3, market: 1, account: 1 }, acknowledged: 0 });
+    expect((await client.get('/api/alerts/summary')).body).toEqual({ open: 5, by_kind: { portfolio: 3, market: 1, account: 1 }, acknowledged: 0, snoozed: 0, escalated: 0 });
     expect((await client.get('/api/alert-rules')).body.rows.map((r) => [r.name, r.open_events])).toEqual([['Concentration', 3], ['Maturities', 1], ['Price moves', 1]]);
   });
 
@@ -300,7 +300,7 @@ describe('alert events', () => {
     expect(ack.body).toMatchObject({ status: 'acknowledged', acknowledged_by: client.user.id, note: 'Told the fund manager' });
     expect(ack.body.acknowledged_at).not.toBeNull();
     expect((await client.post(`/api/alerts/${target.id}/acknowledge`, {})).status).toBe(422);
-    expect((await client.get('/api/alerts/summary')).body).toEqual({ open: 4, by_kind: { portfolio: 3, market: 1, account: 0 }, acknowledged: 1 });
+    expect((await client.get('/api/alerts/summary')).body).toEqual({ open: 4, by_kind: { portfolio: 3, market: 1, account: 0 }, acknowledged: 1, snoozed: 0, escalated: 0 });
 
     const closed = await client.post(`/api/alerts/${target.id}/close`, { note: 'Reinvestment instruction received' });
     expect(closed.body).toMatchObject({ status: 'closed', closed_by: client.user.id, note: 'Reinvestment instruction received', acknowledged_by: client.user.id });

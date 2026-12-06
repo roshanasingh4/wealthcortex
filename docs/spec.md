@@ -164,6 +164,19 @@ log, and a "trace" view showing how a holding was built up lot by lot.
 - Reconciliations: holdings vs custodian, cash vs bank, transactions vs custodian,
   trial balance / P&L / balance sheet vs fund accountant.
 - Straight-through file exchange with custodians (send and receive, with a match report).
+- **Feeds** (built): files in the layouts they are published in — NSE and BSE equity bhavcopies,
+  the NSE futures and options bhavcopy, the AMFI NAV file and scheme master, exchange security lists,
+  registrar transaction reports, NSE corporate actions — plus layout profiles a firm defines for its
+  custodian and bank files. A feed parses and matches a file, shows a preview with what could not be
+  matched, and on commit hands the matched rows to the import framework as a batch, so validation,
+  approval, posting and undo are the same as for any import. Download from the publisher is optional
+  and off by default. See `server/src/modules/feeds/README.md`.
+- **Parallel run** (built): for moving from another system. A book exported from that system and the
+  results it reported are loaded into an isolated workspace (a database schema of its own, invisible to
+  every other screen and to firm totals), recomputed with the production code, and compared figure by
+  figure: holdings, cost, realised gains, valuation, accrued income, returns, fees. Each difference gets
+  a likely cause (cost with or without charges, lot method, holding-period rule, price date, ...), and a
+  run is signed off by a second person. See `server/src/modules/parallel-run/README.md`.
 
 ### 3.11 Model portfolios and rebalancing (P3)
 - Asset allocation preferences and model portfolios (weights by security, or by a
@@ -191,6 +204,12 @@ log, and a "trace" view showing how a holding was built up lot by lot.
   approval workflow for exceptions.
 - Regulatory reporting packs for portfolio managers and alternative funds, turnover,
   limit monitoring, client master listing, periodic investor report.
+- **Regulatory formats** (built): output that reproduces the layout of a regulator's annexure or
+  published template (portfolio manager monthly and quarterly reports, disclosure document figures,
+  alternative fund quarterly report, investment adviser periodic report, complaints tables), with
+  validation, cross-checks and a filing register. Each format states how far its layout was verified;
+  the firm's compliance officer reviews every output before filing. See
+  `server/src/modules/regulatory/README.md`.
 
 ### 3.14 Alerts and monitoring (P2)
 - Portfolio alerts on value, cash level, gain/loss, return, constraint breach or change
@@ -231,6 +250,18 @@ Grouped by purpose. P1 covers the bold ones.
 
 ### 3.17 Administration (P1 basic)
 - Users, roles, client scoping, password policy, lockout and session controls.
+- **Sign-in** (built): every sign-in is a session that the user or an administrator can end per
+  device, with an idle limit; two-step sign-in with an authenticator app and single-use recovery
+  codes, required for the roles the firm names in a parameter; single sign-on through OpenID Connect,
+  with password sign-in optionally limited to administrators. See `docs/security.md`.
+- **Second approver** (built): fee credit notes, cancelling a posted fee run, superseding a published
+  NAV, deleting a posted import batch and paying a fund distribution are asked for by one person and
+  done only when a different checker or administrator approves. A firm setting, on by default; turning
+  it off is confirmed and audited.
+- **Encryption of sensitive fields** (built): tax ids, KYC references, bank account numbers, custody
+  client ids and two-step sign-in secrets are encrypted with a key held outside the database.
+- A read-only security posture for administrators: second approver, roles that must use two-step
+  sign-in, single sign-on, password sign-in, whether a data key is set, users without two-step sign-in.
 - System parameters grouped by area (account opening, performance, billing, processing,
   reports, trading, security), each with a default.
 - Audit trail of who changed what and when, for masters and transactions.
@@ -245,6 +276,11 @@ Grouped by purpose. P1 covers the bold ones.
 - Batch jobs are resumable and safe to rerun.
 - Multi-currency ready (an exchange rate on every transaction) even though P1 is
   single-currency.
+- Deployable by a firm on its own server: a production image, a compose stack with a private
+  database, a separate migration step, backups and restores, upgrade and rollback (`docs/deploy.md`).
+- Calculations are checked against independent reference implementations and worked examples
+  (`docs/calculation-review.md`), which also lists what is not implemented and what needs a
+  professional's confirmation.
 
 ## 5. Suggested build order
 1. Masters (firm, client hierarchy, securities, prices) with maker-checker.

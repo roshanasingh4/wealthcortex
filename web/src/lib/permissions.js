@@ -36,6 +36,8 @@ export const ACTIONS = {
   'imports.write': { roles: ['operations'], firmWide: true },
   'recon.read': { roles: null, firmWide: true },
   'recon.run': { roles: ['operations'], firmWide: true },
+  // A parallel-run workspace is outside every client's coverage rules, so the pages are firm-wide.
+  'parallelRun.read': { roles: ['operations', 'checker', 'compliance'], firmWide: true },
   'corporateActions.apply': { roles: ['operations'], firmWide: true },
   'plans.runDue': { roles: ['operations', 'fund_manager'], firmWide: true },
   // Compliance

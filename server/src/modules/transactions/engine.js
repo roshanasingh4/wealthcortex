@@ -36,6 +36,10 @@ export function allowedSecurityFamilies(type) {
 
 export const COST_OVERRIDE_TYPES = ['SEC_IN', 'CA_IN', 'IPO_ALLOT'];
 export const ACQUIRED_DATE_TYPES = ['SEC_IN', 'CA_IN'];
+/** Statutory levies that can be broken out of `taxes` on a trade. */
+export const TAX_PARTS = ['stt', 'stamp_duty', 'gst'];
+/** True for a purchase or sale that moves both quantity and cash: the only transactions that carry trade levies. */
+export const isCashTrade = (type) => type.lot_action !== 'none' && type.cash_effect !== 0;
 const ACCRUED_FAMILIES = ['debt', 'deposit', 'discounted'];
 const DERIVATIVE_FAMILIES = ['future', 'option'];
 
@@ -64,7 +68,20 @@ export function computeAmounts(type, input, security = null) {
   const quantity = r6(input.quantity);
   let price = r6(input.price);
   const brokerage = r4(input.brokerage);
-  const taxes = r4(input.taxes);
+  // Levies broken out of `taxes`. When `taxes` itself is not given it is their sum; when it is, it is the total
+  // and must cover them (what is left over is other levies).
+  const parts = Object.fromEntries(TAX_PARTS.map((k) => [k, r4(input[k])]));
+  const partsTotal = TAX_PARTS.reduce((s, k) => s.plus(parts[k]), ZERO);
+  for (const k of TAX_PARTS) {
+    if (parts[k].lt(0)) throw rule(`${k.replace('_', ' ')} cannot be negative`, [{ path: k, message: 'Cannot be negative' }]);
+  }
+  if (!partsTotal.isZero() && !isCashTrade(type)) {
+    throw rule(`Transaction tax, stamp duty and GST apply only to purchases and sales, not to ${type.name}`, [{ path: TAX_PARTS.find((k) => !parts[k].isZero()), message: 'Not applicable' }]);
+  }
+  if (given('taxes') && partsTotal.gt(r4(input.taxes))) {
+    throw rule(`Taxes of ${formatInr(r4(input.taxes))} are less than the transaction tax, stamp duty and GST given (${formatInr(partsTotal)})`, [{ path: 'taxes', message: `At least ${formatInr(partsTotal)}` }]);
+  }
+  const taxes = given('taxes') ? r4(input.taxes) : partsTotal;
   const other = r4(input.other_charges);
   const accrued = r4(input.accrued_interest);
   const charges = brokerage.plus(taxes).plus(other);
@@ -115,7 +132,7 @@ export function computeAmounts(type, input, security = null) {
     if (!COST_OVERRIDE_TYPES.includes(type.code)) throw rule(`A cost override is not allowed for ${type.name}`, [{ path: 'cost_override', message: 'Not allowed for this type' }]);
     if (D(input.cost_override).lt(0)) throw rule('Cost override cannot be negative', [{ path: 'cost_override', message: 'Cannot be negative' }]);
   }
-  return { quantity, price, gross, brokerage, taxes, other_charges: other, accrued_interest: accrued, charges, consideration };
+  return { quantity, price, gross, brokerage, taxes, ...parts, other_charges: other, accrued_interest: accrued, charges, consideration };
 }
 
 /** Signed cash value (+ in, - out) of a stored txn row, ignoring any capital-treatment override. */
@@ -145,6 +162,56 @@ export function longTermFrom(acquiredDate, thresholdDays = 365) {
 
 /** Whether a lot acquired on `acquiredDate` and sold (or valued) on `date` is long term. See longTermFrom. */
 export const isLongTerm = (acquiredDate, date, thresholdDays = 365) => date >= longTermFrom(acquiredDate, thresholdDays);
+
+/**
+ * How a kind of security is classed for the holding period (security_subtype.holding_period_class):
+ *   equity          equity shares and equity-oriented fund units                  -> thresholds.equity
+ *   by_listing      long term after thresholds.listed when listed, else thresholds.other
+ *   debt            bonds and debentures: thresholds.listed when listed; unlisted ones are always short term
+ *                   (when thresholds.unlistedDebtAlwaysShort), else thresholds.other
+ *   specified_fund  debt-oriented fund units: always short term when acquired on or after
+ *                   thresholds.specifiedFundFrom; older units as by_listing
+ *   always_short    never long term (market linked debentures)
+ *   other           thresholds.other
+ * A subtype without a class is `equity` when it is flagged equity oriented, else `other`.
+ */
+export const HOLDING_CLASSES = ['equity', 'by_listing', 'debt', 'specified_fund', 'always_short', 'other'];
+
+/**
+ * The holding-period rule of one security.
+ * @param security   { holding_period_class, equity_oriented, listed }
+ * @param thresholds { equity, listed, other (days), specifiedFundFrom (date or null), unlistedDebtAlwaysShort }
+ * @returns { days, shortIfAcquiredFrom }: long term once held for more than `days` (see longTermFrom);
+ *          days null = never long term; a lot acquired on or after shortIfAcquiredFrom is never long term.
+ */
+export function holdingRule(security = {}, thresholds = {}) {
+  const equity = thresholds.equity ?? 365;
+  const other = thresholds.other ?? 730;
+  const listed = thresholds.listed ?? equity;
+  const byListing = security.listed ? listed : other;
+  const cls = HOLDING_CLASSES.includes(security.holding_period_class) ? security.holding_period_class : (security.equity_oriented ? 'equity' : 'other');
+  switch (cls) {
+    case 'equity': return { days: equity, shortIfAcquiredFrom: null };
+    case 'by_listing': return { days: byListing, shortIfAcquiredFrom: null };
+    case 'debt': return { days: security.listed ? listed : ((thresholds.unlistedDebtAlwaysShort ?? true) ? null : other), shortIfAcquiredFrom: null };
+    case 'specified_fund': return { days: byListing, shortIfAcquiredFrom: thresholds.specifiedFundFrom ?? null };
+    case 'always_short': return { days: null, shortIfAcquiredFrom: null };
+    default: return { days: other, shortIfAcquiredFrom: null };
+  }
+}
+
+/** First date on which a lot acquired on `acquiredDate` is long term under a holdingRule, or null when it never is. */
+export function longTermOn(acquiredDate, rule) {
+  if (!rule || rule.days === null || rule.days === undefined) return null;
+  if (rule.shortIfAcquiredFrom && acquiredDate >= rule.shortIfAcquiredFrom) return null;
+  return longTermFrom(acquiredDate, rule.days);
+}
+
+/** 'long' or 'short' for a lot acquired on `acquiredDate` and sold (or valued) on `date` under a holdingRule. */
+export function termOf(acquiredDate, date, rule) {
+  const from = longTermOn(acquiredDate, rule);
+  return from !== null && date >= from ? 'long' : 'short';
+}
 
 // ---- lot selection ----
 
@@ -242,7 +309,7 @@ export const newState = () => ({ lots: [], receivable: ZERO });
  * @param state  { lots: [...], receivable: Decimal } - mutated
  * @param txn    txn row joined with its type flags: type_code, type_family, qty_effect, cash_effect, lot_action,
  *               income_kind, expense_kind, native_treatment, plus txn.capital_treatment (effective)
- * @param ctx    { lotMethod, longTermDays }
+ * @param ctx    { lotMethod, holdingRule (see holdingRule; or longTermDays, a plain threshold in days) }
  * @returns { opened: lot | null, closures: [...], entries: [{ code, debit, credit }], flow: Decimal | null }
  * @throws 422 when a close exceeds the open quantity
  */
@@ -254,6 +321,9 @@ export function applyTxn(state, txn, ctx = {}) {
   const consideration = considerationOf(txn);
   const overridden = txn.capital_treatment === 'capital' && txn.native_treatment !== 'capital';
   const CASH = overridden ? 'CAPITAL' : 'BANK';
+  // Transaction tax charged to expense: paid like any other charge, but kept out of cost and out of the proceeds a
+  // gain is measured on (it is not deductible in computing capital gains).
+  const sttExpensed = txn.stt_treatment === 'expense' ? D(txn.stt) : ZERO;
   const contra = contraAccount(txn);
   const e = new Entries();
   let opened = null;
@@ -301,7 +371,7 @@ export function applyTxn(state, txn, ctx = {}) {
       const holdingDays = daysBetween(lot.acquired_date, txn.trade_date);
       closures.push({
         lot, close_txn_id: txn.id, close_date: txn.trade_date, quantity: p.quantity, proceeds, cost, gain: proceeds.minus(cost),
-        holding_days: holdingDays, term: isLongTerm(lot.acquired_date, txn.trade_date, ctx.longTermDays ?? 365) ? 'long' : 'short',
+        holding_days: holdingDays, term: termOf(lot.acquired_date, txn.trade_date, ctx.holdingRule ?? { days: ctx.longTermDays ?? 365 }),
       });
     });
     return { held, carrying: carryingTotal, amount: allocated };
@@ -310,11 +380,12 @@ export function applyTxn(state, txn, ctx = {}) {
   switch (txn.lot_action) {
     case 'open': {
       if (txn.cash_effect < 0) {
-        const cost = gross.plus(charges);
+        const cost = gross.plus(charges).minus(sttExpensed);
         openLot('long', cost);
         e.dr('INVESTMENTS', cost);
+        e.dr('STT', sttExpensed);
         e.dr('RECEIVABLE', accrued);
-        e.cr(CASH, cost.plus(accrued));
+        e.cr(CASH, gross.plus(charges).plus(accrued));
         state.receivable = state.receivable.plus(accrued);
       } else {
         const cost = txn.cost_override !== null && txn.cost_override !== undefined ? D(txn.cost_override) : gross;
@@ -327,37 +398,43 @@ export function applyTxn(state, txn, ctx = {}) {
     }
     case 'close': {
       if (txn.cash_effect > 0) {
-        const net = gross.minus(charges);
+        const net = gross.minus(charges).plus(sttExpensed);
         const { held, carrying } = closeLots('long', net);
         // Accrued interest received first repays what was paid on purchase (pro rata to the quantity sold); any excess is income.
         const release = Decimal.min(accrued, r4(state.receivable.times(quantity).div(held)));
         state.receivable = state.receivable.minus(release);
-        e.dr(CASH, net.plus(accrued));
+        e.dr(CASH, gross.minus(charges).plus(accrued));
+        e.dr('STT', sttExpensed);
         e.cr('INVESTMENTS', carrying);
         e.cr('REALIZED_GAIN', net.minus(carrying));
         e.cr('RECEIVABLE', release);
         e.cr('INTEREST_INCOME', accrued.minus(release));
       } else {
-        const { carrying, amount } = closeLots('long', gross.gt(0) ? gross : null);
+        // carry_cost (a transfer to another account of the investor): the lots leave at cost with no gain, while
+        // the capital flow is still the value transferred.
+        const atCost = txn.carry_cost === true;
+        const { carrying, amount } = closeLots('long', gross.gt(0) && !atCost ? gross : null);
         e.dr(contra, amount);
         e.cr('INVESTMENTS', carrying);
         e.cr('REALIZED_GAIN', amount.minus(carrying));
-        if (txn.native_treatment === 'capital') flow = amount.neg();
+        if (txn.native_treatment === 'capital') flow = (atCost && gross.gt(0) ? gross : amount).neg();
       }
       break;
     }
     case 'open_short': {
-      const net = gross.minus(charges);
+      const net = gross.minus(charges).plus(sttExpensed);
       openLot('short', net);
-      e.dr(CASH, net);
+      e.dr(CASH, gross.minus(charges));
+      e.dr('STT', sttExpensed);
       e.cr('SHORT_POSITIONS', net);
       break;
     }
     case 'close_short': {
-      const cost = gross.plus(charges);
+      const cost = gross.plus(charges).minus(sttExpensed);
       const { carrying } = closeLots('short', cost);
       e.dr('SHORT_POSITIONS', carrying);
-      e.cr(CASH, cost);
+      e.dr('STT', sttExpensed);
+      e.cr(CASH, gross.plus(charges));
       e.cr('REALIZED_GAIN', carrying.minus(cost));
       break;
     }

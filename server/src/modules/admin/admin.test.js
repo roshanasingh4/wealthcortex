@@ -192,3 +192,35 @@ describe('administration', () => {
     expect((await (await loginAs('viewer')).get('/api/admin/audit-log/actions')).status).toBe(403);
   });
 });
+
+describe('security posture', () => {
+  it('summarises the settings for an administrator only, without any secret', async () => {
+    const admin = await api();
+    const ops = await loginAs('operations');
+    expect((await ops.get('/api/admin/security-posture')).status).toBe(403);
+    expect((await (await loginAs('compliance')).get('/api/admin/security-posture')).status).toBe(403);
+
+    const { rows: [{ n: active }] } = await query('select count(*)::int as n from app_user where active');
+    const { rows: [{ n: admins }] } = await query("select count(*)::int as n from app_user where active and 'admin' = any(roles)");
+    const res = await admin.get('/api/admin/security-posture');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      production: false, second_approval_required: true, mfa_required_roles: [], sso_configured: false, password_sign_in_allowed: true,
+      data_key_present: false, active_users: active, users_without_mfa: active, admins_without_mfa: admins,
+    });
+
+    // It follows the parameters and who has set up two-step sign-in.
+    await query("update parameter set value = 'false' where key = 'second_approval_required'");
+    await query("update parameter set value = 'admin, operations' where key = 'mfa_required_roles'");
+    await query('insert into user_mfa (user_id, secret, enabled_at) values ($1, $2, now())', [admin.user.id, 'not-a-real-secret']);
+    try {
+      expect((await admin.get('/api/admin/security-posture')).body).toMatchObject({
+        second_approval_required: false, mfa_required_roles: ['admin', 'operations'], users_without_mfa: active - 1, admins_without_mfa: admins - 1,
+      });
+    } finally {
+      await query("update parameter set value = 'true' where key = 'second_approval_required'");
+      await query("update parameter set value = '' where key = 'mfa_required_roles'");
+      await query('delete from user_mfa where user_id = $1', [admin.user.id]);
+    }
+  });
+});

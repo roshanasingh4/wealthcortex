@@ -3,9 +3,10 @@
 import { badRequest } from '../../http.js';
 import { addDays, daysBetween, fyStart, isDate } from '../../lib/dates.js';
 import { registerReport } from '../../lib/reports.js';
+import { visibility } from '../../lib/access.js';
 import {
-  METHOD_LABELS, METHODS, assertCompositeVisible, attribution, bySecurity, compositeMonthly, contribution, dailyAudit, periodHistory, periodTable,
-  processingDate, riskSummary,
+  METHOD_LABELS, METHODS, assertCompositeVisible, attribution, bySecurity, compositeAnnual, compositeMonthly, contribution, dailyAudit, inceptionOpen,
+  periodHistory, periodTable, processingDate, riskSummary,
 } from './service.js';
 
 const CATEGORY = 'Performance';
@@ -48,7 +49,8 @@ const periodColumns = (withBenchmark) => [
   { key: 'label', label: 'Period', type: 'text' }, { key: 'from', label: 'From', type: 'date' }, { key: 'to', label: 'To', type: 'date' },
   { key: 'begin_value', label: 'Opening value', type: 'money' }, { key: 'net_flow', label: 'Net capital flow', type: 'money' },
   { key: 'end_value', label: 'Closing value', type: 'money' }, { key: 'gain', label: 'Gain', type: 'money' },
-  { key: 'return_pct', label: 'Return %', type: 'percent' }, { key: 'basis', label: 'Basis', type: 'text' },
+  { key: 'return_pct', label: 'Return %', type: 'percent' }, { key: 'net_return_pct', label: 'After expenses %', type: 'percent' },
+  { key: 'gross_return_pct', label: 'Before expenses %', type: 'percent' }, { key: 'basis', label: 'Basis', type: 'text' },
   ...(withBenchmark ? [{ key: 'benchmark_return_pct', label: 'Benchmark %', type: 'percent' }, { key: 'excess_return_pct', label: 'Excess %', type: 'percent' }] : []),
 ];
 
@@ -60,7 +62,10 @@ async function periodReport(db, { accountIds, params }, withBenchmark) {
     subtitle: `As of ${date}. ${basis(t)}${withBenchmark && t.benchmark ? `. Benchmark: ${t.benchmark.name}` : ''}`,
     columns: periodColumns(withBenchmark),
     rows: t.periods.map((p) => ({ ...p, from: p.from ? addDays(p.from, 1) : null, basis: !p.available ? 'Not available' : p.annualized ? 'Annualized' : 'Period' })),
-    notes: [...t.notes, ...(withBenchmark && !t.benchmark ? ['No benchmark is set for these accounts.'] : [])],
+    notes: [
+      `Return % is ${t.before_expenses ? 'before' : 'after'} expenses, as chosen; the two columns after it show both.${withBenchmark ? ' The excess is Return % less the benchmark.' : ''}`,
+      ...t.notes, ...(withBenchmark && !t.benchmark ? ['No benchmark is set for these accounts.'] : []),
+    ],
   };
 }
 
@@ -80,24 +85,40 @@ registerReport({
 
 registerReport({
   code: 'performance-history', name: 'Performance history by period', category: CATEGORY,
-  description: 'Return for each month, quarter or financial year in a range, with the benchmark',
+  description: 'Return for each month, quarter, financial year or calendar year in a range or since inception, after and before expenses, with the benchmark',
   params: [fromParam, toParam, {
     name: 'frequency', label: 'Rows', type: 'select', default: 'monthly',
-    options: [{ value: 'monthly', label: 'Monthly' }, { value: 'quarterly', label: 'Quarterly' }, { value: 'yearly', label: 'Financial year' }],
-  }, methodParam, expensesParam],
+    options: [
+      { value: 'monthly', label: 'Monthly' }, { value: 'quarterly', label: 'Quarterly' }, { value: 'yearly', label: 'Financial year' },
+      { value: 'calendar_yearly', label: 'Calendar year' },
+    ],
+  }, { name: 'since_inception', label: 'Since inception', type: 'boolean', default: false, help: 'Start at the first day of the accounts instead of the from date' }, methodParam, expensesParam],
   async run(db, { accountIds, params }) {
-    const { from, to, open } = await range(db, params);
+    let { from, to, open } = await range(db, params);
+    if (truthy(params.since_inception)) {
+      const first = await inceptionOpen(db, accountIds);
+      if (first && first < to) {
+        if (daysBetween(first, to) > 3660) throw badRequest('The accounts go back more than ten years: give a from date instead of since inception', [{ path: 'since_inception', message: 'Range too long' }]);
+        [from, open] = [addDays(first, 1), first];
+      }
+    }
     const h = await periodHistory(db, accountIds, open, to, { ...opts(params), frequency: params.frequency || 'monthly' });
+    const t = h.totals;
     return {
       title: 'Performance history by period', subtitle: `${from} to ${to}. ${basis(h)}${h.benchmark ? `. Benchmark: ${h.benchmark.name}` : ''}`,
       columns: [
         { key: 'label', label: 'Period', type: 'text' }, { key: 'from', label: 'From', type: 'date' }, { key: 'to', label: 'To', type: 'date' },
         { key: 'begin_value', label: 'Opening value', type: 'money' }, { key: 'net_flow', label: 'Net capital flow', type: 'money' },
         { key: 'expenses', label: 'Expenses', type: 'money' }, { key: 'end_value', label: 'Closing value', type: 'money' }, { key: 'gain', label: 'Gain', type: 'money' },
-        { key: 'return_pct', label: 'Return %', type: 'percent' }, { key: 'cumulative_return_pct', label: 'Cumulative %', type: 'percent' },
+        { key: 'return_pct', label: 'Return %', type: 'percent' }, { key: 'net_return_pct', label: 'After expenses %', type: 'percent' },
+        { key: 'gross_return_pct', label: 'Before expenses %', type: 'percent' }, { key: 'cumulative_return_pct', label: 'Cumulative %', type: 'percent' },
         { key: 'benchmark_return_pct', label: 'Benchmark %', type: 'percent' }, { key: 'excess_return_pct', label: 'Excess %', type: 'percent' },
       ],
-      rows: h.rows.map((r) => ({ ...r, from: addDays(r.from, 1) })), totals: h.totals, notes: ['Period returns are not annualized.'],
+      rows: h.rows.map((r) => ({ ...r, from: addDays(r.measured_from, 1), to: r.measured_to })), totals: t,
+      notes: [
+        ...h.notes,
+        ...(t.annualized_return_pct !== null ? [`Whole period, annualized: ${t.annualized_return_pct}%${t.benchmark_annualized_return_pct !== null ? ` against ${t.benchmark_annualized_return_pct}% for the benchmark` : ''}.`] : []),
+      ],
     };
   },
 });
@@ -145,7 +166,7 @@ registerReport({
 registerReport({
   code: 'performance-attribution', name: 'Attribution', category: CATEGORY,
   description: 'Allocation, selection and interaction by asset class against benchmark asset-class weights',
-  params: [fromParam, toParam, expensesParam, {
+  params: [fromParam, toParam, methodParam, expensesParam, {
     name: 'benchmark_weights', label: 'Benchmark weights', type: 'json',
     help: 'A list such as [{"asset_class_code":"EQ","weight":60,"benchmark_id":1},{"asset_class_code":"FI","weight":40,"return":0.02}]',
   }],
@@ -165,18 +186,35 @@ registerReport({
         { key: 'allocation_pct', label: 'Allocation %', type: 'percent' }, { key: 'selection_pct', label: 'Selection %', type: 'percent' },
         { key: 'interaction_pct', label: 'Interaction %', type: 'percent' }, { key: 'total_effect_pct', label: 'Total effect %', type: 'percent' },
       ],
-      rows: a.rows, totals: { asset_class: 'Total', ...a.totals }, notes: a.notes,
+      rows: [
+        ...a.rows,
+        // The gap between what the effects explain and the active return shown elsewhere, on its own line.
+        ...(a.reconciliation.residual_pct !== null ? [
+          { asset_class: 'Residual (not explained by the effects)', total_effect_pct: a.reconciliation.residual_pct },
+          {
+            asset_class: 'Actual active return', portfolio_return_pct: a.reconciliation.actual_portfolio_return_pct,
+            benchmark_return_pct: a.reconciliation.actual_benchmark_return_pct, total_effect_pct: a.reconciliation.actual_active_return_pct,
+          },
+        ] : []),
+      ],
+      totals: { asset_class: 'Total of the effects', ...a.totals }, notes: a.notes,
     };
   },
 });
 
 registerReport({
   code: 'risk-adjusted-performance', name: 'Risk-adjusted performance', category: CATEGORY,
-  description: 'Volatility, drawdown, Sharpe and Sortino ratios, beta, tracking error and information ratio',
-  params: [fromParam, toParam, expensesParam],
+  description: 'Volatility, drawdown, Sharpe, Sortino and Treynor ratios, beta, alpha, tracking error, information ratio and capture, from daily or monthly returns',
+  params: [fromParam, toParam, {
+    name: 'frequency', label: 'Returns used', type: 'select', default: 'daily',
+    options: [{ value: 'daily', label: 'Daily' }, { value: 'monthly', label: 'Monthly (full calendar months)' }],
+  }, {
+    name: 'deviation', label: 'Standard deviation', type: 'select', default: 'sample',
+    options: [{ value: 'sample', label: 'Sample (n - 1)' }, { value: 'population', label: 'Population (n)' }],
+  }, expensesParam],
   async run(db, { accountIds, params }) {
     const { from, to, open } = await range(db, params);
-    const r = await riskSummary(db, accountIds, open, to, opts(params));
+    const r = await riskSummary(db, accountIds, open, to, { ...opts(params), frequency: params.frequency || 'daily', deviation: params.deviation || 'sample' });
     const row = (measure, portfolio, benchmark = null, unit = '%') => ({ measure, unit, portfolio, benchmark });
     return {
       title: 'Risk-adjusted performance', subtitle: `${from} to ${to}${r.benchmark ? `. Benchmark: ${r.benchmark.name}` : ''}`,
@@ -185,15 +223,23 @@ registerReport({
         row('Return', r.portfolio.return_pct, r.benchmark_stats?.return_pct),
         row('Annualized return', r.portfolio.annualized_return_pct),
         row('Volatility (annualized)', r.portfolio.volatility_pct, r.benchmark_stats?.volatility_pct),
+        row('Downside deviation (annualized)', r.portfolio.downside_deviation_pct),
         row('Maximum drawdown', r.portfolio.max_drawdown_pct, r.benchmark_stats?.max_drawdown_pct),
         row('Sharpe ratio', r.portfolio.sharpe, null, 'ratio'),
         row('Sortino ratio', r.portfolio.sortino, null, 'ratio'),
         row('Excess return over benchmark', r.relative?.excess_return_pct ?? null),
         row('Beta', r.relative?.beta ?? null, null, 'ratio'),
+        row('Jensen\'s alpha (annualized)', r.relative?.jensen_alpha_pct ?? null),
+        row('Treynor ratio', r.relative?.treynor ?? null, null, 'ratio'),
         row('Tracking error (annualized)', r.relative?.tracking_error_pct ?? null),
         row('Information ratio', r.relative?.information_ratio ?? null, null, 'ratio'),
+        row('Upside capture', r.relative?.up_capture ?? null, null, 'ratio'),
+        row('Downside capture', r.relative?.down_capture ?? null, null, 'ratio'),
       ],
-      notes: [`Risk-free rate ${r.risk_free_rate_pct}% a year. ${r.observations} daily returns.`, ...r.notes],
+      notes: [
+        `Risk-free rate ${r.risk_free_rate_pct}% a year. ${r.observations} ${r.frequency} returns.`, ...r.notes,
+        `Annualization: ${r.conventions.annualization.toLowerCase()}. Capture: ${r.conventions.capture.toLowerCase()}. Alpha: ${r.conventions.alpha}.`,
+      ],
     };
   },
 });
@@ -219,32 +265,76 @@ registerReport({
   },
 });
 
+const compositeParam = { name: 'composite_id', label: 'Composite', type: 'ref', resource: 'composites', required: true };
+const weightingParam = {
+  name: 'weighting', label: 'Weighting', type: 'select', default: 'asset',
+  options: [{ value: 'asset', label: 'Asset-weighted' }, { value: 'equal', label: 'Equal-weighted' }],
+};
+
+/** The composite of a report, checked: it must be made of accounts the user may see (these reports have no coverage of their own). */
+async function compositeOf(db, params, user) {
+  if (!/^\d{1,15}$/.test(String(params.composite_id ?? ''))) throw badRequest('Choose a composite', [{ path: 'composite_id', message: 'Required' }]);
+  await assertCompositeVisible(db, user, Number(params.composite_id));
+  const to = params.to || await processingDate(db);
+  if (!isDate(to) || (params.from && !isDate(params.from))) throw badRequest('Give dates as YYYY-MM-DD');
+  if (params.weighting && !['asset', 'equal'].includes(params.weighting)) throw badRequest('Weighting must be asset or equal', [{ path: 'weighting', message: 'Unknown weighting' }]);
+  return { id: Number(params.composite_id), to, from: params.from ? addDays(params.from, -1) : null, weighting: params.weighting || 'asset' };
+}
+
 registerReport({
   code: 'composite-performance', name: 'Composite performance', category: CATEGORY, coverage: false, selfScoped: true,
-  description: 'Monthly return of a composite with the number of accounts and composite assets',
-  params: [
-    { name: 'composite_id', label: 'Composite', type: 'ref', resource: 'composites', required: true },
-    { name: 'from', label: 'From', type: 'date', help: 'Leave empty to start at the composite inception' },
-    toParam,
-  ],
+  description: 'Monthly return of a composite after and before expenses, with the number of accounts and composite assets',
+  params: [compositeParam, { name: 'from', label: 'From', type: 'date', help: 'Leave empty to start at the composite inception' }, toParam, weightingParam],
   async run(db, { params, user }) {
-    if (!/^\d{1,15}$/.test(String(params.composite_id ?? ''))) throw badRequest('Choose a composite', [{ path: 'composite_id', message: 'Required' }]);
-    // The report has no coverage of its own: the composite must be made of accounts the user may see.
-    await assertCompositeVisible(db, user, Number(params.composite_id));
-    const to = params.to || await processingDate(db);
-    if (!isDate(to) || (params.from && !isDate(params.from))) throw badRequest('Give dates as YYYY-MM-DD');
-    const c = await compositeMonthly(db, Number(params.composite_id), params.from ? addDays(params.from, -1) : null, to);
+    const q = await compositeOf(db, params, user);
+    const c = await compositeMonthly(db, q.id, q.from, q.to, { weighting: q.weighting });
     return {
-      title: `Composite performance: ${c.composite.name}`, subtitle: c.from ? `${addDays(c.from, 1)} to ${to}` : `Up to ${to}`,
+      title: `Composite performance: ${c.composite.name}`, subtitle: c.from ? `${addDays(c.from, 1)} to ${q.to}` : `Up to ${q.to}`,
       columns: [
         { key: 'label', label: 'Month', type: 'text' }, { key: 'return_pct', label: 'Composite return %', type: 'percent' },
+        { key: 'gross_return_pct', label: 'Before expenses %', type: 'percent' },
         { key: 'benchmark_return_pct', label: 'Benchmark %', type: 'percent' }, { key: 'excess_return_pct', label: 'Excess %', type: 'percent' },
         { key: 'cumulative_return_pct', label: 'Cumulative %', type: 'percent' },
         { key: 'accounts', label: 'Accounts', type: 'integer' }, { key: 'assets', label: 'Composite assets', type: 'money' },
       ],
       rows: c.rows,
-      totals: c.total ? { label: c.total.annualized ? 'Whole period (annualized)' : 'Whole period', return_pct: c.total.return_pct, benchmark_return_pct: c.total.benchmark_return_pct, excess_return_pct: c.total.excess_return_pct, accounts: c.total.accounts, assets: c.total.assets } : undefined,
-      notes: ['Asset-weighted, time-weighted return of the member accounts on the days they were members.', ...(c.rows.length ? [] : ['The composite has no members in this period.'])],
+      totals: c.total ? { label: c.total.annualized ? 'Whole period (annualized)' : 'Whole period', return_pct: c.total.return_pct, gross_return_pct: c.total.gross_return_pct, benchmark_return_pct: c.total.benchmark_return_pct, excess_return_pct: c.total.excess_return_pct, accounts: c.total.accounts, assets: c.total.assets } : undefined,
+      notes: [
+        'Composite return % is after expenses. The excess is that return less the benchmark.', ...c.notes,
+        ...(c.rows.length ? [] : ['The composite has no members in this period.']),
+      ],
+    };
+  },
+});
+
+registerReport({
+  code: 'composite-annual-performance', name: 'Composite performance by year', category: CATEGORY, coverage: false, selfScoped: true,
+  description: 'Yearly composite returns after and before expenses with the benchmark, accounts, assets, share of firm assets, internal dispersion and three-year standard deviation',
+  params: [compositeParam, { name: 'from', label: 'From', type: 'date', help: 'Leave empty to start at the composite inception' }, toParam, {
+    name: 'year', label: 'Years', type: 'select', default: 'financial',
+    options: [{ value: 'financial', label: 'Financial years (to 31 March)' }, { value: 'calendar', label: 'Calendar years' }],
+  }, weightingParam],
+  async run(db, { params, user }) {
+    const q = await compositeOf(db, params, user);
+    if (params.year && !['financial', 'calendar'].includes(params.year)) throw badRequest('Years must be financial or calendar', [{ path: 'year', message: 'Unknown kind of year' }]);
+    // Firm assets are a firm-wide figure: left out for a user whose access is limited to some clients.
+    const firmAssets = !(await visibility(db, user)).restricted;
+    const c = await compositeAnnual(db, q.id, q.to, { from: q.from, year: params.year || 'financial', weighting: q.weighting, firmAssets });
+    return {
+      title: `Composite performance by year: ${c.composite.name}`, subtitle: c.from ? `${addDays(c.from, 1)} to ${q.to}` : `Up to ${q.to}`,
+      columns: [
+        { key: 'label', label: 'Year', type: 'text' }, { key: 'from', label: 'From', type: 'date' }, { key: 'to', label: 'To', type: 'date' },
+        { key: 'gross_return_pct', label: 'Before expenses %', type: 'percent' }, { key: 'net_return_pct', label: 'After expenses %', type: 'percent' },
+        { key: 'benchmark_return_pct', label: 'Benchmark %', type: 'percent' },
+        { key: 'accounts', label: 'Accounts', type: 'integer' }, { key: 'assets', label: 'Composite assets', type: 'money' },
+        ...(firmAssets ? [{ key: 'firm_assets', label: 'Firm assets', type: 'money' }, { key: 'pct_of_firm_assets', label: '% of firm assets', type: 'percent' }] : []),
+        { key: 'dispersion_asset_weighted_pct', label: 'Dispersion, asset-weighted %', type: 'percent' },
+        { key: 'dispersion_equal_weighted_pct', label: 'Dispersion, equal-weighted %', type: 'percent' },
+        { key: 'three_year_sd_pct', label: '3-year standard deviation %', type: 'percent' },
+        { key: 'benchmark_three_year_sd_pct', label: 'Benchmark 3-year standard deviation %', type: 'percent' },
+      ],
+      rows: c.rows.map((r) => ({ ...r, from: addDays(r.from, 1) })),
+      notes: [...c.notes, ...(c.rows.length ? [] : ['The composite has no members in this period.'])],
     };
   },
 });

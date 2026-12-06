@@ -10,11 +10,16 @@ import { D, Decimal, ZERO } from '../../lib/money.js';
 import { frozenQuantity, grouped, plain, restriction } from '../constraints/evaluator.js';
 
 export const CASH_MODES = ['to_model', 'keep_current', 'fully_invest', 'specified_pct'];
+export const RESTRICTED_WEIGHT_MODES = ['cash', 'spread'];
 
 export const DEFAULT_OPTIONS = {
   cash: 'to_model', // to_model: the model's cash weight | keep_current | fully_invest | specified_pct (uses cash_pct)
   cash_pct: 0,
   drift_threshold: 0, // skip a line whose drift is smaller than this many percentage points
+  drift_threshold_rel: 0, // ...or smaller than this percent of the line's own target weight (5 = within 5% of target)
+  min_trade_units: 0, // skip a trade of fewer units than this (not applied to funds)
+  min_cash_amount: 0, // never plan to leave less cash than this, whatever the cash target says
+  restricted_weight: 'cash', // model weight that cannot be bought (no-buy list) and has no substitute: cash | spread
   min_trade_value: 0,
   min_trade_pct: 0, // minimum trade as a percent of the portfolio
   not_in_model: 'sell', // what to do with holdings the model does not name: sell | hold
@@ -105,6 +110,7 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       row.in_model = true;
       row.min_pct = line.min_pct ?? null;
       row.max_pct = line.max_pct ?? null;
+      row.substitute = line.substitute && line.substitute.security_id ? line.substitute : null;
     } else {
       const match = kind === 'asset_class'
         ? (r) => r.meta.asset_class_id != null && Number(r.meta.asset_class_id) === Number(line.asset_class_id)
@@ -129,7 +135,65 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
     case 'specified_pct': cashTargetPct = D(opt.cash_pct); break;
     default: cashTargetPct = modelCash;
   }
-  const factor = securitySum.gt(0) ? HUNDRED.minus(cashTargetPct).div(securitySum) : ZERO;
+  // A floor under the cash target: the amount asked for, and the account's own minimum-cash rules. Without it the
+  // plan would propose buys that the pre-trade check then refuses.
+  let cashFloor = D(opt.min_cash_amount);
+  for (const r of opt.rules || []) {
+    if (r.kind === 'min_cash_amount' && D(r.limit_value).gt(cashFloor)) cashFloor = D(r.limit_value);
+    if (r.kind === 'min_cash_pct' && total.gt(0) && total.times(D(r.limit_value)).div(100).gt(cashFloor)) cashFloor = total.times(D(r.limit_value)).div(100);
+  }
+  let cashFloorApplied = false;
+  if (total.gt(0) && cashFloor.gt(total.times(cashTargetPct).div(100))) {
+    cashTargetPct = Decimal.min(HUNDRED, cashFloor.times(100).div(total));
+    cashFloorApplied = true;
+  }
+  // Holdings outside the model that are being kept take up room: the model shares what is left after them and cash.
+  const keptOutside = opt.not_in_model === 'hold'
+    ? [...rows.values()].filter((r) => !r.in_model).reduce((s, r) => s.plus(pct(r.value)), ZERO)
+    : ZERO;
+  const room = Decimal.max(ZERO, HUNDRED.minus(cashTargetPct).minus(keptOutside));
+  const factor = securitySum.gt(0) ? room.div(securitySum) : ZERO;
+
+  // Model weight the account may not buy (no-buy list). What it already holds stays; the part it would have to buy
+  // goes to the line's substitute security when there is one that may be bought, else stays in cash, or with
+  // `restricted_weight: 'spread'` is shared over the other model securities in proportion to their targets.
+  const targets = new Map();
+  for (const r of rows.values()) if (r.in_model) targets.set(r.security_id, r.weight.times(factor));
+  const blocked = [];
+  for (const r of [...rows.values()]) {
+    if (!r.in_model || !restriction(opt.rules, r.meta, 'buy')) continue;
+    const target = targets.get(r.security_id);
+    const current = pct(r.value);
+    if (!target.gt(current)) continue;
+    const excess = target.minus(current);
+    const sub = r.substitute;
+    if (sub && !restriction(opt.rules, sub, 'buy')) {
+      const id = Number(sub.security_id);
+      if (!rows.has(id)) {
+        const raw = priceValue(priceIn(prices, id)) ?? sub.price ?? null;
+        const price = raw === null || raw === undefined || raw === '' ? null : D(raw);
+        rows.set(id, { meta: sub, security_id: id, quantity: ZERO, price, unit: price ? price.times(D(sub.multiplier ?? 1).isZero() ? 1 : D(sub.multiplier ?? 1)) : null, value: ZERO, weight: ZERO, in_model: false, min_pct: null, max_pct: null });
+      }
+      const subRow = rows.get(id);
+      subRow.in_model = true;
+      subRow.sub_for = r.meta.security_name ?? `security ${r.security_id}`;
+      targets.set(id, (targets.get(id) ?? ZERO).plus(excess));
+      targets.set(r.security_id, current);
+      r.blocked_note = `On the no-buy list; ${sub.security_name ?? 'its substitute'} is bought in its place`;
+    } else if (opt.restricted_weight === 'spread') {
+      blocked.push({ r, excess, current });
+    }
+  }
+  if (blocked.length) {
+    const blockedIds = new Set(blocked.map((b) => b.r.security_id));
+    const takers = [...targets.entries()].filter(([id, t]) => !blockedIds.has(id) && t.gt(0) && !restriction(opt.rules, rows.get(id).meta, 'buy'));
+    const takersTotal = takers.reduce((s, [, t]) => s.plus(t), ZERO);
+    if (takersTotal.gt(0)) {
+      const spread = blocked.reduce((s, b) => s.plus(b.excess), ZERO);
+      for (const [id, t] of takers) targets.set(id, t.plus(spread.times(t).div(takersTotal)));
+      for (const b of blocked) { targets.set(b.r.security_id, b.current); b.r.blocked_note = 'On the no-buy list; its weight is shared over the other model securities'; }
+    }
+  }
 
   // 2. the trade each line would like
   const lines = [];
@@ -137,14 +201,14 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
     const line = {
       row: r, current_pct: pct(r.value), target_pct: ZERO, qty: ZERO, side: null, value: ZERO, note: null, skipped: null,
     };
-    line.target_pct = r.in_model ? r.weight.times(factor) : opt.not_in_model === 'hold' ? line.current_pct : ZERO;
+    line.target_pct = r.in_model ? targets.get(r.security_id) ?? r.weight.times(factor) : opt.not_in_model === 'hold' ? line.current_pct : ZERO;
     line.target_value = total.times(line.target_pct).div(100);
     line.drift = line.current_pct.minus(line.target_pct);
     lines.push(line);
     if (!total.gt(0)) { line.skipped = 'The account has no value to rebalance'; continue; }
     if (!r.in_model && opt.not_in_model === 'hold') { if (r.quantity.gt(0)) line.skipped = 'Not in the model; left as it is'; continue; }
     const diff = line.target_value.minus(r.value);
-    if (diff.isZero()) continue;
+    if (diff.isZero()) { if (r.blocked_note) line.skipped = r.blocked_note; continue; }
     const side = diff.gt(0) ? 'buy' : 'sell';
     if (!r.unit || !r.unit.gt(0)) { line.skipped = 'No price, so no trade can be sized'; continue; }
     if (r.in_model && (r.min_pct !== null || r.max_pct !== null)) {
@@ -153,6 +217,10 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       if (line.current_pct.gte(lo) && line.current_pct.lte(hi)) { line.skipped = `Inside its band of ${plain(lo)}% to ${plain(hi)}%`; continue; }
     }
     if (line.drift.abs().lt(D(opt.drift_threshold))) { line.skipped = `Drift of ${plain(line.drift.abs())} points is below the threshold of ${plain(opt.drift_threshold)}`; continue; }
+    if (D(opt.drift_threshold_rel).gt(0) && line.target_pct.gt(0) && line.drift.abs().times(100).div(line.target_pct).lt(D(opt.drift_threshold_rel))) {
+      line.skipped = `Within ${plain(opt.drift_threshold_rel)}% of its target weight (off by ${plain(line.drift.abs().times(100).div(line.target_pct))}%)`;
+      continue;
+    }
     if ((opt.sides === 'buys_only' && side === 'sell') || (opt.sides === 'sells_only' && side === 'buy')) continue;
     const stop = restriction(opt.rules, r.meta, side);
     if (stop) { line.skipped = `On the no-${side} list${stop.note ? ` (${stop.note})` : ''}`; continue; }
@@ -172,9 +240,13 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
     line.side = side;
     line.qty = qty;
     line.value = qty.times(r.unit);
+    if (r.sub_for && side === 'buy') line.note = `Substitute for ${r.sub_for}, which is on the no-buy list`;
   }
 
   const tooSmall = (line) => {
+    // A sale of the whole holding is never "too small": leaving a few units behind helps nobody.
+    const closing = line.side === 'sell' && line.qty.gte(line.row.quantity);
+    if (!closing && line.row.meta.security_family !== 'fund' && line.qty.lt(D(opt.min_trade_units))) return `Trade of ${plain(line.qty, 6)} units is below the minimum of ${plain(opt.min_trade_units, 6)}`;
     if (line.value.lt(D(opt.min_trade_value))) return `Trade of ${grouped(line.value)} is below the minimum of ${grouped(opt.min_trade_value)}`;
     if (total.gt(0) && pct(line.value).lt(D(opt.min_trade_pct))) return `Trade of ${plain(pct(line.value))}% of the portfolio is below the minimum of ${plain(opt.min_trade_pct)}%`;
     return null;
@@ -243,6 +315,7 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       total_value: f4(total), sell_value: f4(sellValue), buy_value: f4(buyValue), est_charges: f4(estCharges), turnover_pct: f4(pct(sellValue.plus(buyValue))),
       cash_before: f4(cash), cash_after: f4(cashAfter), cash_before_pct: f4(currentCashPct), cash_after_pct: f4(pct(cashAfter)), target_cash_pct: f4(cashTargetPct),
       trades: out.filter((l) => l.trade_side).length, skipped: out.filter((l) => l.skipped_reason).length, total_abs_drift_pct: f4(absDrift),
+      cash_floor: cashFloorApplied ? f4(cashFloor) : null,
     },
   };
 }

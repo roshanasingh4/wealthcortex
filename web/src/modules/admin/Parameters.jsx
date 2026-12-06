@@ -4,7 +4,8 @@ import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { humanize } from '../../lib/format.js';
 import { BarChart3, BookOpen, Building2, Check, CirclePlay, FileText, Landmark, Receipt, ShieldCheck, ShoppingCart, SlidersHorizontal } from 'lucide-react';
-import { Card, DateInput, EmptyState, ErrorState, NumberInput, PageHeader, Select, SkeletonText, Switch, Textarea, TextInput, cx } from '../../ui';
+import { Card, ConfirmDialog, DateInput, EmptyState, ErrorState, NumberInput, PageHeader, Select, SkeletonText, Switch, Textarea, TextInput, cx } from '../../ui';
+import { SecurityPosture, useSecurityPosture } from './SecurityPosture.jsx';
 import './admin.css';
 
 /** How long the "Saved" mark stays beside a control. */
@@ -17,8 +18,34 @@ function selectOptions(options, current) {
   return list;
 }
 
-function ParameterRow({ parameter, canEdit }) {
+/**
+ * Settings that weaken a control. `confirm(next, stored, { production })` returns what to ask before the value is
+ * saved (or null), `note(stored, { production })` the warning that stays beside the setting while it is that way.
+ * Both are advice: the administrator can still save.
+ */
+const RISKY = {
+  second_approval_required: {
+    confirm: (next) => (next === 'false' ? {
+      title: 'Turn off the second approver?',
+      message: 'Fee credit notes, cancelling a posted fee run, superseding a published NAV, deleting a posted import batch and paying a fund distribution will then be done by one person alone, without anyone else approving. Requests already waiting stay as they are. The change is recorded in the audit log with your name.',
+      confirmLabel: 'Turn it off', cancelLabel: 'Keep it on', destructive: true,
+    } : null),
+    note: (stored) => (stored === 'false' ? 'Off: these actions are done by one person alone. Keeping this on is recommended.' : null),
+  },
+  mfa_required_roles: {
+    confirm: (next, stored, { production }) => (production && next === '' && stored !== '' ? {
+      title: 'Make two-step sign-in optional for everyone?',
+      message: 'This server runs in production mode. With no role listed, nobody has to use two-step sign-in, administrators included. Requiring it at least for admin is recommended. You can still save this.',
+      confirmLabel: 'Make it optional', cancelLabel: 'Keep the roles',
+    } : null),
+    note: (stored, { production }) => (production && stored === '' ? 'No role has to use two-step sign-in. Requiring it at least for admin is recommended in production.' : null),
+  },
+};
+
+function ParameterRow({ parameter, canEdit, production = false }) {
   const queryClient = useQueryClient();
+  const risky = RISKY[parameter.key];
+  const [confirming, setConfirming] = useState(null); // { value, ...what to ask }
   const stored = parameter.value ?? '';
   const [draft, setDraft] = useState(stored);
   const [error, setError] = useState('');
@@ -42,6 +69,7 @@ function ParameterRow({ parameter, canEdit }) {
       // Put the saved row in the list at once so the editor does not flicker back.
       queryClient.setQueryData(['admin', 'parameters'], (data) => (data && Array.isArray(data.rows) ? { ...data, rows: data.rows.map((r) => (r.id === parameter.id ? { ...r, ...(saved || {}), value: saved && saved.value !== undefined ? saved.value : value } : r)) } : data));
       queryClient.invalidateQueries({ queryKey: ['resource', 'parameters'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'security-posture'] });
       // Said beside the control, where the eye already is, rather than in a toast.
       setSaved(true);
       clearTimeout(savedTimer.current);
@@ -55,12 +83,19 @@ function ParameterRow({ parameter, canEdit }) {
     },
   });
 
-  const commit = (value) => {
-    const next = String(value).trim();
-    if (next === sent.current) return;
+  const send = (next) => {
     sent.current = next;
     save.mutate(next);
   };
+  const commit = (value) => {
+    const next = String(value).trim();
+    if (next === sent.current) return;
+    // A change that weakens a control is asked about first; nothing is sent until it is confirmed.
+    const ask = risky?.confirm(next, stored, { production });
+    if (ask) setConfirming({ ...ask, value: next });
+    else send(next);
+  };
+  const note = !error && risky ? risky.note(stored, { production }) : null;
 
   const common = { 'aria-labelledby': labelId, 'aria-invalid': error ? true : undefined, disabled: !canEdit || save.isPending };
   const typing = {
@@ -134,17 +169,35 @@ function ParameterRow({ parameter, canEdit }) {
             Not saved. {error}
           </p>
         ) : null}
+        {note ? <p className="admin-param__warning" role="note">{note}</p> : null}
       </div>
+      {risky ? (
+        <ConfirmDialog
+          open={Boolean(confirming)} title={confirming?.title || ''} message={confirming?.message || ''} destructive={Boolean(confirming?.destructive)}
+          confirmLabel={confirming?.confirmLabel || 'Save'} cancelLabel={confirming?.cancelLabel || 'Cancel'}
+          onConfirm={() => {
+            send(confirming.value);
+            setConfirming(null);
+          }}
+          onCancel={() => {
+            setDraft(stored);
+            setConfirming(null);
+          }}
+        />
+      ) : null}
     </li>
   );
 }
 
-const AREA_ICONS = { General: Building2, Accounting: BookOpen, Compliance: ShieldCheck, Fees: Receipt, Funds: Landmark, Performance: BarChart3, Processing: CirclePlay, Reports: FileText, Trading: ShoppingCart };
+const AREA_ICONS = { General: Building2, Accounting: BookOpen, Compliance: ShieldCheck, Security: ShieldCheck, Fees: Receipt, Funds: Landmark, Performance: BarChart3, Processing: CirclePlay, Reports: FileText, Trading: ShoppingCart };
 
 /** System parameters by area, each edited in place. */
 export function Parameters() {
   const { user } = useAuth();
   const canEdit = hasRole(user, 'admin');
+  // The server gives the posture to administrators only, so nobody else asks for it.
+  const posture = useSecurityPosture(canEdit);
+  const production = Boolean(posture.data?.production);
   const parameters = useQuery({
     queryKey: ['admin', 'parameters'],
     queryFn: () => api.get('/parameters', { pageSize: 500, sort: 'category', dir: 'asc' }),
@@ -203,11 +256,12 @@ export function Parameters() {
     <>
       {header}
       <div className="admin-params">
+        {canEdit ? <SecurityPosture posture={posture} /> : null}
         {groups.map(({ area, rows }) => (
           <Card key={area} title={area} icon={AREA_ICONS[area] || SlidersHorizontal} description={rows.length === 1 ? '1 setting' : `${rows.length} settings`} flush>
             <ul className="admin-params__list">
               {rows.map((parameter) => (
-                <ParameterRow key={parameter.id} parameter={parameter} canEdit={canEdit} />
+                <ParameterRow key={parameter.id} parameter={parameter} canEdit={canEdit} production={production} />
               ))}
             </ul>
           </Card>

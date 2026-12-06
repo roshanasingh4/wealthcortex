@@ -111,6 +111,100 @@ export function valuationBasis(values, basis, from, to) {
 }
 
 /**
+ * The daily values a management fee is charged on, after what the template and the account leave out.
+ * excludeCash: cash, margin and application money are taken off (a negative balance is added back, so the
+ * basis is the investments alone). Each excluded holding is taken off at its value of the day, from the
+ * portfolio value and from its asset class.
+ * @param rows [{ date, value, cash (cash + margin + application money), by_asset_class, excluded: [{ asset_class_id, value }] }]
+ * @returns [{ date, value: Decimal, by_asset_class, excluded_value: Decimal }]
+ */
+export function basisValues(rows, { excludeCash = false, cashClassId = null } = {}) {
+  return rows.map((row) => {
+    const byClass = { ...(row.by_asset_class ?? {}) };
+    let value = D(row.value);
+    let left = ZERO;
+    const take = (classId, amount) => {
+      value = value.minus(amount);
+      left = left.plus(amount);
+      if (classId !== null && classId !== undefined && byClass[classId] !== undefined) byClass[classId] = D(byClass[classId]).minus(amount);
+    };
+    if (excludeCash) take(cashClassId, D(row.cash ?? 0));
+    for (const x of row.excluded ?? []) take(x.asset_class_id, D(x.value));
+    return { date: row.date, value, by_asset_class: byClass, excluded_value: left };
+  });
+}
+
+/** The days from..to (both included) less the fee holidays [{ from, to }]: ranges in date order. */
+export function chargedSegments(from, to, holidays = []) {
+  let segments = from > to ? [] : [{ from, to }];
+  for (const h of holidays ?? []) {
+    const next = [];
+    for (const s of segments) {
+      if (h.to < s.from || h.from > s.to) {
+        next.push(s);
+        continue;
+      }
+      if (h.from > s.from) next.push({ from: s.from, to: addDays(h.from, -1) });
+      if (h.to < s.to) next.push({ from: addDays(h.to, 1), to: s.to });
+    }
+    segments = next;
+  }
+  return segments;
+}
+
+/**
+ * When and on what a management fee is charged: the window from max(period start, inception) to
+ * min(period end, closure), the days in it outside a fee holiday, their year fraction, and the rows the
+ * basis is read from (an average of daily values leaves the holiday days out; the other bases are values
+ * on fixed dates and stay as they are).
+ */
+function chargeTerms(input) {
+  const { template, period_from, period_to } = input;
+  const chargeFrom = input.inception_date ? maxDate(period_from, input.inception_date) : period_from;
+  const chargeTo = input.closed_date ? minDate(period_to, input.closed_date) : period_to;
+  const segments = chargedSegments(chargeFrom, chargeTo, input.holidays);
+  const windowDays = chargeFrom > chargeTo ? 0 : daysBetween(chargeFrom, chargeTo) + 1;
+  const days = segments.reduce((n, s) => n + daysBetween(s.from, s.to) + 1, 0);
+  const fraction = segments.reduce((f, s) => f.plus(dayFraction(s.from, s.to, template.day_basis)), ZERO);
+  const basisKind = template.charge_at === 'begin' ? 'period_start' : template.valuation_basis;
+  const rows = (values) => (days < windowDays && basisKind === 'average_daily' ? values.filter((r) => segments.some((s) => r.date >= s.from && r.date <= s.to)) : values);
+  return { chargeFrom, chargeTo, segments, windowDays, days, fraction, basisKind, rows };
+}
+
+/**
+ * Management fees of the accounts of one family on one template whose slabs work on the family's
+ * combined assets (template.aggregate_family, portfolio rate level).
+ *
+ *   B   = sum of the accounts' own bases (each on its own days charged; a negative basis counts as 0)
+ *   A   = slabs(B), the fee for a year on the combined basis (stepped or flat as the template says)
+ *   fee of account i = A x basis i / B x its own year fraction, rounded to 2 decimals
+ * The rounded fees are made to add up to round(sum of the unrounded fees): the difference (a paisa or
+ * two) goes on the account with the largest basis, the first of them when several are equal.
+ * Minimum, maximum and fixed charge are then applied account by account, as without aggregation.
+ *
+ * @param inputs managementFee inputs, one per account, all on the same template
+ * @returns one managementFee result per input, in the same order
+ */
+export function familyManagementFees(inputs) {
+  const terms = inputs.map(chargeTerms);
+  const bases = inputs.map((input, i) => {
+    if (!terms[i].days) return ZERO;
+    return Decimal.max(ZERO, valuationBasis(terms[i].rows(input.values), terms[i].basisKind, terms[i].chargeFrom, terms[i].chargeTo).basis);
+  });
+  const total = bases.reduce((a, b) => a.plus(b), ZERO);
+  if (total.lte(0)) return inputs.map((input) => managementFee(input));
+  const template = inputs[0].template;
+  const generic = (inputs[0].slabs ?? []).filter((s) => s.asset_class_id === null || s.asset_class_id === undefined);
+  const annual = applySlabs(total, generic, template.slab_mode).amount;
+  const exact = bases.map((b, i) => annual.times(b.div(total)).times(terms[i].fraction));
+  const difference = r2(exact.reduce((a, b) => a.plus(b), ZERO)).minus(exact.reduce((a, b) => a.plus(r2(b)), ZERO));
+  let largest = 0;
+  bases.forEach((b, i) => { if (b.gt(bases[largest])) largest = i; });
+  const accounts = bases.filter((b) => b.gt(0)).length;
+  return inputs.map((input, i) => managementFee({ ...input, family: { basis: total, accounts, rounding_adjustment: i === largest ? difference : ZERO } }));
+}
+
+/**
  * Management fee of one account for one period.
  *
  * fee = slabs(basis) x days / day basis, per portfolio or per asset class, then
@@ -126,34 +220,48 @@ export function valuationBasis(values, basis, from, to) {
  *   values: [{ date, value, by_asset_class: { <asset_class_id>: value } }],
  *   asset_classes: { <id>: name } (labels for asset-class lines),
  *   account_share_pct, distributor_default_pct,
+ *   holidays: [{ from, to }] fee holidays: days inside one are not charged (optional),
+ *   family: { basis, accounts, rounding_adjustment } set by familyManagementFees (optional),
  * }
+ * template.max_annual (optional) caps the fee from the slabs: a negative "Reduction to the maximum fee" line.
  * @returns { charge_from, charge_to, days, day_fraction, basis, lines, subtotal, distributor_share, notes }
  */
 export function managementFee(input) {
-  const { template, period_from, period_to } = input;
+  const { template } = input;
   const slabs = input.slabs ?? [];
   const notes = [];
-  const chargeFrom = input.inception_date ? maxDate(period_from, input.inception_date) : period_from;
-  const chargeTo = input.closed_date ? minDate(period_to, input.closed_date) : period_to;
+  const { chargeFrom, chargeTo, windowDays, days, fraction, basisKind, rows } = chargeTerms(input);
   const empty = { charge_from: chargeFrom, charge_to: chargeTo, days: 0, day_fraction: '0', basis: '0.0000', lines: [], subtotal: '0.00', distributor_share: '0.00', notes };
   if (chargeFrom > chargeTo) {
     notes.push('The account was not open during this period');
     return empty;
   }
-  const days = daysBetween(chargeFrom, chargeTo) + 1;
-  const fraction = dayFraction(chargeFrom, chargeTo, template.day_basis);
-  const basisKind = template.charge_at === 'begin' ? 'period_start' : template.valuation_basis;
+  const holidayDays = windowDays - days;
+  if (!days) {
+    notes.push('The whole period is a fee holiday: no management fee is charged');
+    return empty;
+  }
+  if (holidayDays > 0) notes.push(`Fee holiday: ${holidayDays} of the ${windowDays} days are not charged`);
+  const holidayNote = holidayDays > 0 ? ` (fee holiday: ${holidayDays} ${holidayDays === 1 ? 'day' : 'days'} not charged)` : '';
   const share = (slabShare) => sharePct(slabShare, input.account_share_pct, input.distributor_default_pct);
   const lines = [];
   let totalBasis = ZERO;
   let slabFee = ZERO;
+  // Slabs on the family's combined basis: only for a template charged on the whole portfolio.
+  const family = input.family && template.rate_level !== 'asset_class' && D(input.family.basis).gt(0) ? input.family : null;
 
   const addLine = (label, values, lineSlabs, assetClassId) => {
-    const { basis, points } = valuationBasis(values, basisKind, chargeFrom, chargeTo);
-    const { amount: annual, tranches } = applySlabs(basis, lineSlabs, template.slab_mode);
+    const { basis, points } = valuationBasis(rows(values), basisKind, chargeFrom, chargeTo);
+    let { amount: annual, tranches } = applySlabs(family ? family.basis : basis, lineSlabs, template.slab_mode);
+    if (family) {
+      // The fee on the combined basis, shared out by this account's part of it.
+      const part = Decimal.max(ZERO, basis).div(D(family.basis));
+      annual = annual.times(part);
+      tranches = tranches.map((t) => ({ ...t, portion: t.portion.times(part), amount: t.amount.times(part) }));
+    }
     totalBasis = totalBasis.plus(basis);
     if (basis.lte(0) || !tranches.length) return;
-    const amount = r2(annual.times(fraction));
+    const amount = r2(annual.times(fraction)).plus(D(family?.rounding_adjustment ?? 0));
     let lineShare = ZERO;
     const detailTranches = tranches.map((t) => {
       const fee = t.amount.times(fraction);
@@ -167,7 +275,7 @@ export function managementFee(input) {
     slabFee = slabFee.plus(amount);
     lines.push({
       component: 'management',
-      description: label,
+      description: `${label}${holidayNote}`,
       basis_amount: s4(basis),
       rate_pct: s6(annual.div(basis).times(100)),
       days,
@@ -178,6 +286,11 @@ export function managementFee(input) {
         day_basis: String(template.day_basis), day_fraction: s10(fraction), annual_fee: s4(annual), tranches: detailTranches,
         basis_points: points.length > 12 ? { count: points.length, first: points[0], last: points[points.length - 1] } : points,
         formula: `${s4(annual)} a year x ${days} days / ${String(template.day_basis) === 'actual' ? 'actual days in the year' : '365'}`,
+        ...(holidayDays > 0 ? { holiday_days: holidayDays, period_days: windowDays } : {}),
+        ...(family ? { family: {
+          basis: s4(family.basis), accounts: family.accounts ?? null, share_pct: s6(Decimal.max(ZERO, basis).div(D(family.basis)).times(100)),
+          rounding_adjustment: s2(family.rounding_adjustment ?? 0),
+        } } : {}),
       },
     });
   };
@@ -205,6 +318,19 @@ export function managementFee(input) {
       amount: s2(topUp), distributor_share: s2(topUp.times(share(null)).div(100)),
       detail: { kind: 'minimum', min_annual: s4(template.min_annual), minimum_for_period: s2(minimum), slab_fee: s2(slabFee), day_fraction: s10(fraction),
         formula: `minimum ${s4(template.min_annual)} a year x ${days} days = ${s2(minimum)}, less the fee of ${s2(slabFee)}` },
+    });
+  }
+  // Maximum fee: like the minimum it is pro-rated and compared with the fee from the slabs only.
+  // Empty or zero means no cap. When it bites there is no top-up (the template keeps minimum <= maximum).
+  const maximum = D(template.max_annual ?? 0).gt(0) ? r2(D(template.max_annual).times(fraction)) : null;
+  if (maximum && slabFee.gt(maximum)) {
+    const cut = slabFee.minus(maximum);
+    const slabShare = lines.reduce((a, l) => a.plus(D(l.distributor_share)), ZERO);
+    lines.push({
+      component: 'management', description: 'Reduction to the maximum fee', basis_amount: s4(template.max_annual), rate_pct: null, days,
+      amount: s2(cut.neg()), distributor_share: s2(slabShare.times(cut).div(slabFee).neg()),
+      detail: { kind: 'cap', max_annual: s4(template.max_annual), maximum_for_period: s2(maximum), slab_fee: s2(slabFee), day_fraction: s10(fraction),
+        formula: `maximum ${s4(template.max_annual)} a year x ${days} days = ${s2(maximum)}, against the fee of ${s2(slabFee)}` },
     });
   }
   const fixed = r2(D(template.fixed_annual).times(fraction));
@@ -310,17 +436,25 @@ export function isChargeDate(date, chargeFrequency, inceptionDate) {
  *       (and its tax) has left the account; with before_expenses it moves to the closing unit value.
  *       No fee, no change, so a drawdown has to be recovered first.
  *   hwm_reset 'never': the mark stays where it is; the fee is the fee on the whole gain above it
- *       less performance fees already charged against it.
+ *       less the performance fee already charged against it. What was already charged is kept PER
+ *       UNIT (fees_charged_per_unit), not as an amount, for the same reason the mark is per unit:
+ *       a deposit adds units that come in at the level already charged (they owe nothing for a
+ *       gain that was billed before they arrived) and a withdrawal takes its share of the fees
+ *       paid with it. fee = max(0, fee per unit on the whole gain - fee per unit already charged) x U,
+ *       and afterwards the per-unit figure is the larger of the two.
  *
  * Partial withdrawals (crystallize_proportionally): on the day of a withdrawal W the fee accrued
  * so far crystallizes on the units that leave: fee = slabs(X_d / T_d) x T_d / 100 x W / unit value_d,
  * with the hurdle pro-rated to that day. The period-end fee is on the remaining units only.
+ * With hwm_reset 'never' the fee per unit already charged is taken off the crystallized fee too;
+ * the units that leave take their fee with them, so a crystallized fee does not change the
+ * per-unit figure of the units that stay.
  *
  * @param input {
  *   terms, slabs (performance slabs over excess return in percent), slab_mode, day_basis, tax_rate_pct,
  *   period_from, period_to, inception_date,
  *   opening_unit_value, closing_unit_value, closing_value,
- *   hwm: { value_per_unit, fees_charged } | null,
+ *   hwm: { value_per_unit, fees_charged_per_unit, fees_charged (running total, information only) } | null,
  *   benchmark_return: fraction | null,
  *   withdrawals: [{ date, amount (positive), unit_value }],
  *   pending_deduction, account_share_pct, distributor_default_pct,
@@ -352,11 +486,17 @@ export function performanceFee(input) {
     endValue = closingValue.minus(pending);
     closeUnit = closeUnit.times(endValue).div(closingValue);
   }
-  const units = endValue.div(closeUnit);
+  // Fees pending on the same invoice can take up the whole closing value: nothing is left to charge on.
+  const nothingLeft = endValue.lte(0);
+  if (nothingLeft) closeUnit = ZERO;
+  const units = nothingLeft ? ZERO : endValue.div(closeUnit);
 
   const useHwm = !!terms.high_water_mark;
   const hwm = useHwm ? D(input.hwm?.value_per_unit ?? UNIT_BASE) : null;
-  const alreadyCharged = useHwm && terms.hwm_reset === 'never' ? D(input.hwm?.fees_charged) : ZERO;
+  const neverResets = useHwm && terms.hwm_reset === 'never';
+  // Performance fee already charged against the mark, per unit (only when the mark never resets).
+  const chargedPerUnit = neverResets ? Decimal.max(ZERO, D(input.hwm?.fees_charged_per_unit)) : ZERO;
+  const chargedTotal = neverResets ? D(input.hwm?.fees_charged) : ZERO;
   const chargeFrom = input.inception_date ? maxDate(period_from, input.inception_date) : period_from;
 
   let hurdleMissing = false;
@@ -409,8 +549,11 @@ export function performanceFee(input) {
       const unit = D(w.unit_value);
       const leaving = D(w.amount).div(unit);
       const res = feeAt(w.date, unit, leaving);
-      const amount = r2(res.fee);
+      // Whatever was already charged on these units against a mark that never resets is not charged again.
+      const covered = Decimal.min(res.fee, chargedPerUnit.times(leaving));
+      const amount = r2(res.fee.minus(covered));
       if (amount.lte(0)) continue;
+      if (covered.gt(0)) res.share = res.share.times(res.fee.minus(covered)).div(res.fee);
       crystallized = crystallized.plus(amount);
       lines.push({
         component: 'performance', description: `Performance fee crystallized on the withdrawal of ${w.date}`,
@@ -419,7 +562,10 @@ export function performanceFee(input) {
         detail: {
           kind: 'crystallized', date: w.date, withdrawn: s4(w.amount), unit_value: s10(unit), units_withdrawn: s6(leaving),
           threshold_per_unit: s10(res.threshold), excess_return_pct: s6(res.excessPct), tranches: res.tranches,
-          formula: 'fee accrued per unit on the withdrawal date x units withdrawn',
+          already_charged_against_mark: s2(covered),
+          formula: neverResets
+            ? '(fee accrued per unit on the withdrawal date - fee per unit already charged against the mark) x units withdrawn'
+            : 'fee accrued per unit on the withdrawal date x units withdrawn',
         },
       });
     }
@@ -428,8 +574,8 @@ export function performanceFee(input) {
   const end = feeAt(period_to, closeUnit, units);
   let fee = end.fee;
   let offset = ZERO;
-  if (alreadyCharged.gt(0)) {
-    offset = Decimal.min(fee, Decimal.max(ZERO, alreadyCharged));
+  if (chargedPerUnit.gt(0)) {
+    offset = Decimal.min(fee, chargedPerUnit.times(units));
     fee = fee.minus(offset);
   }
   const amount = r2(fee);
@@ -443,7 +589,7 @@ export function performanceFee(input) {
     hurdle_per_unit: end.hurdleUnit ? s10(end.hurdleUnit) : null, hurdle_base: end.hurdleUnit ? s4(end.hurdleUnit.times(units)) : null,
     threshold_per_unit: s10(end.threshold), threshold_value: s4(end.threshold.times(units)),
     excess_return_pct: s6(end.excessPct), excess_value: s4(excessValue), catch_up: !!terms.catch_up, tranches: end.tranches,
-    already_charged_against_mark: s2(offset),
+    already_charged_against_mark: s2(offset), already_charged_per_unit: neverResets ? s10(chargedPerUnit) : null,
     formula: 'slab rate x max(0, value - max(high-water mark base, hurdle base)), all on the units held at the period end',
   };
   if (hurdleMissing) notes.push('The benchmark has no values for this period, so no hurdle was applied');
@@ -454,6 +600,8 @@ export function performanceFee(input) {
       days: daysBetween(chargeFrom, period_to) + 1, amount: s2(amount),
       distributor_share: s2(end.fee.gt(0) ? end.share.times(fee).div(end.fee) : ZERO), detail,
     });
+  } else if (nothingLeft) {
+    notes.push('No performance fee at the period end: the other fees on this invoice take up the whole closing value');
   } else if (!lines.length) {
     notes.push(closeUnit.lte(end.threshold)
       ? `No performance fee: the unit value ${closeUnit.toFixed(4)} is not above the threshold ${end.threshold.toFixed(4)}`
@@ -464,12 +612,14 @@ export function performanceFee(input) {
   let hwmAfter = null;
   if (useHwm) {
     if (terms.hwm_reset === 'never') {
-      hwmAfter = { value_per_unit: s10(hwm), fees_charged: s4(alreadyCharged.plus(subtotal)), moved: false };
+      // Per unit: the level now charged on the units that stay. The total is a running figure for display.
+      const perUnitAfter = amount.gt(0) ? Decimal.max(chargedPerUnit, end.fee.div(units)) : chargedPerUnit;
+      hwmAfter = { value_per_unit: s10(hwm), fees_charged: s4(chargedTotal.plus(subtotal)), fees_charged_per_unit: s10(perUnitAfter), moved: false };
     } else if (amount.gt(0)) {
       const leaving = terms.before_expenses ? ZERO : amount.plus(taxOn(amount, input.tax_rate_pct ?? 0));
       const after = terms.before_expenses ? closeUnit : closeUnit.times(endValue.minus(leaving)).div(endValue);
-      hwmAfter = { value_per_unit: s10(Decimal.max(hwm, after)), fees_charged: '0.0000', moved: true };
-    } else hwmAfter = { value_per_unit: s10(hwm), fees_charged: '0.0000', moved: false };
+      hwmAfter = { value_per_unit: s10(Decimal.max(hwm, after)), fees_charged: '0.0000', fees_charged_per_unit: '0.0000000000', moved: true };
+    } else hwmAfter = { value_per_unit: s10(hwm), fees_charged: '0.0000', fees_charged_per_unit: '0.0000000000', moved: false };
   }
   return {
     lines, subtotal: s2(subtotal), distributor_share: s2(lines.reduce((a, l) => a.plus(D(l.distributor_share)), ZERO)),

@@ -53,6 +53,8 @@ describe('labels in the approvals inbox', () => {
     await query("insert into model (code, name, approval_status) values ('MDL1', 'Balanced Model', 'pending')");
     await query("insert into fee_template (name, approval_status) values ('Standard Advisory', 'pending')");
     await query("insert into distributor (code, name, approval_status) values ('DS1', 'Coastal Partners', 'pending')");
+    await query("insert into recon_tolerance (kind, approval_status) values ('holdings', 'pending') on conflict do nothing");
+    await query("update recon_tolerance set approval_status = 'pending' where kind = 'holdings'");
 
     const rows = await pending();
     const waiting = new Set(rows.map((r) => r.resource));

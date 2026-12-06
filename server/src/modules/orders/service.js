@@ -3,7 +3,7 @@
 import { insert, many, one, update } from '../../db.js';
 import { badRequest, forbidden, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { isDate, today } from '../../lib/dates.js';
+import { daysBetween, isDate, today } from '../../lib/dates.js';
 import { formatInr, D, ZERO } from '../../lib/money.js';
 import { getParam, mayDecideOn } from '../../lib/params.js';
 import { evaluate, frozenQuantity, plain, simulate } from '../constraints/evaluator.js';
@@ -41,6 +41,26 @@ export function blockingErrors(order) {
   return (result.errors || []).filter((e) => !(e.overridable && result.overridden));
 }
 
+/**
+ * The open orders of some accounts as trades a portfolio can be simulated with (see `simulate` in the constraints
+ * evaluator): what is still to be executed of each order, at its estimated price. Drafts that still have errors
+ * are left out, as everywhere else. Map(account_id -> [{ security_id, side, quantity, value, price, ...classification }]).
+ */
+export async function openOrderTrades(db, accountIds) {
+  const out = new Map();
+  if (!accountIds.length) return out;
+  const rows = (await many(db, 'select * from trade_order where account_id = any($1) and status = any($2) order by id', [accountIds, OPEN_STATUSES]))
+    .filter((o) => !blockingErrors(o).length && o.est_value !== null && D(o.est_price).gt(0));
+  const meta = await securityMeta(db, rows.map((o) => o.security_id));
+  for (const o of rows) {
+    const quantity = openQuantity(o);
+    if (!quantity.gt(0)) continue;
+    if (!out.has(o.account_id)) out.set(o.account_id, []);
+    out.get(o.account_id).push({ ...meta.get(o.security_id), side: o.side, quantity: f6(quantity), value: f4(openValue(o)), price: o.est_price });
+  }
+  return out;
+}
+
 // ---- pre-trade checks ----
 
 /**
@@ -49,15 +69,18 @@ export function blockingErrors(order) {
  */
 async function makeChecker(db, asOf) {
   const chargesPct = D(await getParam(db, 'order_est_charges_pct', '0.25')).div(100);
+  const bandPct = decimalParam(await getParam(db, 'order_limit_price_band_pct', '20'));
+  const staleDays = Number(await getParam(db, 'order_stale_price_days', 7)) || 0;
   const contexts = new Map();
   const meta = new Map();
   const prices = new Map();
+  const priceDates = new Map();
 
   async function loadSecurities(ids) {
     const missing = [...new Set(ids.map(Number))].filter((id) => !meta.has(id));
     if (!missing.length) return;
     for (const [id, m] of await securityMeta(db, missing)) meta.set(id, m);
-    for (const [id, p] of await getPrices(db, missing, asOf)) prices.set(id, p.close);
+    for (const [id, p] of await getPrices(db, missing, asOf)) { prices.set(id, p.close); priceDates.set(id, p.date); }
   }
 
   async function contextOf(accountId) {
@@ -86,8 +109,27 @@ async function makeChecker(db, asOf) {
     if (ctx.account.status !== 'active') errors.push({ code: 'account_inactive', message: `The account is ${ctx.account.status}; orders can only be placed for active accounts` });
     if (!sec.active || sec.approval_status !== 'approved') errors.push({ code: 'security_inactive', message: `${sec.security_name} is not an active, approved security` });
 
+    if (order.valid_until && order.valid_until < asOf) {
+      errors.push({ code: 'expired', message: `This order was valid until ${order.valid_until}. Cancel it, or change the date if the instruction still stands` });
+    }
+
     const market = prices.get(sec.security_id) ?? null;
     const price = order.order_type === 'limit' ? order.limit_price : market;
+    // A limit far from the last price is usually a slip of the keyboard. On the side that would pay too much or
+    // sell too cheaply it stops the order; on the other side the order simply may not trade, so it is a warning.
+    if (order.order_type === 'limit' && market !== null && D(market).gt(0) && bandPct.gt(0)) {
+      const away = D(order.limit_price).minus(D(market)).times(100).div(D(market));
+      if (away.abs().gt(bandPct)) {
+        const text = `The limit of ${plain(order.limit_price, 4)} is ${plain(away.abs())}% ${away.gt(0) ? 'above' : 'below'} the last price of ${plain(market, 4)}; more than ${plain(bandPct)}% away is questioned`;
+        const costly = (order.side === 'buy' && away.gt(0)) || (order.side === 'sell' && away.lt(0));
+        if (costly) errors.push({ code: 'limit_price_band', message: `${text}. Correct the limit price` });
+        else warnings.push({ code: 'limit_price_band', message: `${text}. The order may not trade` });
+      }
+    }
+    const pricedOn = priceDates.get(sec.security_id) ?? null;
+    if (order.order_type !== 'limit' && market !== null && pricedOn && staleDays > 0 && daysBetween(pricedOn, asOf) > staleDays) {
+      warnings.push({ code: 'stale_price', message: `${sec.security_name} was last priced on ${pricedOn}, ${daysBetween(pricedOn, asOf)} days before ${asOf}; the value of this order is an estimate from that price` });
+    }
     const unit = price === null || price === undefined ? null : D(price).times(D(sec.multiplier));
     let estValue = null;
     let estQuantity = null;
@@ -103,12 +145,15 @@ async function makeChecker(db, asOf) {
     }
     const charges = estValue ? estValue.times(chargesPct) : ZERO;
 
+    let spendable = null;
+    let saleableQty = null;
     if (estValue && order.side === 'buy') {
       const cash = D(ctx.portfolio.cash);
       const committed = others.filter((o) => o.side === 'buy').reduce((s, o) => s.plus(openValue(o).times(chargesPct.plus(1))), ZERO);
       const incoming = others.filter((o) => o.side === 'sell').reduce((s, o) => s.plus(openValue(o).times(D(1).minus(chargesPct))), ZERO);
       const need = estValue.plus(charges);
       const available = cash.minus(committed);
+      spendable = available.plus(incoming);
       if (need.gt(available.plus(incoming))) {
         const afterBuys = committed.gt(0) ? ' after other open buy orders' : '';
         const withSells = incoming.gt(0) ? `, and ${formatInr(incoming)} more is expected from open sell orders` : '';
@@ -123,6 +168,7 @@ async function makeChecker(db, asOf) {
       const inOrders = others.filter((o) => o.side === 'sell' && o.security_id === sec.security_id).reduce((s, o) => s.plus(openQuantity(o)), ZERO);
       const frozen = frozenQuantity(ctx.rules, sec.security_id);
       const saleable = nonNeg(heldQty.minus(inOrders).minus(frozen));
+      saleableQty = saleable;
       if (estQuantity.gt(saleable)) {
         const parts = [`${plain(heldQty, 6)} held`];
         if (inOrders.gt(0)) parts.push(`${plain(inOrders, 6)} in open sell orders`);
@@ -142,13 +188,33 @@ async function makeChecker(db, asOf) {
       }
     }
 
+    // Other orders in the same security: a repeat on the same side, the opposite side in this account, and the
+    // opposite side in another account of the same family (one would be buying what the other sells).
+    const sameSecurity = others.filter((o) => Number(o.security_id) === sec.security_id);
+    const repeat = sameSecurity.filter((o) => o.side === order.side);
+    if (repeat.length) warnings.push({ code: 'duplicate_order', message: `This account already has ${repeat.length === 1 ? `an open ${order.side} order` : `${repeat.length} open ${order.side} orders`} in ${sec.security_name} (order ${repeat.map((o) => o.id).join(', ')})` });
+    const against = sameSecurity.filter((o) => o.side !== order.side);
+    if (against.length) warnings.push({ code: 'opposite_order', message: `This account also has an open ${against[0].side} order in ${sec.security_name} (order ${against.map((o) => o.id).join(', ')}); the two would trade against each other` });
+    if (ctx.account.family_group_id) {
+      const cross = await many(db, `
+        select o.id, a.code from trade_order o join account a on a.id = o.account_id join owner w on w.id = a.owner_id
+        where w.family_group_id = $1 and o.account_id <> $2 and o.security_id = $3 and o.side = $4 and o.status = any($5) and o.id <> $6 order by o.id limit 5`,
+      [ctx.account.family_group_id, ctx.account.id, sec.security_id, order.side === 'buy' ? 'sell' : 'buy', OPEN_STATUSES, order.id ?? 0]);
+      if (cross.length) {
+        warnings.push({ code: 'cross_trade', message: `Another account of the same family (${[...new Set(cross.map((c) => c.code))].join(', ')}) has an open ${order.side === 'buy' ? 'sell' : 'buy'} order in ${sec.security_name}. Check that the family is not trading with itself` });
+      }
+    }
+
     return {
       est_price: price === null || price === undefined ? null : f6(price),
       est_value: estValue ? f4(estValue) : null,
       check_result: {
-        checked_at: new Date().toISOString(), as_of: asOf, price: price === null || price === undefined ? null : f6(price),
-        est_value: estValue ? f4(estValue) : null, est_quantity: estQuantity ? f6(estQuantity) : null, est_charges: f4(charges), errors, warnings,
+        checked_at: new Date().toISOString(), as_of: asOf, price: price === null || price === undefined ? null : f6(price), price_date: order.order_type === 'limit' ? null : pricedOn,
+        est_value: estValue ? f4(estValue) : null, est_quantity: estQuantity ? f6(estQuantity) : null, est_charges: f4(charges),
+        available_cash: spendable === null ? null : f4(spendable), saleable_quantity: saleableQty === null ? null : f6(saleableQty), errors, warnings,
       },
+      // What fitOrders needs to bring an order inside the cash or the holding there is.
+      room: { spendable, saleable: saleableQty, unit, chargesPct },
     };
   }
 
@@ -161,6 +227,11 @@ async function makeChecker(db, asOf) {
       if (OPEN_STATUSES.includes(row.status)) ctx.open.push(row);
     },
   };
+}
+
+/** A parameter that should be a non-negative number; anything else reads as zero (the check is off). */
+function decimalParam(v) {
+  return /^\d{1,9}(\.\d{1,6})?$/.test(String(v ?? '').trim()) ? D(String(v).trim()) : ZERO;
 }
 
 const isNum = (v) => (typeof v === 'string' || typeof v === 'number') && v !== '' && /^-?\d{1,18}(\.\d{1,10})?$/.test(String(v).trim());
@@ -178,7 +249,7 @@ function reasonText(reason, message) {
 }
 
 /** Validate order inputs (shape only). Returns cleaned rows; throws 400 with a path per problem. */
-async function normalizeOrders(db, inputs, checker) {
+async function normalizeOrders(db, inputs, checker, notBefore = null) {
   const details = [];
   const fail = (i, path, message) => details.push({ path: inputs.length > 1 ? `orders.${i}.${path}` : path, message, row: i + 1 });
   const reasons = await many(db, 'select id, code from order_reason');
@@ -207,7 +278,11 @@ async function normalizeOrders(db, inputs, checker) {
     if ((o.reason_id || o.reason) && !reasons.some((r) => r.id === reasonId)) fail(i, 'reason_id', 'Unknown reason');
     if (o.source && !['manual', 'rebalance', 'plan'].includes(o.source)) fail(i, 'source', 'Unknown source');
     if (o.note !== null && o.note !== undefined && (typeof o.note !== 'string' || o.note.length > MAX_NOTE)) fail(i, 'note', `Must be text of at most ${MAX_NOTE} characters`);
+    const validUntil = o.valid_until === undefined || o.valid_until === null || o.valid_until === '' ? null : o.valid_until;
+    if (validUntil !== null && !isDate(validUntil)) fail(i, 'valid_until', 'Must be a date (YYYY-MM-DD)');
+    else if (validUntil !== null && notBefore && validUntil < notBefore) fail(i, 'valid_until', `Cannot be before ${notBefore}`);
     return {
+      valid_until: validUntil,
       account_id: Number(o.account_id), security_id: Number(o.security_id), side: o.side,
       quantity: hasQty && isNum(o.quantity) ? f6(o.quantity) : null, amount: hasAmount && isNum(o.amount) ? f4(o.amount) : null,
       order_type: orderType, limit_price: orderType === 'limit' && isNum(o.limit_price) ? f6(o.limit_price) : null,
@@ -243,7 +318,7 @@ async function normalizeOrders(db, inputs, checker) {
 export async function createOrders(db, orders, user, { asOf = today(), batchId = null } = {}) {
   if (!Array.isArray(orders) || !orders.length) throw badRequest('Give at least one order', [{ path: 'orders', message: 'Required' }]);
   const checker = await makeChecker(db, asOf);
-  const rows = await normalizeOrders(db, orders, checker);
+  const rows = await normalizeOrders(db, orders, checker, asOf);
   let batch = batchId ?? rows.find((r) => r.batch_id)?.batch_id ?? null;
   if (!batch && rows.length > 1) batch = (await one(db, "select nextval('trade_order_batch_seq')::bigint as id")).id;
   const ids = new Array(rows.length);
@@ -268,7 +343,7 @@ export async function previewOrders(db, orders, { asOf = today() } = {}) {
   const checker = await makeChecker(db, asOf);
   const rows = await normalizeOrders(db, orders, checker);
   const out = [];
-  for (const r of rows) out.push(await checker.check(r));
+  for (const r of rows) { const { room, ...checked } = await checker.check(r); out.push(checked); }
   return out;
 }
 
@@ -372,9 +447,16 @@ export async function verifyOrders(db, ids, user, { asOf = today() } = {}) {
   const checker = await makeChecker(db, asOf);
   const verified = [];
   const failed = [];
+  const fourEyes = (await getParam(db, 'order_verify_four_eyes', false)) === true;
   for (const row of rows) {
     const next = await recheckRow(db, checker, row, user);
     const errors = blockingErrors(next);
+    // Four eyes, when the firm asks for it: whoever raised or changed the order cannot also verify it.
+    if (!errors.length && fourEyes && !(await mayDecideOn(db, user, await orderMakers(db, row)))) {
+      const message = 'You raised or changed this order, so someone else has to verify it';
+      failed.push({ id: row.id, message, errors: [{ code: 'four_eyes', message }] });
+      continue;
+    }
     if (errors.length) failed.push({ id: row.id, message: errors[0].message, errors });
     else {
       await checker.remember(await update(db, 'trade_order', row.id, { status: 'verified', verified_by: user?.id ?? null, verified_at: new Date() }));
@@ -424,16 +506,16 @@ export async function updateOrder(db, id, patch, user, { asOf = today() } = {}) 
   const checker = await makeChecker(db, asOf);
   const merged = { ...row };
   patch = patch ?? {};
-  for (const k of ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note']) if (Object.prototype.hasOwnProperty.call(patch, k) && patch[k] !== undefined) merged[k] = patch[k];
+  for (const k of ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note', 'valid_until']) if (Object.prototype.hasOwnProperty.call(patch, k) && patch[k] !== undefined) merged[k] = patch[k];
   if (patch.quantity != null && patch.quantity !== '' && patch.amount === undefined) merged.amount = null;
   if (patch.amount != null && patch.amount !== '' && patch.quantity === undefined) merged.quantity = null;
-  const [clean] = await normalizeOrders(db, [merged], checker);
+  const [clean] = await normalizeOrders(db, [merged], checker, Object.prototype.hasOwnProperty.call(patch, 'valid_until') ? row.order_date : null);
   const saved = await update(db, 'trade_order', id, {
-    quantity: clean.quantity, amount: clean.amount, order_type: clean.order_type, limit_price: clean.limit_price, reason_id: clean.reason_id, note: clean.note,
+    valid_until: clean.valid_until, quantity: clean.quantity, amount: clean.amount, order_type: clean.order_type, limit_price: clean.limit_price, reason_id: clean.reason_id, note: clean.note,
     check_result: JSON.stringify({ ...row.check_result, overridden: undefined }),
   });
   await recheckRow(db, checker, { ...saved, check_result: { ...saved.check_result, overridden: undefined } }, user);
-  const changed = (r) => ({ quantity: r.quantity, amount: r.amount, order_type: r.order_type, limit_price: r.limit_price, reason_id: r.reason_id, note: r.note });
+  const changed = (r) => ({ quantity: r.quantity, amount: r.amount, order_type: r.order_type, limit_price: r.limit_price, reason_id: r.reason_id, note: r.note, valid_until: r.valid_until });
   await audit(db, user, 'trade_order', id, 'update', changed(row), changed(saved));
   return getOrder(db, id);
 }
@@ -457,6 +539,65 @@ export async function cancelOrders(db, ids, reason, user) {
   return getOrders(db, rows.map((r) => r.id));
 }
 
+/**
+ * Cancel draft and verified orders whose validity date is before `date` (an order is good through its `valid_until`).
+ * Orders already with the dealer (blocked, sent, part filled) are left for the dealer to withdraw. Idempotent.
+ * Daily processing calls this at the start of the day. Run inside a transaction.
+ * @returns { date, expired, order_ids }
+ */
+export async function expireOrders(db, date, user = null) {
+  if (!isDate(date)) throw badRequest('Give the date to expire orders as of', [{ path: 'date', message: 'Must be a date (YYYY-MM-DD)' }]);
+  const rows = await many(db, "select id, status, valid_until from trade_order where status in ('draft','verified') and valid_until is not null and valid_until < $1 order by id for update", [date]);
+  for (const row of rows) {
+    const reason = `Validity ended on ${row.valid_until}`;
+    await update(db, 'trade_order', row.id, { status: 'cancelled', cancel_reason: reason, expired_at: new Date(), updated_by: user?.id ?? null });
+    await audit(db, user, 'trade_order', row.id, 'expire', { status: row.status }, { status: 'cancelled', reason });
+  }
+  return { date, expired: rows.length, order_ids: rows.map((r) => r.id) };
+}
+
+/**
+ * Bring draft orders inside what the account can do: a buy that fails for cash is cut to the cash there is (after
+ * other open buys, counting open sell proceeds, and leaving room for estimated charges); a sell that fails for
+ * quantity is cut to what can be sold (held, less open sells and frozen quantity). Quantities round down to the
+ * unit (whole units; funds 3 decimals) and fund amounts to whole rupees. An order with other errors, or with
+ * nothing left once cut, is left as it is and listed with the reason. Sells are fitted before buys.
+ * @returns { fitted: [{ id, field, from, to }], unchanged: [{ id, message }], orders }
+ */
+export async function fitOrders(db, ids, user, { asOf = today() } = {}) {
+  const rows = await lockOrders(db, ids);
+  const bad = rows.find((r) => r.status !== 'draft');
+  if (bad) throw rule(`Order ${bad.id} is ${bad.status}; only draft orders can be adjusted`);
+  const checker = await makeChecker(db, asOf);
+  const fitted = [];
+  const unchanged = [];
+  const ordered = [...rows].sort((a, b) => (a.side === b.side ? a.id - b.id : a.side === 'sell' ? -1 : 1));
+  for (const row of ordered) {
+    await checker.loadSecurities([row.security_id]);
+    const family = checker.meta.get(Number(row.security_id)).security_family;
+    const first = await checker.check(row);
+    const codes = first.check_result.errors.map((e) => e.code);
+    const wanted = row.side === 'buy' ? 'insufficient_cash' : 'insufficient_quantity';
+    if (!codes.includes(wanted)) { unchanged.push({ id: row.id, message: codes.length ? first.check_result.errors[0].message : 'Nothing to adjust: the order passes its checks' }); continue; }
+    const { spendable, saleable, unit, chargesPct } = first.room;
+    const step = wholeUnits(family) ? D(1) : D('0.001');
+    const down = (q) => q.div(step).toDecimalPlaces(8).floor().times(step);
+    let field; let to;
+    if (row.side === 'buy') {
+      const maxValue = nonNeg(spendable).div(chargesPct.plus(1));
+      if (isAmountOrder(row)) { field = 'amount'; to = maxValue.floor(); } else { field = 'quantity'; to = unit && unit.gt(0) ? down(maxValue.div(unit)) : ZERO; }
+    } else if (isAmountOrder(row)) { field = 'amount'; to = unit ? saleable.times(unit).floor() : ZERO; } else { field = 'quantity'; to = down(saleable); }
+    if (!to.gt(0)) { unchanged.push({ id: row.id, message: row.side === 'buy' ? 'No cash is available for this buy. Cancel it or raise cash first' : 'Nothing can be sold. Cancel this order' }); continue; }
+    const from = row[field];
+    const value = field === 'amount' ? f4(to) : f6(to);
+    const saved = await update(db, 'trade_order', row.id, { [field]: value, check_result: JSON.stringify({ ...row.check_result, overridden: undefined }), updated_by: user?.id ?? null });
+    await recheckRow(db, checker, { ...saved, check_result: { ...saved.check_result, overridden: undefined } }, user);
+    await audit(db, user, 'trade_order', row.id, 'update', { [field]: from }, { [field]: value, fitted_to: wanted === 'insufficient_cash' ? 'cash' : 'holding' });
+    fitted.push({ id: row.id, field, from, to: value });
+  }
+  return { fitted, unchanged, orders: await getOrders(db, rows.map((r) => r.id)) };
+}
+
 // ---- blocks ----
 
 async function refreshBlockTotals(db, blockId, user) {
@@ -476,6 +617,8 @@ export async function blockOrders(db, orderIds, { broker_id = null, exchange_id 
   const rows = await lockOrders(db, orderIds);
   const bad = rows.find((r) => r.status !== 'verified');
   if (bad) throw rule(`Order ${bad.id} is ${bad.status}; only verified orders can be put in a block`);
+  const lapsed = rows.find((r) => r.valid_until && r.valid_until < today());
+  if (lapsed) throw rule(`Order ${lapsed.id} was valid until ${lapsed.valid_until}. Cancel it, or have its date changed, before blocking`);
   if (broker_id && !(await one(db, 'select id from broker where id = $1', [broker_id]))) throw badRequest('Choose a broker', [{ path: 'broker_id', message: 'Not found' }]);
   if (exchange_id && !(await one(db, 'select id from exchange where id = $1', [exchange_id]))) throw badRequest('Choose an exchange', [{ path: 'exchange_id', message: 'Not found' }]);
   const groups = new Map();
@@ -620,6 +763,32 @@ export async function blockExport(db, blockId) {
   return { filename: `block-${b.id}-${b.security_code}-${b.side}.csv`, columns, row };
 }
 
+const EXPORT_COLUMNS = ['block_id', 'broker_code', 'exchange_code', 'security_code', 'isin', 'security_name', 'side', 'order_type', 'limit_price', 'quantity', 'amount', 'open_quantity', 'open_amount', 'accounts', 'status'];
+
+/**
+ * One file of blocks for a broker: every open block (or the statuses asked for), a line each. With `broker_id`
+ * 'none' the blocks that name no broker. `accountIds` limits it the way listBlocks does.
+ * @returns { filename, columns, rows }
+ */
+export async function blocksExport(db, rawFilters = {}, accountIds = null) {
+  const filters = flat(rawFilters);
+  const noBroker = filters.broker_id === 'none';
+  const brokerId = noBroker ? null : Number(filters.broker_id) || null;
+  if (!noBroker && !brokerId) throw badRequest('Choose the broker to export for', [{ path: 'broker_id', message: 'Required' }]);
+  const broker = brokerId ? await one(db, 'select id, code from broker where id = $1', [brokerId]) : null;
+  if (brokerId && !broker) throw badRequest('Choose the broker to export for', [{ path: 'broker_id', message: 'Not found' }]);
+  const statuses = String(filters.status || 'open').split(',').map((x) => x.trim()).filter((x) => ['open', 'sent', 'part_filled'].includes(x));
+  if (!statuses.length) throw badRequest('Choose open, sent or part filled blocks', [{ path: 'status', message: 'Must be open, sent or part_filled' }]);
+  const where = ['b.status = any($1)', brokerId ? 'b.broker_id = $2' : 'b.broker_id is null and $2::bigint is null'];
+  const params = [statuses, brokerId];
+  if (accountIds) { params.push(accountIds); where.push(BLOCK_INSIDE.replace(/\?/g, `$${params.length}`)); }
+  const blocks = (await many(db, `${BLOCK_SQL} where ${where.join(' and ')} order by b.id limit 5000`, params)).map(shapeBlock);
+  const rows = blocks.map((b) => [b.id, b.broker_code ?? '', b.exchange_code ?? '', b.security_code, b.isin ?? '', b.security_name, b.side.toUpperCase(), b.order_type.toUpperCase(),
+    b.limit_price === null ? '' : plain(b.limit_price, 6), b.basis === 'quantity' ? plain(b.total_quantity, 6) : '', b.basis === 'amount' ? plain(b.total_amount, 4) : '',
+    b.open_quantity === null ? '' : plain(b.open_quantity, 6), b.open_amount === null ? '' : plain(b.open_amount, 4), b.order_count, b.status]);
+  return { filename: `blocks-${broker?.code ?? 'no-broker'}-${today()}.csv`, columns: EXPORT_COLUMNS, rows };
+}
+
 // ---- deals ----
 
 function normalizeDeal(input, block, family) {
@@ -632,11 +801,14 @@ function normalizeDeal(input, block, family) {
   if (!isNum(d.quantity) || !D(d.quantity).gt(0)) fail('quantity', 'Must be more than zero');
   else if (wholeUnits(family) && !D(d.quantity).isInteger()) fail('quantity', 'Must be a whole number of units');
   if (!isNum(d.price) || !D(d.price).gt(0)) fail('price', 'Must be more than zero');
-  for (const k of ['brokerage', 'taxes', 'other_charges']) if (d[k] !== undefined && d[k] !== null && d[k] !== '' && (!isNum(d[k]) || D(d[k]).lt(0))) fail(k, 'Cannot be negative');
+  for (const k of ['brokerage', 'taxes', 'other_charges', 'accrued_interest']) if (d[k] !== undefined && d[k] !== null && d[k] !== '' && (!isNum(d[k]) || D(d[k]).lt(0))) fail(k, 'Cannot be negative');
+  if (isNum(d.accrued_interest) && D(d.accrued_interest).gt(0) && !['debt', 'discounted'].includes(family)) fail('accrued_interest', 'Only for bonds and other interest-bearing securities');
+  if (d.outside_limit_reason !== undefined && d.outside_limit_reason !== null && (typeof d.outside_limit_reason !== 'string' || d.outside_limit_reason.length > MAX_REASON)) fail('outside_limit_reason', `Must be text of at most ${MAX_REASON} characters`);
   if (details.length) throw badRequest('Some fields are not valid', details);
   return {
     order_block_id: block.id, trade_date: d.trade_date, settle_date: d.settle_date || null, quantity: f6(d.quantity), price: f6(d.price),
-    brokerage: f4(d.brokerage), taxes: f4(d.taxes), other_charges: f4(d.other_charges), deal_ref: typeof d.deal_ref === 'string' || typeof d.deal_ref === 'number' ? String(d.deal_ref).trim().slice(0, 100) || null : null,
+    brokerage: f4(d.brokerage), taxes: f4(d.taxes), other_charges: f4(d.other_charges), accrued_interest: f4(d.accrued_interest),
+    outside_limit_reason: typeof d.outside_limit_reason === 'string' && d.outside_limit_reason.trim() ? d.outside_limit_reason.trim() : null, deal_ref: typeof d.deal_ref === 'string' || typeof d.deal_ref === 'number' ? String(d.deal_ref).trim().slice(0, 100) || null : null,
   };
 }
 
@@ -661,6 +833,16 @@ export async function enterDeal(db, blockId, deal, user) {
     const gross = D(clean.quantity).times(D(clean.price));
     if (gross.gt(open.plus('0.01'))) throw rule(`The deal is worth ${formatInr(gross)} but only ${formatInr(open)} of the block is open`, [{ path: 'quantity', message: `At most ${formatInr(open)} in value` }]);
   }
+  // A limit block was sent with a price the client or the manager agreed: a fill on the wrong side of it is
+  // either a typing slip or a broker's error, so it needs a reason on record before it can go any further.
+  if (block.order_type === 'limit' && block.limit_price !== null && (await getParam(db, 'deal_limit_price_check', true)) !== false) {
+    const worse = block.side === 'buy' ? D(clean.price).gt(D(block.limit_price)) : D(clean.price).lt(D(block.limit_price));
+    if (worse && !clean.outside_limit_reason) {
+      throw rule(`The deal price of ${plain(clean.price, 4)} is ${block.side === 'buy' ? 'above' : 'below'} the block's limit of ${plain(block.limit_price, 4)}. Check the price; if it is right, say why it was accepted`,
+        [{ path: 'outside_limit_reason', message: 'Required when the price is outside the limit' }]);
+    }
+    if (!worse) clean.outside_limit_reason = null;
+  } else clean.outside_limit_reason = null;
   const row = await insert(db, 'deal', { ...clean, created_by: user?.id ?? null, updated_by: user?.id ?? null });
   await audit(db, user, 'deal', row.id, 'create', null, row);
   return row;
@@ -694,7 +876,7 @@ export async function previewAllocation(db, dealId) {
   const stored = await many(db, `${ALLOCATION_SQL} where da.deal_id = $1 order by da.trade_order_id`, [dealId]);
   const allocations = stored.length || deal.status === 'cancelled' ? stored : await decorateAllocations(db, await computeAllocation(db, deal));
   const sum = (k) => allocations.reduce((s, a) => s.plus(D(a[k])), ZERO);
-  return { deal, allocations, totals: { quantity: f6(sum('quantity')), gross_amount: f4(sum('gross_amount')), brokerage: f4(sum('brokerage')), taxes: f4(sum('taxes')), other_charges: f4(sum('other_charges')) } };
+  return { deal, allocations, totals: { quantity: f6(sum('quantity')), gross_amount: f4(sum('gross_amount')), brokerage: f4(sum('brokerage')), taxes: f4(sum('taxes')), other_charges: f4(sum('other_charges')), accrued_interest: f4(sum('accrued_interest')) } };
 }
 
 /**
@@ -753,6 +935,7 @@ export async function postDeal(db, dealId, user) {
     const { txn } = await postTransaction(db, {
       account_id: a.account_id, type: block.side === 'buy' ? 'BUY' : 'SELL', security_id: block.security_id, trade_date: deal.trade_date, settle_date: deal.settle_date ?? undefined,
       quantity: a.quantity, price: a.price, brokerage: a.brokerage, taxes: a.taxes, other_charges: a.other_charges,
+      accrued_interest: D(a.accrued_interest).gt(0) ? a.accrued_interest : undefined,
       broker_id: block.broker_id ?? undefined, exchange_id: block.exchange_id ?? undefined,
       source: 'order', source_ref: `deal_allocation:${a.id}`, narration: `Order ${a.trade_order_id}, deal ${deal.id}${deal.deal_ref ? ` (${deal.deal_ref})` : ''}`,
     }, user);

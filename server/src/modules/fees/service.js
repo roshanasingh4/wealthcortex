@@ -13,8 +13,9 @@ import { benchmarkReturn } from '../securities/prices.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { cashBalance, rebuildDaily } from '../valuation/service.js';
 import {
-  applySlabs, COMPONENTS, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate, managementFee, performanceFee, performancePeriodStart, taxOn, UNIT_BASE, unitValueSeries,
+  applySlabs, basisValues, COMPONENTS, entryLoad, exitLoad, financialYear, invoiceTotals, isChargeDate, familyManagementFees, managementFee, performanceFee, performancePeriodStart, taxOn, UNIT_BASE, unitValueSeries,
 } from './calc.js';
+import { excludedValues, holidaysBetween } from './exceptions.js';
 import { loadTemplates, templatesInEffect } from './templates.js';
 
 const s2 = (v) => D(v).toDecimalPlaces(2).toFixed(2);
@@ -44,7 +45,7 @@ function checkComponents(components) {
 async function loadAccounts(db, accountIds) {
   return many(db, `
     select a.id, a.code, a.name, a.status, a.inception_date, a.closed_date, a.approval_status, a.distributor_id, a.distributor_share_pct,
-      d.name as distributor_name, d.default_share_pct as distributor_default_pct, o.name as owner_name
+      d.name as distributor_name, d.default_share_pct as distributor_default_pct, o.name as owner_name, o.family_group_id
     from account a join owner o on o.id = a.owner_id left join distributor d on d.id = a.distributor_id
     where a.id = any($1) order by a.code`, [accountIds]);
 }
@@ -52,20 +53,20 @@ async function loadAccounts(db, accountIds) {
 /** Daily values per account: Map(account_id -> [{ date, value, flow, expenses, cash }]) in date order. */
 async function loadDaily(db, accountIds, from, to) {
   const rows = await many(db, `
-    select account_id, date, net_value, payables, net_flow, expenses, cash from account_value_daily
+    select account_id, date, net_value, payables, net_flow, expenses, cash, other_assets from account_value_daily
     where account_id = any($1) and date between $2 and $3 order by account_id, date`, [accountIds, from, to]);
   const out = new Map(accountIds.map((id) => [id, []]));
   // Fees are charged on the value before expenses payable, so accruing fees does not change the fee.
-  for (const r of rows) out.get(r.account_id).push({ date: r.date, value: D(r.net_value).plus(D(r.payables)), flow: D(r.net_flow), expenses: D(r.expenses), cash: D(r.cash) });
+  for (const r of rows) out.get(r.account_id).push({ date: r.date, value: D(r.net_value).plus(D(r.payables)), flow: D(r.net_flow), expenses: D(r.expenses), cash: D(r.cash), cash_like: D(r.cash).plus(D(r.other_assets)) });
   return out;
 }
 
 /** Daily value by asset class per account: Map(account_id -> Map(date -> { asset_class_id: Decimal })). */
 async function loadByAssetClass(db, accountIds, from, to) {
   const out = new Map(accountIds.map((id) => [id, new Map()]));
-  if (!accountIds.length) return { byClass: out, names: {} };
   const classes = await many(db, 'select id, code, name from asset_class');
   const cashClass = classes.find((c) => c.code === 'CASH')?.id ?? 0;
+  if (!accountIds.length) return { byClass: out, names: {}, cashClass };
   const add = (accountId, date, classId, amount) => {
     const days = out.get(accountId);
     if (!days.has(date)) days.set(date, {});
@@ -79,15 +80,79 @@ async function loadByAssetClass(db, accountIds, from, to) {
   for (const p of positions) add(p.account_id, p.date, p.asset_class_id, p.value);
   const cash = await many(db, 'select account_id, date, cash + other_assets as value from account_value_daily where account_id = any($1) and date between $2 and $3', [accountIds, from, to]);
   for (const c of cash) add(c.account_id, c.date, cashClass, c.value);
-  return { byClass: out, names: Object.fromEntries(classes.map((c) => [c.id, c.name])) };
+  return { byClass: out, names: Object.fromEntries(classes.map((c) => [c.id, c.name])), cashClass };
 }
 
-/** The high-water mark in force before a date, per account: Map(account_id -> { value_per_unit, fees_charged, date }). */
+/** The high-water mark in force before a date, per account: Map(account_id -> { value_per_unit, fees_charged, fees_charged_per_unit, date }). */
 async function loadHwm(db, accountIds, before) {
   const rows = await many(db, `
-    select distinct on (account_id) account_id, date, value_per_unit, fees_charged from high_water_mark
+    select distinct on (account_id) account_id, date, value_per_unit, fees_charged, fees_charged_per_unit from high_water_mark
     where account_id = any($1) and date < $2 order by account_id, date desc, id desc`, [accountIds, before]);
   return new Map(rows.map((r) => [r.account_id, r]));
+}
+
+/** Whether a template charges a management fee at all. */
+const chargesManagement = (template) => template.slabs.some((s) => s.component === 'management') || D(template.min_annual).gt(0) || D(template.fixed_annual).gt(0);
+
+/** Key of the accounts whose bases are added up to find the slab: same family, same template. Null when the template does not aggregate. */
+const familyKey = (account, template) => (template.aggregate_family && template.rate_level !== 'asset_class' && account.family_group_id ? `${account.family_group_id}:${template.id}` : null);
+
+/**
+ * The daily values the management fee of an account is charged on: the account's values less the cash the
+ * template leaves out and the holdings excluded for the account (see basisValues in calc.js).
+ */
+function feeBasisRows(series, { template, classDays, excluded, cashClass }) {
+  return basisValues(series.map((r) => ({ date: r.date, value: r.value, cash: r.cash_like, by_asset_class: classDays?.get(r.date) ?? {}, excluded: excluded?.get(r.date) ?? [] })),
+    { excludeCash: !!template.basis_excludes_cash, cashClassId: cashClass });
+}
+
+/**
+ * Management fee of every account in `work` that has one: Map(account_id -> managementFee result).
+ * Accounts of one family on a template with aggregate_family are worked out together (familyManagementFees).
+ */
+async function managementFees(db, { work, wanted, daily, byClass, classNames, cashClass, opening, from, to }) {
+  const out = new Map();
+  const charged = wanted.includes('management') ? work.filter((w) => chargesManagement(w.template)) : [];
+  if (!charged.length) return out;
+  const ids = charged.map((w) => w.account.id);
+  const holidays = await holidaysBetween(db, ids, from, to);
+  const excluded = await excludedValues(db, ids, opening, to);
+  const groups = new Map();
+  for (const { account, template } of charged) {
+    const rows = feeBasisRows((daily.get(account.id) ?? []).filter((r) => r.date >= opening), { template, classDays: byClass.get(account.id), excluded: excluded.get(account.id), cashClass });
+    const input = {
+      template, slabs: template.slabs.filter((s) => s.component === 'management'), period_from: from, period_to: to, inception_date: account.inception_date,
+      closed_date: account.closed_date, values: rows, asset_classes: classNames, holidays: holidays.get(account.id) ?? [],
+      account_share_pct: account.distributor_share_pct, distributor_default_pct: account.distributor_id ? account.distributor_default_pct : null,
+    };
+    const key = familyKey(account, template) ?? `account:${account.id}`;
+    if (!groups.has(key)) groups.set(key, { family: familyKey(account, template) !== null, template, members: [] });
+    groups.get(key).members.push({ account, input, holdings_left_out: (excluded.get(account.id)?.size ?? 0) > 0 });
+  }
+  for (const group of groups.values()) {
+    const results = group.family ? familyManagementFees(group.members.map((m) => m.input)) : group.members.map((m) => managementFee(m.input));
+    let outside = 0;
+    if (group.family) {
+      // Family accounts on the same template that this run does not cover: their assets are not in the combined basis.
+      const others = (await many(db, `
+        select a.id from account a join owner o on o.id = a.owner_id
+        where o.family_group_id = $1 and a.status <> 'closed' and a.inception_date <= $3 and not (a.id = any($2))`,
+      [group.members[0].account.family_group_id, work.map((w) => w.account.id), to])).map((r) => r.id);
+      if (others.length) outside = [...(await templatesInEffect(db, others, to)).values()].filter((id) => id === group.template.id).length;
+    }
+    group.members.forEach((m, i) => {
+      const res = results[i];
+      const familyDetail = res.lines.find((l) => l.detail.family)?.detail.family;
+      if (familyDetail) {
+        res.notes.push(`The slab is found on the family's combined value of ${formatInr(familyDetail.basis)} across ${familyDetail.accounts} account${familyDetail.accounts === 1 ? '' : 's'} in this run`
+          + `${outside ? `; ${outside} other account${outside === 1 ? '' : 's'} of the family on this template ${outside === 1 ? 'is' : 'are'} not in this run and not counted` : ''}`);
+      }
+      if (group.template.basis_excludes_cash && res.lines.length) res.notes.push('Cash, margin and application money are left out of the value the management fee is charged on');
+      if (m.holdings_left_out && res.lines.length) res.notes.push('Holdings excluded for this account are left out of the value the management fee is charged on');
+      out.set(m.account.id, res);
+    });
+  }
+  return out;
 }
 
 /**
@@ -145,7 +210,8 @@ export async function calculateFees(db, { accountIds, from, to, components }) {
     const workIds = work.map((w) => w.account.id);
     const daily = await loadDaily(tx, workIds, earliest, to);
     const classIds = work.filter((w) => w.template.rate_level === 'asset_class').map((w) => w.account.id);
-    const { byClass, names: classNames } = await loadByAssetClass(tx, classIds, opening, to);
+    const { byClass, names: classNames, cashClass } = await loadByAssetClass(tx, classIds, opening, to);
+    const management = await managementFees(tx, { work, wanted, daily, byClass, classNames, cashClass, opening, from, to });
     const flows = new Map(workIds.map((id) => [id, []]));
     if (workIds.length && (wanted.includes('entry_load') || wanted.includes('exit_load'))) {
       for (const f of await many(tx, 'select account_id, date, amount from capital_flow where account_id = any($1) and date <= $2 order by date, id', [workIds, to])) flows.get(f.account_id).push(f);
@@ -159,13 +225,8 @@ export async function calculateFees(db, { accountIds, from, to, components }) {
       const lines = [];
       const chargeFrom = account.inception_date > from ? account.inception_date : from;
 
-      if (wanted.includes('management') && (slabsOf('management').length || D(template.min_annual).gt(0) || D(template.fixed_annual).gt(0))) {
-        const classDays = byClass.get(account.id);
-        const values = series.filter((r) => r.date >= opening).map((r) => ({ date: r.date, value: r.value, by_asset_class: classDays?.get(r.date) ?? {} }));
-        const res = managementFee({
-          template, slabs: slabsOf('management'), period_from: from, period_to: to, inception_date: account.inception_date, closed_date: account.closed_date,
-          values, asset_classes: classNames, ...shares,
-        });
+      if (management.has(account.id)) {
+        const res = management.get(account.id);
         lines.push(...res.lines);
         result.notes.push(...res.notes);
         if (res.lines.length) result.posting_dates.management = template.charge_at === 'begin' ? res.charge_from : res.charge_to;
@@ -203,11 +264,18 @@ export async function calculateFees(db, { accountIds, from, to, components }) {
           const open = at(addDays(chargeFrom, -1));
           const pendingBase = sumOf(lines, 'amount');
           const mark = marks.get(account.id);
+          // Fee already charged against a mark that never resets, per unit. A mark written before the per-unit
+          // figure was stored has only the amount: divide it by the units held on the date of the mark.
+          let chargedPerUnit = mark?.fees_charged_per_unit ?? null;
+          if (mark && chargedPerUnit === null && D(mark.fees_charged).gt(0)) {
+            const then = at(mark.date) ?? close;
+            chargedPerUnit = then && then.value.gt(0) && then.unit_value.gt(0) ? D(mark.fees_charged).times(then.unit_value).div(then.value) : 0;
+          }
           const res = performanceFee({
             terms, slabs: slabsOf('performance'), slab_mode: template.slab_mode, day_basis: template.day_basis, tax_rate_pct: template.tax_rate_pct,
             period_from: from, period_to: to, inception_date: account.inception_date,
             opening_unit_value: open ? open.unit_value : UNIT_BASE, closing_unit_value: close?.unit_value ?? 0, closing_value: close?.value ?? 0,
-            hwm: mark ? { value_per_unit: mark.value_per_unit, fees_charged: mark.fees_charged } : { value_per_unit: UNIT_BASE, fees_charged: 0 },
+            hwm: mark ? { value_per_unit: mark.value_per_unit, fees_charged: mark.fees_charged, fees_charged_per_unit: chargedPerUnit ?? 0 } : { value_per_unit: UNIT_BASE, fees_charged: 0, fees_charged_per_unit: 0 },
             benchmark_return: terms.hurdle_type === 'benchmark' && terms.benchmark_id ? await benchmarkReturn(tx, terms.benchmark_id, addDays(chargeFrom, -1), to) : null,
             withdrawals: units.filter((u) => u.date >= chargeFrom && u.flow.lt(0)).map((u) => ({ date: u.date, amount: u.flow.neg(), unit_value: u.unit_value })),
             pending_deduction: pendingBase.plus(taxOn(pendingBase, template.tax_rate_pct)), ...shares,
@@ -471,7 +539,7 @@ export async function postFeeRun(db, id, user) {
       const after = inv.detail?.hwm?.after;
       if (after && (after.moved || D(after.fees_charged).gt(0))) {
         await insert(tx, 'high_water_mark', {
-          account_id: inv.account_id, date: inv.period_to, value_per_unit: after.value_per_unit, fees_charged: after.fees_charged, invoice_id: inv.id,
+          account_id: inv.account_id, date: inv.period_to, value_per_unit: after.value_per_unit, fees_charged: after.fees_charged, fees_charged_per_unit: after.fees_charged_per_unit ?? null, invoice_id: inv.id,
           note: after.moved ? `Reset after the performance fee in ${inv.number}` : `Performance fee charged in ${inv.number}`, created_by: user?.id ?? null, updated_by: user?.id ?? null,
         });
       }
@@ -647,23 +715,42 @@ export async function accrueFees(db, accountIds, from, to, user = null) {
     const workIds = work.map((w) => w.account.id);
     if (workIds.length) await rebuildDaily(tx, workIds, from, to);
     const daily = await loadDaily(tx, workIds, from, to);
-    const { byClass } = await loadByAssetClass(tx, work.filter((w) => w.template.rate_level === 'asset_class').map((w) => w.account.id), from, to);
+    const { byClass, cashClass } = await loadByAssetClass(tx, work.filter((w) => w.template.rate_level === 'asset_class').map((w) => w.account.id), from, to);
+    const holidays = await holidaysBetween(tx, workIds, from, to);
+    const excluded = await excludedValues(tx, workIds, from, to);
+    // The days each account accrues on (open, not in a fee holiday) with the value charged on, and the
+    // combined value of each family whose template finds its slab on family assets.
+    const basisDays = new Map();
+    const familyDay = new Map();
+    for (const { account, template } of work) {
+      const off = holidays.get(account.id) ?? [];
+      const rows = feeBasisRows(daily.get(account.id) ?? [], { template, classDays: byClass.get(account.id), excluded: excluded.get(account.id), cashClass })
+        .filter((day) => !(day.date < account.inception_date || (account.closed_date && day.date > account.closed_date)) && !off.some((h) => day.date >= h.from && day.date <= h.to));
+      basisDays.set(account.id, rows);
+      const key = familyKey(account, template);
+      if (key) for (const day of rows) familyDay.set(`${key}|${day.date}`, (familyDay.get(`${key}|${day.date}`) ?? ZERO).plus(Decimal.max(ZERO, day.value)));
+    }
 
     const cols = { account: [], date: [], amount: [], template: [], basis: [] };
     let total = ZERO;
     for (const { account, template } of work) {
       const slabs = template.slabs.filter((s) => s.component === 'management');
       const generic = slabs.filter((s) => !s.asset_class_id);
-      for (const day of daily.get(account.id) ?? []) {
-        if (day.date < account.inception_date || (account.closed_date && day.date > account.closed_date)) continue;
+      const key = familyKey(account, template);
+      for (const day of basisDays.get(account.id)) {
         const yearDays = String(template.day_basis) === 'actual' && isLeapYear(Number(day.date.slice(0, 4))) ? 366 : 365;
         let annual = ZERO;
         if (template.rate_level === 'asset_class') {
-          for (const [classId, value] of Object.entries(byClass.get(account.id)?.get(day.date) ?? {})) {
+          for (const [classId, value] of Object.entries(day.by_asset_class)) {
             const own = slabs.filter((s) => String(s.asset_class_id) === String(classId));
             annual = annual.plus(applySlabs(value, own.length ? own : generic, template.slab_mode).amount);
           }
+        } else if (key) {
+          // The fee on the family's combined value of the day, shared out by this account's part of it.
+          const whole = familyDay.get(`${key}|${day.date}`);
+          if (whole.gt(0) && day.value.gt(0)) annual = applySlabs(whole, generic, template.slab_mode).amount.times(day.value).div(whole);
         } else annual = applySlabs(day.value, generic, template.slab_mode).amount;
+        if (D(template.max_annual ?? 0).gt(0)) annual = Decimal.min(annual, D(template.max_annual));
         const amount = annual.plus(D(template.fixed_annual)).div(yearDays).toDecimalPlaces(4);
         total = total.plus(amount);
         cols.account.push(account.id); cols.date.push(day.date); cols.amount.push(amount.toFixed(4)); cols.template.push(template.id); cols.basis.push(s4(day.value));
@@ -823,7 +910,7 @@ export async function accountFeeSummary(db, accountId, asOf) {
     where x.account_id = $1 order by x.valid_from desc, x.id desc`, [accountId]);
   const [accrued] = await accruedFees(db, [accountId], asOf);
   const invoices = await many(db, `${INVOICE_SELECT} where i.account_id = $1 and i.status <> 'cancelled' order by i.invoice_date desc, i.id desc limit 8`, [accountId]);
-  const mark = await one(db, 'select date, value_per_unit, fees_charged, note from high_water_mark where account_id = $1 order by date desc, id desc limit 1', [accountId]);
+  const mark = await one(db, 'select date, value_per_unit, fees_charged, fees_charged_per_unit, note from high_water_mark where account_id = $1 order by date desc, id desc limit 1', [accountId]);
   return {
     as_of: asOf, account_id: accountId, template, assignments,
     accrued: accrued ? { amount: s4(accrued.accrued), from: accrued.from, to: accrued.to, days: accrued.days } : { amount: '0.0000', from: null, to: null, days: 0 },

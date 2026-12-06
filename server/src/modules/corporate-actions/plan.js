@@ -95,12 +95,34 @@ function fractionStep(ca, fraction, securityId, date, steps) {
   return cash;
 }
 
-function tdsStep(ca, gross, securityId, date, steps) {
-  if (!has(ca.tds_rate) || !D(ca.tds_rate).gt(0)) return ZERO;
-  const tds = r2(gross.times(ca.tds_rate).div(100));
+/**
+ * The rate at which tax is deducted from one account's income on this action, as a Decimal percent.
+ * - An account that is not resident is taxed at `tds_rate_non_resident` when the action gives one, with no threshold.
+ * - Otherwise `tds_rate` applies, unless the account's gross amount on this action is at or below `tds_threshold`
+ *   (tax is deducted on the whole amount once it is above the threshold, not only on the excess).
+ * @param account { residency } or undefined (treated as resident)
+ * @returns { rate: Decimal, reason: null | 'threshold' | 'non_resident' }
+ */
+export function tdsRateFor(ca, account, gross) {
+  const nonResident = !!account?.residency && account.residency !== 'resident';
+  if (nonResident && has(ca.tds_rate_non_resident)) return { rate: D(ca.tds_rate_non_resident), reason: 'non_resident' };
+  if (!has(ca.tds_rate) || !D(ca.tds_rate).gt(0)) return { rate: ZERO, reason: null };
+  if (has(ca.tds_threshold) && D(gross).lte(ca.tds_threshold)) return { rate: ZERO, reason: 'threshold' };
+  return { rate: D(ca.tds_rate), reason: null };
+}
+
+/** Tax on `gross` for this account, rounded to paise, with a line for the result when the threshold spared it. */
+function tdsOf(ca, ctx, gross, notes) {
+  const { rate, reason } = tdsRateFor(ca, ctx.account, gross);
+  if (reason === 'threshold') notes.push(`No tax deducted: ${s2(gross)} is not above the threshold of ${s2(ca.tds_threshold)}.`);
+  return { rate, tds: rate.gt(0) ? r2(gross.times(rate).div(100)) : ZERO };
+}
+
+function tdsStep(ca, ctx, gross, securityId, date, out) {
+  const { rate, tds } = tdsOf(ca, ctx, gross, out.notes);
   if (tds.gt(0)) {
-    steps.push({ ...base(ca, date), role: 'tds', type: 'TDS', security_id: securityId, gross_amount: s4(tds),
-      narration: `Tax deducted at ${D(ca.tds_rate).toString()}%` });
+    out.steps.push({ ...base(ca, date), role: 'tds', type: 'TDS', security_id: securityId, gross_amount: s4(tds),
+      narration: `Tax deducted at ${rate.toString()}%` });
   }
   return tds;
 }
@@ -114,7 +136,7 @@ function planDividend(ca, lots, ctx, Q, date) {
   out.cash = gross;
   out.steps.push({ ...base(ca, date), role: 'dividend', type: 'DIVIDEND', security_id: ca.security_id, quantity: s6(Q), gross_amount: s4(gross),
     narration: `Dividend on ${s6(Q)} held` });
-  out.tds = tdsStep(ca, gross, ca.security_id, date, out.steps);
+  out.tds = tdsStep(ca, ctx, gross, ca.security_id, date, out);
   return out;
 }
 
@@ -124,7 +146,7 @@ function planFundDividend(ca, lots, ctx, Q, date) {
   const out = empty();
   if (!has(ca.reinvest_price) || !D(ca.reinvest_price).gt(0)) throw rule('A reinvested dividend needs the reinvestment NAV');
   const gross = r2(Q.times(unitRate(ca, ctx.security)));
-  const tds = has(ca.tds_rate) ? r2(gross.times(ca.tds_rate).div(100)) : ZERO;
+  const { tds } = tdsOf(ca, ctx, gross, out.notes);
   const net = gross.minus(tds);
   // Fund units are allotted to three decimals, rounded down.
   const units = net.div(ca.reinvest_price).toDecimalPlaces(3, Decimal.ROUND_DOWN);
@@ -314,7 +336,7 @@ function planCoupon(ca, lots, ctx, Q, date) {
   out.cash = gross;
   out.steps.push({ ...base(ca, date), role: 'interest', type: 'INTEREST', security_id: ca.security_id, quantity: s6(Q), gross_amount: s4(gross),
     narration: `Coupon on ${s6(Q)} held` });
-  out.tds = tdsStep(ca, gross, ca.security_id, date, out.steps);
+  out.tds = tdsStep(ca, ctx, gross, ca.security_id, date, out);
   return out;
 }
 
@@ -326,6 +348,7 @@ function planCoupon(ca, lots, ctx, Q, date) {
  *              [{ lot_id, quantity, cost, acquired_date }] (decimal strings)
  * @param ctx   { security: { id, family, face_value, coupon_rate, coupon_frequency, redemption_value, fund_option },
  *                newSecurity: { id, family } | null, accrued: unsettled accrued interest of the account in the security,
+ *                account: { residency } - decides the rate of tax deducted (see tdsRateFor); a resident when absent,
  *                bonusInheritsDate: true to date bonus units from the original lot instead of from allotment }
  * @returns { kind, date, holding, entitled_quantity, cash, tds, net_cash, fraction, fraction_cash, steps, lots, notes }
  *          `steps` are postTransaction inputs (plus `role`) in posting order; decimals are strings.

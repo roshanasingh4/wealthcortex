@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, download, errorMessage } from '../../lib/api.js';
 import { formatDate, formatPct, formatQty } from '../../lib/format.js';
 import { Activity, ChartNoAxesColumn, Download, Gauge, Play, ShieldAlert, Sigma, Target, TrendingDown, TrendingUp, Waves } from 'lucide-react';
-import { Badge, Button, Card, DataTable, EmptyState, ErrorState, FilterBar, KeyValue, MetricCard, MetricRow, NumberInput, RefPicker, cx, useToast } from '../../ui';
+import { Badge, Banner, Button, Card, DataTable, Delta, EmptyState, ErrorState, FilterBar, KeyValue, MetricCard, MetricRow, NumberInput, RefPicker, SegmentedControl, cx, useToast } from '../../ui';
 import { Notes } from './PeriodTable.jsx';
 
 const usePerformance = (path, params, extra) =>
@@ -161,28 +161,62 @@ export function Attribution({ params }) {
         totals={q.data ? { asset_class: 'Total', ...q.data.totals } : undefined}
         empty={{ icon: ChartNoAxesColumn, title: 'No holdings in this period', description: 'Widen the period or change the coverage.' }}
       />
+      {q.data?.reconciliation?.residual_pct !== null && q.data?.reconciliation?.residual_pct !== undefined ? (
+        <KeyValue
+          card
+          title="How the effects compare with the actual active return"
+          columns={4}
+          items={[
+            { label: 'Actual active return', value: formatPct(q.data.reconciliation.actual_active_return_pct, { sign: true }) },
+            { label: 'Explained by the effects', value: formatPct(q.data.reconciliation.explained_pct, { sign: true }) },
+            { label: 'Residual', value: formatPct(q.data.reconciliation.residual_pct, { sign: true }) },
+            { label: 'Of which benchmark side', value: formatPct(q.data.reconciliation.benchmark_residual_pct, { sign: true }) },
+          ]}
+        />
+      ) : null}
       <Notes notes={[periodNote(q.data), ...(q.data?.notes || []), 'Weights are scaled to add up to 100. An asset class without a benchmark for its return leaves the effects empty.'].filter(Boolean)} />
     </>
   );
 }
 
+const RISK_FREQUENCIES = [{ value: 'daily', label: 'Daily returns' }, { value: 'monthly', label: 'Monthly returns' }];
+
 export function Risk({ params }) {
-  const q = usePerformance('risk', params);
+  const [frequency, setFrequency] = useState('daily');
+  const q = usePerformance('risk', params, { frequency });
+  const choice = (
+    <FilterBar aria-label="Risk options">
+      <SegmentedControl size="sm" aria-label="Returns used for the risk measures" value={frequency} onChange={setFrequency} options={RISK_FREQUENCIES} />
+      <span className="performance-hint">Monthly uses full calendar months and needs a longer period.</span>
+    </FilterBar>
+  );
   if (q.isPending) {
     return (
-      <MetricRow columns={5} className="performance-riskrow">
-        {['Return', 'Volatility', 'Maximum drawdown', 'Sharpe ratio', 'Sortino ratio'].map((label) => (
-          <MetricCard key={label} label={label} loading />
-        ))}
-      </MetricRow>
+      <>
+        {choice}
+        <MetricRow columns={5} className="performance-riskrow">
+          {['Return', 'Volatility', 'Maximum drawdown', 'Sharpe ratio', 'Sortino ratio'].map((label) => (
+            <MetricCard key={label} label={label} loading />
+          ))}
+        </MetricRow>
+      </>
     );
   }
-  if (q.error) return <ErrorState error={q.error} title="The risk measures could not be loaded" onRetry={q.refetch} />;
-  const { portfolio: p, benchmark_stats: b, relative: r, benchmark } = q.data;
-  if (!q.data.observations) return <EmptyState icon={Gauge} title="No returns in this period" description="Widen the period or pick a coverage with invested accounts." />;
+  if (q.error) return <>{choice}<ErrorState error={q.error} title="The risk measures could not be loaded" onRetry={q.refetch} /></>;
+  const { portfolio: p, benchmark_stats: b, relative: r, benchmark, conventions } = q.data;
+  const monthly = q.data.frequency === 'monthly';
+  if (!q.data.observations && !monthly) return <>{choice}<EmptyState icon={Gauge} title="No returns in this period" description="Widen the period or pick a coverage with invested accounts." /></>;
   const ratio = (v) => formatQty(v, { maxDecimals: 2, minDecimals: 2 });
+  const few = q.data.sufficient === false;
   return (
     <>
+      {choice}
+      {few ? (
+        <Banner tone="warning" title={`Too few ${monthly ? 'monthly' : 'daily'} returns to measure risk`}>
+          This period has {formatQty(q.data.observations)} and at least {formatQty(q.data.minimum_observations)} are needed, so volatility and the ratios are left empty.
+          {monthly ? ' Choose a longer period, or switch to daily returns.' : ' Choose a longer period.'}
+        </Banner>
+      ) : null}
       <MetricRow columns={5} className="performance-riskrow">
         <MetricCard label="Return" icon={TrendingUp} value={formatPct(p.return_pct, { sign: true })} signValue={p.return_pct} hint={p.annualized_return_pct ? `${formatPct(p.annualized_return_pct)} annualized` : undefined} />
         <MetricCard label="Volatility" icon={Waves} value={formatPct(p.volatility_pct)} hint="Annualized" />
@@ -196,8 +230,20 @@ export function Risk({ params }) {
         <MetricCard label="Tracking error" value={r ? formatPct(r.tracking_error_pct) : '—'} hint="Annualized" />
         <MetricCard label="Information ratio" value={r ? ratio(r.information_ratio) : '—'} />
         <MetricCard label="Beta" value={r ? ratio(r.beta) : '—'} />
-        <MetricCard label="Daily returns used" value={formatQty(q.data.observations)} />
+        <MetricCard label={monthly ? 'Monthly returns used' : 'Daily returns used'} value={formatQty(q.data.observations)} />
       </MetricRow>
+      <KeyValue
+        card
+        title="More measures"
+        columns={5}
+        items={[
+          { label: 'Downside deviation', value: p.downside_deviation_pct ? formatPct(p.downside_deviation_pct) : null },
+          { label: 'Jensen\u2019s alpha', value: r?.jensen_alpha_pct ? formatPct(r.jensen_alpha_pct, { sign: true }) : null },
+          { label: 'Treynor ratio', value: r?.treynor ? ratio(r.treynor) : null },
+          { label: 'Upside capture', value: r?.up_capture ? ratio(r.up_capture) : null },
+          { label: 'Downside capture', value: r?.down_capture ? ratio(r.down_capture) : null },
+        ]}
+      />
       <KeyValue
         card
         title={benchmark?.name ? `Benchmark: ${benchmark.name}` : 'Benchmark'}
@@ -209,7 +255,68 @@ export function Risk({ params }) {
           { label: 'Risk-free rate', value: formatPct(q.data.risk_free_rate_pct) },
         ]}
       />
+      {conventions ? (
+        <KeyValue
+          card
+          title="How these are worked out"
+          columns={2}
+          items={[
+            { label: 'Returns used', value: conventions.returns },
+            { label: 'Standard deviation', value: conventions.standard_deviation },
+            { label: 'Annualization', value: conventions.annualization },
+            { label: 'Risk-free rate', value: conventions.risk_free_rate },
+            { label: 'Downside deviation', value: conventions.downside_deviation },
+            { label: 'Capture ratios', value: conventions.capture },
+            { label: 'Alpha', value: conventions.alpha },
+            { label: 'Fewest returns needed', value: conventions.minimum_observations },
+          ]}
+        />
+      ) : null}
       <Notes notes={[periodNote(q.data), ...q.data.notes].filter(Boolean)} />
+    </>
+  );
+}
+
+const YEAR_KINDS = [{ value: 'yearly', label: 'Financial years' }, { value: 'calendar_yearly', label: 'Calendar years' }];
+const excessCell = (row) => (row.excess_return_pct === null || row.excess_return_pct === undefined ? <span className="subtle">—</span> : <Delta value={row.excess_return_pct} />);
+
+/** Year-by-year returns since inception, after and before expenses, against the benchmark. */
+export function ByYear({ params }) {
+  const [frequency, setFrequency] = useState('yearly');
+  // Since inception up to the end of the period chosen above; the start of that period does not apply here.
+  const q = usePerformance('history', { ...params, from: undefined }, { frequency, since_inception: true });
+  const t = q.data?.totals;
+  return (
+    <>
+      <FilterBar aria-label="Year options">
+        <SegmentedControl size="sm" aria-label="Kind of year" value={frequency} onChange={setFrequency} options={YEAR_KINDS} />
+        <span className="performance-hint">From the first day of the accounts. A first or last part year is shown as it is, not annualized.</span>
+      </FilterBar>
+      <DataTable
+        caption="Returns by year"
+        rowKey="to"
+        columns={[
+          { key: 'label', label: 'Year' },
+          { key: 'measured_from', label: 'From close of', format: 'date', width: 130 },
+          { key: 'measured_to', label: 'To', format: 'date', width: 120 },
+          { key: 'net_return_pct', label: 'After expenses', format: 'pct', signed: true },
+          { key: 'gross_return_pct', label: 'Before expenses', format: 'pct', signed: true },
+          { key: 'benchmark_return_pct', label: q.data?.benchmark?.name ? `Benchmark (${q.data.benchmark.name})` : 'Benchmark', format: 'pct', className: 'performance-benchmark' },
+          { key: 'excess_return_pct', label: 'Excess', align: 'right', render: excessCell },
+          { key: 'cumulative_return_pct', label: 'Cumulative', format: 'pct', signed: true },
+        ]}
+        rows={q.data?.rows}
+        loading={q.isPending}
+        error={q.error}
+        onRetry={q.refetch}
+        totals={t ? { label: 'Since inception', net_return_pct: t.net_return_pct, gross_return_pct: t.gross_return_pct, benchmark_return_pct: t.benchmark_return_pct, cumulative_return_pct: t.return_pct } : undefined}
+        empty={{ icon: ChartNoAxesColumn, title: 'No years to show', description: 'Returns appear once an account has an inception date before the end of the period.' }}
+      />
+      <Notes notes={[
+        t?.annualized_return_pct ? `Since inception, annualized: ${formatPct(t.annualized_return_pct)}${t.benchmark_annualized_return_pct ? ` against ${formatPct(t.benchmark_annualized_return_pct)} for the benchmark` : ''}.` : null,
+        'The excess and the cumulative return follow the expenses switch at the top.',
+        ...(q.data?.notes || []),
+      ].filter(Boolean)} />
     </>
   );
 }

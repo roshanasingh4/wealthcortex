@@ -6,18 +6,25 @@ import { insert, many, one, update, withTx } from '../../db.js';
 import { asyncHandler, badRequest, forbidden, notFound, rule as businessRule, validate } from '../../http.js';
 import { requireUnrestricted, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
-import { SCOPE_KINDS, resolveAccounts, scopeLabel } from '../../lib/coverage.js';
-import { isDate, today } from '../../lib/dates.js';
+import { SCOPE_KINDS, scopeLabel } from '../../lib/coverage.js';
+import { addDays, isDate, today } from '../../lib/dates.js';
 import { registerReport } from '../../lib/reports.js';
 import { CONDITION_TYPES, normalizeCondition } from './conditions.js';
+import { deliverOutbox, getMailTransport, recipientFor } from './delivery.js';
 import { evaluateAlerts, evaluateRule } from './evaluate.js';
+import { CLIENT_KEYS, eventVisibility, ruleAccess, visibleRuleIds } from './visibility.js';
 
 export * from './calendar.js';
 export * from './conditions.js';
 export * from './evaluate.js';
+export * from './delivery.js';
 
 // Everyone but a read-only viewer may maintain rules and work the events.
 const canWrite = requireRole('operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance');
+
+export const DELIVERY_MODES = ['none', 'immediate', 'digest'];
+/** The roles an unacknowledged alert can be escalated to: everyone who may work alerts. */
+export const ESCALATION_ROLES = ['admin', 'operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance'];
 
 const ruleSchema = z.object({
   name: z.string().trim().min(1, 'Required').max(200),
@@ -30,9 +37,14 @@ const ruleSchema = z.object({
   active: z.boolean().default(true),
   notify_email: z.string().trim().max(254).email('Not a valid e-mail address').nullish().or(z.literal('')),
   keep_open: z.boolean().default(false),
+  // none: nothing is mailed. immediate: each new alert at once. digest: one summary a day.
+  delivery: z.enum(DELIVERY_MODES).default('none'),
+  cooldown_days: z.coerce.number().int().min(0, 'Between 0 and 365').max(365, 'Between 0 and 365').default(0),
+  escalate_after_days: z.coerce.number().int().min(1, 'Between 1 and 365').max(365, 'Between 1 and 365').nullish().or(z.literal('')),
+  escalate_to_role: z.enum(ESCALATION_ROLES).nullish().or(z.literal('')),
 });
 /** The columns of alert_rule a request may set. Ids, authors, timestamps and last_evaluated_on never come from a body. */
-const RULE_FIELDS = ['name', 'kind', 'scope_kind', 'scope_id', 'condition', 'frequency', 'active', 'notify_email', 'keep_open'];
+const RULE_FIELDS = ['name', 'kind', 'scope_kind', 'scope_id', 'condition', 'frequency', 'active', 'notify_email', 'keep_open', 'delivery', 'cooldown_days', 'escalate_after_days', 'escalate_to_role'];
 const pickRule = (row) => Object.fromEntries(RULE_FIELDS.map((k) => [k, row[k]]));
 const bodyOf = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
@@ -44,40 +56,6 @@ const boundedInt = (value, fallback, min, max) => {
   return Number.isSafeInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
-// ---- per-client isolation ----
-// A user limited to some clients (lib/access.js) works with a rule only when the rule's whole coverage is theirs:
-// it names one of their accounts, owners or family groups and every account it resolves to is visible to them.
-// Firm-level market rules (kind `market` over the firm: prices, not client data) can be read by everyone but are
-// changed only by users who are not limited. Every other rule answers 404 to a limited user, like a missing one.
-
-const CLIENT_KEYS = { account: 'accountIds', owner: 'ownerIds', family_group: 'familyGroupIds' };
-
-/** 'write', 'read' or null: what this user may do with a rule ({ kind, scope_kind, scope_id }). */
-async function ruleAccess(db, user, rule, cache = new Map()) {
-  const vis = await visibility(db, user);
-  if (!vis.restricted) return 'write';
-  const key = Object.prototype.hasOwnProperty.call(CLIENT_KEYS, rule.scope_kind) ? CLIENT_KEYS[rule.scope_kind] : null;
-  if (!key) return rule.kind === 'market' && rule.scope_kind === 'firm' ? 'read' : null;
-  if (!rule.scope_id || !vis[key].includes(Number(rule.scope_id))) return null;
-  const cacheKey = `${rule.scope_kind}:${rule.scope_id}`;
-  if (!cache.has(cacheKey)) {
-    const all = await resolveAccounts(db, null, rule.scope_kind, rule.scope_id);
-    cache.set(cacheKey, all.every((id) => vis.accountSet.has(id)));
-  }
-  return cache.get(cacheKey) ? 'write' : null;
-}
-
-/** Ids of the rules a limited user may at least read, or null for a user without limits. */
-async function visibleRuleIds(db, user) {
-  if (!(await visibility(db, user)).restricted) return null;
-  const cache = new Map();
-  const ids = [];
-  for (const r of await many(db, 'select id, kind, scope_kind, scope_id from alert_rule order by id')) {
-    if (await ruleAccess(db, user, r, cache)) ids.push(r.id);
-  }
-  return ids;
-}
-
 /** Validate a rule body and return the columns to store. */
 async function cleanRule(db, user, body) {
   const data = validate(ruleSchema, body);
@@ -85,6 +63,19 @@ async function cleanRule(db, user, body) {
   else if (!data.scope_id) throw badRequest('Choose what the alert covers', [{ path: 'scope_id', message: 'Required' }]);
   data.condition = normalizeCondition(data.kind, data.condition);
   data.notify_email = data.notify_email || null;
+  data.escalate_after_days = data.escalate_after_days || null;
+  data.escalate_to_role = data.escalate_to_role || null;
+  if (Boolean(data.escalate_after_days) !== Boolean(data.escalate_to_role)) {
+    throw badRequest('Escalation needs both a number of days and a role', [{ path: data.escalate_after_days ? 'escalate_to_role' : 'escalate_after_days', message: 'Required for escalation' }]);
+  }
+  // Alerts are mailed to people who sign in here and to nobody else: the address must be an active user's, and each
+  // message is cut down to what that user may see (delivery.js).
+  if (data.delivery !== 'none') {
+    if (!data.notify_email) throw badRequest('Give the e-mail address the alerts go to', [{ path: 'notify_email', message: 'Required when alerts are e-mailed' }]);
+    if (!(await recipientFor(db, data.notify_email))) {
+      throw badRequest('Alerts can only be e-mailed to a user of this system', [{ path: 'notify_email', message: 'Not the e-mail address of an active user' }]);
+    }
+  }
   // A user limited to some clients cannot set up monitoring over accounts they may not see. A client record outside
   // their coverage answers like one that does not exist; coverage that spans clients (the firm, a strategy...) is refused.
   if ((await visibility(db, user)).restricted && (await ruleAccess(db, user, data)) !== 'write') {
@@ -109,22 +100,9 @@ async function getRule(db, user, id, { write = false } = {}) {
   return row;
 }
 
-/**
- * SQL condition limiting alert events (alias e, rule alias r) to what the user may see, or null for everyone.
- * A user limited to some clients sees events on their accounts, and events without an account (a coverage as a
- * whole, a market price) only when the rule itself is visible to them.
- */
-async function eventVisibility(db, user, params) {
-  const vis = await visibility(db, user);
-  if (!vis.restricted) return null;
-  params.push(vis.accountIds);
-  const accounts = `$${params.length}`;
-  params.push(await visibleRuleIds(db, user));
-  return `(e.account_id = any(${accounts}::bigint[]) or (e.account_id is null and e.alert_rule_id = any($${params.length}::bigint[])))`;
-}
-
 const EVENT_SELECT = `
-  select e.*, r.name as rule_name, r.kind as rule_kind, r.frequency as rule_frequency,
+  select e.*, (e.status = 'open' and e.snoozed_until is not null and e.snoozed_until > current_date) as snoozed,
+    r.name as rule_name, r.kind as rule_kind, r.frequency as rule_frequency,
     a.code as account_code, a.name as account_name, s.code as security_code, s.name as security_name,
     au.name as acknowledged_by_name, cu.name as closed_by_name
   from alert_event e join alert_rule r on r.id = e.alert_rule_id
@@ -147,6 +125,9 @@ export async function listAlertEvents(db, filters = {}, { page = 1, pageSize = 1
   if (filters.from) add('e.triggered_on >= ?', filters.from);
   if (filters.to) add('e.triggered_on <= ?', filters.to);
   if (filters.accountIds) add('(e.account_id is null or e.account_id = any(?))', filters.accountIds);
+  if (filters.snoozed === true) where.push("(e.status = 'open' and e.snoozed_until > current_date)");
+  if (filters.snoozed === false) where.push("not (e.status = 'open' and e.snoozed_until is not null and e.snoozed_until > current_date)");
+  if (filters.escalated === true) where.push('e.escalated_at is not null');
   const w = where.length ? `where ${where.join(' and ')}` : '';
   const total = (await one(db, `select count(*)::int as n from alert_event e join alert_rule r on r.id = e.alert_rule_id ${w}`, params)).n;
   const rows = await many(db, `${EVENT_SELECT} ${w} order by e.triggered_on desc, e.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, params);
@@ -173,6 +154,11 @@ function dateFilters(query) {
   if (query.kind) {
     if (!RULE_KINDS.includes(query.kind)) throw badRequest('kind must be portfolio, market or account', [{ path: 'kind', message: 'Unknown kind' }]);
     out.kind = query.kind;
+  }
+  for (const k of ['snoozed', 'escalated']) {
+    if (query[k] === undefined || query[k] === '') continue;
+    if (!['0', '1', 'true', 'false'].includes(String(query[k]))) throw badRequest(`${k} must be 1 or 0`, [{ path: k, message: 'Must be 1 or 0' }]);
+    out[k] = ['1', 'true'].includes(String(query[k]));
   }
   for (const k of ['rule_id', 'account_id', 'security_id']) {
     if (query[k] === undefined || query[k] === '') continue;
@@ -204,6 +190,25 @@ async function decide(db, user, ids, action, note) {
 }
 
 const noteSchema = z.object({ note: z.string().trim().max(2000).nullish() });
+
+/**
+ * Put an open alert aside until a date (`until` null brings it back now). A snoozed alert stays open, is left out
+ * of the open count and is not escalated; on the date it returns by itself. Returns the updated row.
+ */
+async function snooze(db, user, id, until, note) {
+  const params = [[id]];
+  const visible = await eventVisibility(db, user, params);
+  const e = await one(db,
+    `select e.id, e.status, e.snoozed_until from alert_event e join alert_rule r on r.id = e.alert_rule_id where e.id = any($1)${visible ? ` and ${visible}` : ''} for update of e`, params);
+  if (!e) throw notFound('Alert');
+  if (e.status !== 'open') throw businessRule(until ? 'Only an open alert can be snoozed' : 'This alert is not snoozed');
+  if (!until && !e.snoozed_until) throw businessRule('This alert is not snoozed');
+  const set = { snoozed_until: until, snoozed_by: until ? user.id : null, updated_by: user.id };
+  if (note) set.note = note;
+  const row = await update(db, 'alert_event', e.id, set);
+  await audit(db, user, 'alert_event', e.id, until ? 'snooze' : 'unsnooze', { snoozed_until: e.snoozed_until }, { snoozed_until: until, note: note || null });
+  return row;
+}
 
 registerReport({
   code: 'alert-events',
@@ -341,15 +346,21 @@ function register(router) {
   router.get('/alerts/summary', asyncHandler(async (req, res) => {
     const params = [];
     const visible = await eventVisibility(req.db, req.user, params);
+    // A snoozed alert is still open but is not counted as waiting until its date comes.
     const rows = await many(req.db, `
-      select r.kind, e.status, count(*)::int as n from alert_event e join alert_rule r on r.id = e.alert_rule_id
-      where e.status <> 'closed'${visible ? ` and ${visible}` : ''} group by r.kind, e.status`, params);
+      select r.kind, e.status, (e.status = 'open' and e.snoozed_until is not null and e.snoozed_until > current_date) as snoozed,
+        count(*)::int as n, count(*) filter (where e.escalated_at is not null)::int as escalated
+      from alert_event e join alert_rule r on r.id = e.alert_rule_id
+      where e.status <> 'closed'${visible ? ` and ${visible}` : ''} group by r.kind, e.status, 3`, params);
     const by_kind = { portfolio: 0, market: 0, account: 0 };
     let acknowledged = 0;
+    let snoozed = 0;
+    let escalated = 0;
     for (const r of rows) {
-      if (r.status === 'open') by_kind[r.kind] += r.n; else acknowledged += r.n;
+      if (r.snoozed) snoozed += r.n;
+      else if (r.status === 'open') { by_kind[r.kind] += r.n; escalated += r.escalated; } else acknowledged += r.n;
     }
-    res.json({ open: by_kind.portfolio + by_kind.market + by_kind.account, by_kind, acknowledged });
+    res.json({ open: by_kind.portfolio + by_kind.market + by_kind.account, by_kind, acknowledged, snoozed, escalated });
   }));
 
   router.get('/alerts', asyncHandler(async (req, res) => {
@@ -365,6 +376,36 @@ function register(router) {
     const body = validate(noteSchema.extend({ ids: z.array(z.number().int().positive()).min(1, 'Choose at least one alert').max(500, 'Acknowledge at most 500 alerts at a time') }), bodyOf(req));
     const rows = await withTx((tx) => decide(tx, req.user, [...new Set(body.ids)], 'acknowledge', body.note));
     res.json({ rows, acknowledged: rows.length });
+  }));
+
+  router.post('/alerts/:id/snooze', canWrite, asyncHandler(async (req, res) => {
+    const body = validate(noteSchema.extend({ until: z.string().refine(isDate, 'Not a date (YYYY-MM-DD)') }), bodyOf(req));
+    const now = today();
+    if (body.until <= now || body.until > addDays(now, 366)) throw badRequest('Choose a date after today and within a year', [{ path: 'until', message: 'Must be after today and within a year' }]);
+    res.json(await withTx((tx) => snooze(tx, req.user, idOf(req), body.until, body.note)));
+  }));
+  router.post('/alerts/:id/unsnooze', canWrite, asyncHandler(async (req, res) => {
+    res.json(await withTx((tx) => snooze(tx, req.user, idOf(req), null, null)));
+  }));
+
+  // ---- e-mail queue ----
+  // The queue holds messages for many people: for operations and compliance who see every client, never a limited user.
+  router.get('/alerts/outbox', requireRole('operations', 'compliance'), requireUnrestricted, asyncHandler(async (req, res) => {
+    const status = typeof req.query.status === 'string' && ['queued', 'sent', 'failed', 'cancelled'].includes(req.query.status) ? req.query.status : null;
+    const page = boundedInt(req.query.page, 1, 1, 100000);
+    const pageSize = boundedInt(req.query.pageSize, 100, 1, 500);
+    const total = (await one(req.db, 'select count(*)::int as n from alert_outbox o where ($1::text is null or o.status = $1)', [status])).n;
+    // The text of a message is not listed: it is on the Alerts page for whoever may see those alerts.
+    const rows = await many(req.db, `
+      select o.id, o.kind, o.to_user_id, u.name as to_user_name, o.subject, cardinality(o.event_ids) as alerts, o.business_date, o.status, o.attempts, o.last_error, o.sent_at, o.created_at
+      from alert_outbox o left join app_user u on u.id = o.to_user_id where ($1::text is null or o.status = $1)
+      order by o.id desc limit ${pageSize} offset ${(page - 1) * pageSize}`, [status]);
+    res.json({ rows, total, page, pageSize, configured: Boolean(getMailTransport()) });
+  }));
+  router.post('/alerts/outbox/deliver', requireRole('operations'), requireUnrestricted, asyncHandler(async (req, res) => {
+    const result = await deliverOutbox(req.db);
+    await audit(req.db, req.user, 'alert_outbox', null, 'deliver', null, result);
+    res.json(result);
   }));
 
   for (const action of ['acknowledge', 'close']) {

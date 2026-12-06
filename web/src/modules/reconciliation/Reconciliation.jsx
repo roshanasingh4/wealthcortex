@@ -1,15 +1,15 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { FileSpreadsheet, GitCompareArrows, Plus, SearchX, Upload, X } from 'lucide-react';
+import { FileSpreadsheet, GitCompareArrows, Hourglass, Plus, SearchX, Upload, X } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate } from '../../lib/format.js';
 import {
-  Banner, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, FormGrid, IconButton, NumberInput, PageHeader, Pagination, Select, StatusBadge,
+  Banner, Button, Card, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, FormGrid, IconButton, NumberInput, PageHeader, Pagination, Select, StatusBadge,
   cx, useFieldProps,
 } from '../../ui';
-import { KINDS, kindForTemplate, kindOf } from './util.js';
+import { KINDS, ageLabel, kindForTemplate, kindOf } from './util.js';
 import './reconciliation.css';
 
 const fileSize = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -63,7 +63,7 @@ function StartRun({ initialBatch, onClose }) {
   const [asOf, setAsOf] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [tolerance, setTolerance] = useState('0');
+  const [tolerance, setTolerance] = useState('');
   const [errors, setErrors] = useState({});
   const [problem, setProblem] = useState('');
   const k = kindOf(kind);
@@ -86,7 +86,7 @@ function StartRun({ initialBatch, onClose }) {
         form.append('file', file);
         id = (await api.upload('/imports/batches', form)).id;
       }
-      return api.post('/recon/runs', { kind, batch_id: Number(id), as_of: kind === 'transactions' ? undefined : asOf, from: kind === 'transactions' ? from : undefined, to: kind === 'transactions' ? to : undefined, tolerance });
+      return api.post('/recon/runs', { kind, batch_id: Number(id), as_of: kind === 'transactions' ? undefined : asOf, from: kind === 'transactions' ? from : undefined, to: kind === 'transactions' ? to : undefined, tolerance: tolerance === '' ? undefined : tolerance });
     },
     onSuccess: (run) => {
       queryClient.invalidateQueries({ queryKey: ['recon'] });
@@ -145,12 +145,43 @@ function StartRun({ initialBatch, onClose }) {
           ) : (
             <Field label="As of" error={errors.as_of} help="Empty uses the dates on the statement"><DateInput value={asOf} onChange={setAsOf} /></Field>
           )}
-          <Field label="Tolerance" error={errors.tolerance} help={k.unit === 'money' ? 'A difference in money up to this amount still counts as matched' : kind === 'transactions' ? 'A difference between the two amounts up to this still counts as matched' : 'A difference in units up to this still counts as matched'}>
+          <Field
+            label="Tolerance"
+            optional
+            error={errors.tolerance}
+            help={<>Empty uses the approved <Link to="/r/recon-tolerances">tolerance rules</Link>. A figure here replaces them for this run: {k.unit === 'money' ? 'a difference in money up to it still counts as matched.' : kind === 'transactions' ? 'a difference between the two amounts up to it still counts as matched.' : 'a difference in units up to it still counts as matched.'}</>}
+          >
             <NumberInput value={tolerance} onChange={setTolerance} allowNegative={false} />
           </Field>
         </FormGrid>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * Open breaks by how long they have been open, one line per kind of reconciliation. Nothing is shown while
+ * there are none. A user limited to some clients gets their own accounts' breaks (the server cuts it down).
+ */
+export function BreakAgeing() {
+  const ageing = useQuery({ queryKey: ['recon', 'ageing'], queryFn: () => api.get('/recon/ageing') });
+  if (!ageing.data?.total) return null;
+  const { buckets, rows, total } = ageing.data;
+  return (
+    <Card className="reconciliation-ageing" icon={Hourglass} title="Open breaks by age" description={`${total} open ${total === 1 ? 'break' : 'breaks'}, counted from the day each was first seen. A break carried from run to run keeps its age.`} flush>
+      <DataTable
+        caption="Open breaks by age"
+        density="compact"
+        columns={[
+          { key: 'kind', label: 'Reconciliation', render: (r) => kindOf(r.kind)?.label || r.kind },
+          ...buckets.map((b) => ({ key: b.key, label: b.label, align: 'right', render: (r) => (r[b.key] ? <span className="num">{r[b.key]}</span> : '—') })),
+          { key: 'total', label: 'Open', align: 'right', render: (r) => <strong className="num">{r.total}</strong> },
+          { key: 'unassigned', label: 'Not assigned', align: 'right', render: (r) => (r.unassigned ? <span className="num">{r.unassigned}</span> : '—') },
+          { key: 'oldest_days', label: 'Oldest', align: 'right', render: (r) => ageLabel(r.oldest_days) },
+        ]}
+        rows={rows.map((r) => ({ ...r, id: r.kind }))}
+      />
+    </Card>
   );
 }
 
@@ -178,6 +209,7 @@ export function Reconciliation() {
         description="Compare holdings, cash and transactions in the books with what the custodian or the bank reports, then explain or resolve each difference."
         actions={startButton}
       />
+      <BreakAgeing />
       <FilterBar aria-label="Filters" onClear={kind ? () => { setKind(''); setPage(1); } : undefined}>
         <FilterChip label="Kind" aria-label="Filter by kind" value={kind} onChange={(v) => { setKind(v); setPage(1); }} options={KINDS.map(({ value, label }) => ({ value, label }))} />
       </FilterBar>
@@ -191,7 +223,7 @@ export function Reconciliation() {
           { key: 'compared_count', label: 'Lines', format: 'qty', width: 80 },
           { key: 'matched_count', label: 'Matched', format: 'qty', width: 90 },
           { key: 'break_count', label: 'Breaks', format: 'qty', width: 80 },
-          { key: 'open_count', label: 'Open', width: 120, render: (r) => (r.open_count ? <StatusBadge status="open" tone="negative" label={`${r.open_count} open`} /> : <StatusBadge status="done" label="None open" />) },
+          { key: 'open_count', label: 'Open', width: 120, render: (r) => (r.signed_off_at ? <StatusBadge status="approved" label="Signed off" /> : r.open_count ? <StatusBadge status="open" tone="negative" label={`${r.open_count} open`} /> : <StatusBadge status="done" label="None open" />) },
           { key: 'created_by_name', label: 'Run by' },
           { key: 'created_at', label: 'Run on', format: 'datetime', width: 160 },
         ]}

@@ -46,8 +46,13 @@ export function usePendingRequests({ target_table: table, target_id: targetId, e
   };
 }
 
-/** Approve, reject or withdraw a request: `decide.mutate({ request, action, body })`. Refreshes every list of requests. */
-export function useRequestDecision({ onDone } = {}) {
+/**
+ * Approve, reject or withdraw a request: `decide.mutate({ request, action, body })`. Refreshes every list of requests.
+ * `onRefused(refusal, { request, action })` is called instead of a toast when the action was refused with a list of
+ * what is in the way (`refusal = { message, details: [{ path, message }] }`, for example the rows of an import batch
+ * that cannot be undone), so the page can keep the list in view.
+ */
+export function useRequestDecision({ onDone, onRefused } = {}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const refresh = () => {
@@ -61,10 +66,12 @@ export function useRequestDecision({ onDone } = {}) {
       toast.success({ approve: `Approved and done: ${request.kind_label}`, reject: 'Request rejected', withdraw: 'Request withdrawn' }[action]);
       if (onDone) onDone(action, data);
     },
-    onError: (error) => {
+    onError: (error, variables) => {
       // It may have been decided by someone else, or closed as out of date: show what is true now.
       refresh();
-      toast.error(errorMessage(error));
+      const details = Array.isArray(error?.details) ? error.details.filter((d) => d && d.message) : [];
+      if (onRefused && details.length) onRefused({ message: errorMessage(error), details }, variables);
+      else toast.error(errorMessage(error));
       if (onDone) onDone('failed', null);
     },
   });
@@ -82,11 +89,24 @@ export function AskedBy({ request }) {
   );
 }
 
+/** The list a refused action came back with, one line each: "Row 4: a later sale depends on this purchase". */
+export function RefusalList({ details, className }) {
+  return (
+    <ul className={className}>
+      {details.map((d, i) => {
+        const path = d.path ? String(d.path) : '';
+        return <li key={`${path}:${i}`}>{path ? `${path[0].toUpperCase()}${path.slice(1)}: ` : ''}{d.message}</li>;
+      })}
+    </ul>
+  );
+}
+
 /**
  * The "Waiting for approval" state of an object: who asked, when and why, with Withdraw for the person who asked
- * and Approve and Reject for a checker or administrator who did not. `onChanged` runs after any decision.
+ * and Approve and Reject for a checker or administrator who did not. `onChanged` runs after any decision;
+ * `onRefused` as in useRequestDecision.
  */
-export function PendingRequest({ request, onChanged, wide = false, className }) {
+export function PendingRequest({ request, onChanged, onRefused, wide = false, className }) {
   const [asking, setAsking] = useState(null);
   const [reason, setReason] = useState('');
   const close = () => {
@@ -98,6 +118,7 @@ export function PendingRequest({ request, onChanged, wide = false, className }) 
       close();
       if (onChanged) onChanged(action, data);
     },
+    onRefused,
   });
   if (!request) return null;
   const busy = decide.isPending;

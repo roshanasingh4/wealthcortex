@@ -53,6 +53,17 @@ import { computeNav, publishNav, subscribe, allotPending, unitRegister } from '.
   between its own fee (`base x management_fee_pct x days / 365`) and the average of such classes, so class NAVs
   drift apart by the fee difference and still add up to the fund's net assets. `shared` classes take no
   adjustment. This is a NAV allocation only; no fee transaction is posted by it.
+- **Dealing cut-off** (`fund.dealing_cutoff_time`, empty: none). A subscription or redemption may carry the time of
+  day it was received (`received_time`, `HH:MM`). Received later than the cut-off it gets
+  `fund_unit_txn.dealing_date = date + 1` and `allotPending` deals it only at a NAV dated on or after that, so it
+  takes the next NAV instead of its own day's; at the cut-off time or earlier, or with no time recorded, it is dealt
+  from its own date as before (`dealingDate(fund, date, receivedTime)`). The subscription money is still posted on
+  its own date and stays out of net assets until the units exist.
+- **Minimum amounts.** A first subscription of an investor must be at least the strategy's `min_investment`, a
+  further one `min_additional`; money subscribed from a drawdown payment is exempt (the commitment was sized when it
+  was made). A partial redemption must be worth at least `min_redemption` and must not leave less than
+  `fund.min_holding`, both at the latest NAV published on or before its date; redeeming everything is always
+  allowed and the 422 says how many units that is. Empty or zero minimums are not checked.
 - **Investors of a fund** are the `fund_investor` accounts whose `strategy_id` is the fund's strategy, plus any
   account holding or awaiting units. Commitments and drawdowns are read from the clients module's tables.
 
@@ -111,10 +122,16 @@ fundOfInvestor(db, accountId)                       // the fund of a fund_invest
 listUnitTxns(db, fundId, { status, kind, investor_account_id, from, to })   getUnitTxn(db, id)
 
 fundInvestors(db, fund)                             // [{ id, code, name, residency, owner_kind, owner_name }]
-unitRegister(db, fundId, asOf)                      // -> { as_of, nav_date, rows: [{ investor_*, class_code, units, cost, nav_per_unit, value, gain, pct_of_fund }], totals }
+unitRegister(db, fundId, asOf)                      // -> { as_of, nav_date, rows: [{ investor_*, class_code, units, cost, nav_per_unit, value, gain, pct_of_fund,
+                                                    //      committed, called, received, undrawn }], totals, has_commitments, commitment_totals, unit_precision }
+// Units dealt at NAV dates up to asOf (a later dealing is ignored even if it was asked for earlier), valued at the NAV in force on asOf.
+// Commitment figures are as of the same date, on the investor's first line; null for an investor without a commitment.
 commitmentStatus(db, fundId, asOf?)                 // -> { rows: [{ account_*, committed, called, received, undrawn, pct_drawn, outstanding, overdue }], totals }
 investorStatement(db, fundId, accountId, from, to)
-// -> { fund, account, from, to, opening: { date, units, value }, closing, units (roll-forward), transactions, distributions, fees, totals, xirr, xirr_pct }
+// -> { fund, account, from, to, opening: { date, units, value }, closing, units (roll-forward), transactions, distributions, fees, totals, xirr, xirr_pct,
+//      costs: { opening, closing, unrealised_gain }, commitment: { committed, called, received, undrawn, outstanding, overdue, pct_drawn } | null }
+// opening units + subscribed + reinvested + transferred in - redeemed - transferred out = closing units; value = units x the NAV in force.
+// A redemption row carries `cost` (average cost of the units) and `gain` = paid out (after the exit load) - cost; totals.realised_gain adds them up.
 investorHoldings(db, accountId)                     // what one investor account holds, per fund
 netAssetStatement(db, fundId, asOf)                 // assets by asset class and security type, liabilities, net assets, units and NAV
 
@@ -134,7 +151,7 @@ transfer counts as money out (in) at the NAV value of the units, and a distribut
 
 | Resource | Table | Notes |
 |---|---|---|
-| `funds` | `fund` | Writes: admin, operations. 422 unless the strategy is unitized and the account is a fund account; one fund per strategy and per account (409). Cannot be deleted |
+| `funds` | `fund` | Fields added by migration 107: `dealing_cutoff_time` (`HH:MM`, 400 otherwise) and `min_holding`. Writes: admin, operations. 422 unless the strategy is unitized and the account is a fund account; one fund per strategy and per account (409). Cannot be deleted |
 | `fund-classes` | `fund_class` | Filter with `?fund_id=`. Cannot be deleted once it has unit transactions |
 
 ## Routes (`/api/funds/...`)
@@ -152,7 +169,7 @@ transfer counts as money out (in) at the NAV value of the units, and a distribut
 | `POST navs/:navId/publish` | admin, checker, fund_manager | the published row |
 | `POST navs/:navId/supersede` `{ reason, nav_per_unit? }` | admin, checker, fund_manager | 202 `{ pending_approval: true, action_request }`; the correction is published when a second person approves |
 | `GET :id/unit-transactions?status&kind&investor_account_id&from&to` | any | `{ rows }` |
-| `POST :id/subscribe`, `:id/redeem`, `:id/transfer` | admin, operations | 201 |
+| `POST :id/subscribe`, `:id/redeem`, `:id/transfer` | admin, operations | 201. Subscribe and redeem take an optional `received_time` (`HH:MM`); 422 for an amount under a minimum |
 | `POST :id/allot-pending` `{ date }` | admin, operations | `{ date, allotted, skipped }` |
 | `POST unit-transactions/:txnId/cancel` `{ reason }` | admin, operations | the cancelled row |
 | `POST drawdown-payments/:paymentId/subscribe` `{ class? }` | admin, operations | 201 the pending subscription |
@@ -191,6 +208,15 @@ WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,
   NAV. `fund_nav.net_assets` and `units_outstanding` are those before that date's dealing.
 - Entry and exit loads stay in the fund; there is no posting of a load to the manager.
 - One currency.
+- The dealing cut-off moves an instruction to the next calendar day; there is no calendar of dealing days, so a late
+  instruction on a Friday is dealt at the first NAV published on or after Saturday. The time received is typed in,
+  as the firm's local time; it is not taken from a clock.
+- Minimums are checked when the instruction is recorded, at the latest published NAV, not again at allotment.
+- Fund expenses (audit, trustee, administration) are not accrued into the NAV by this module; only what the fees
+  module or a manual expense accrual puts into payables is deducted. No distribution waterfall, carry or
+  equalisation.
+- Reports and exports print units through the shared quantity format (up to 4 decimals); figures are stored and
+  worked out to the fund's `unit_precision`, and the fund screens show that many decimals.
 
 ## Access rules
 

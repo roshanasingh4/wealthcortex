@@ -6,6 +6,8 @@ import { BatchEntry } from './BatchEntry.jsx';
 import { TransactionDetail } from './TransactionDetail.jsx';
 import { TransactionForm } from './TransactionForm.jsx';
 import { TransactionList } from './TransactionList.jsx';
+import { TransferPage } from './TransferPage.jsx';
+import { UnsettledTrades } from './UnsettledTrades.jsx';
 
 export { AccountPicker, accountLabel } from './AccountPicker.jsx';
 export { SecurityPicker, securityLabel } from './SecurityPicker.jsx';
@@ -29,11 +31,15 @@ export default {
     { group: 'Transactions', label: 'Transactions', path: '/transactions', order: 2 },
     { group: 'Transactions', label: 'New transaction', path: '/transactions/new', order: 1 },
     { group: 'Transactions', label: 'Quick batch entry', path: '/transactions/batch', order: 3 },
+    { group: 'Transactions', label: 'Transfer between accounts', path: '/transactions/transfer', order: 4 },
+    { group: 'Transactions', label: 'Unsettled trades', path: '/transactions/unsettled', order: 5 },
   ],
   routes: [
     { path: '/transactions', element: <TransactionList /> },
     { path: '/transactions/new', element: <TransactionForm /> },
     { path: '/transactions/batch', element: <BatchEntry /> },
+    { path: '/transactions/transfer', element: <TransferPage /> },
+    { path: '/transactions/unsettled', element: <UnsettledTrades /> },
     { path: '/transactions/:id', element: <TransactionDetail /> },
     { path: '/transactions/:id/amend', element: <TransactionForm key="amend" /> },
   ],

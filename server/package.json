@@ -13,6 +13,8 @@
     "db:prepare": "node src/cli/db-prepare.js",
     "admin:create": "node src/cli/create-admin.js",
     "db:encrypt": "node src/cli/encrypt-data.js",
+    "loadgen": "node src/cli/loadgen.js",
+    "bench": "node bench/run.js",
     "test": "vitest run"
   },
   "dependencies": {

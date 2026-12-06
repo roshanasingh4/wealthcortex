@@ -3,8 +3,8 @@
 Read-only. Everything is derived from `valuationAsOf` (one pass per request, shared by every
 sub-result), `capital_flow`, `txn`, `account_value_daily` and the client hierarchy.
 
-Files: `service.js` (the figures), `index.js` (routes and the two management reports; re-exports
-`service.js`), `scenario.js` (a test factory with hand-checked numbers, also used by the alerts
+Files: `service.js` (the figures), `roleHome.js` (the figures that depend on the user's role),
+`index.js` (routes and the two management reports; re-exports both), `scenario.js` (a test factory with hand-checked numbers, also used by the alerts
 and notes tests; not used by the application).
 
 ## Routes
@@ -26,6 +26,35 @@ Money is a 4-decimal string, percentages are in percent with 4 decimals.
 | `/api/dashboard/attention` | `rows: [{ kind, label, count, link }]` (see below) |
 | `/api/dashboard/aum-series?months=24` | `rows: [{ date, net_value }]`: month ends, then the as-of date; `[]` when the daily tables are not built |
 | `/api/dashboard/overview?limit=10` | Everything above in one call: `scope_label`, `summary`, `attention`, `allocation`, `aum_series`, `top_holdings`, `flows`, `top_clients`, `best_worst`, `recent_activity`, `new_accounts`, `getting_started`, `my_tasks` |
+| `/api/dashboard/role-home?role=` | `roles` (the views this user may ask for), `role`, `label`, `cards: [{ key, label, value, format, link, hint, tone }]` (see "Role home") |
+
+## Role home (`roleHome.js`)
+
+A short row of figures for what the user does, each with the web route where the work is done. A user
+may ask for the views of the roles they hold (an administrator: all four); another role is a 403, an
+unknown one a 400. With no `role` the first of their own is used; a user with none of the four roles
+gets `role: null` and no cards. `format` is `count`, `money` (4-decimal string), `date` or `text`;
+`tone` is `warning` for a count above zero unless the card says otherwise.
+
+| Role | Cards |
+|---|---|
+| `operations` | `processing` (processed up to, behind or not), `needs_recalculation` (closed days with late entries, from the processing module's `backdatedEntries`), `pending_imports`, `failed_jobs` (last 7 days), `corporate_actions_due`, `recon_breaks`, `stale_prices` |
+| `fund_manager` | `aum`, `cash_to_deploy` (the positive cash balances), `drift` (accounts whose total absolute drift from their model is above `DRIFT_ALERT_PCT` = 5, from the models module's `driftReport`; above 300 accounts the card only links to the report), `open_orders` (draft to part filled), `breaches` |
+| `relationship_manager` | `aum` (their clients'), `net_flow_mtd`, `tasks_due` (their own open tasks due within 7 days), `pending_accounts`, `open_alerts`, `complaints` |
+| `compliance` | `breaches`, `pending_approvals` (the summary's count), `expiring_rules` (constraint rules whose `valid_to` is within 30 days), `complaints`, `open_alerts`, `security_events` (failed sign-ins and refused actions today) |
+
+Everything is counted for the coverage of the request. For a user limited by `user_scope`: counts tied
+to an account cover their accounts only; rows without an account, rules on a family, a strategy or the
+firm, and the firm's own work (`processing`, `needs_recalculation`, `pending_imports`, `failed_jobs`,
+`corporate_actions_due`, `security_events`) are left out. Other modules are read like the attention
+list: a missing table or a failing count leaves the card out. `ctx.tableExists` and `ctx.optional`
+(`{ driftReport, backdatedEntries }`, a function or null) let tests simulate both.
+
+```js
+roleHome(ctx, role?)        // -> { roles, role, label, cards }
+homeRolesFor(user)          // -> [{ role, label }]
+HOME_ROLES, DRIFT_ALERT_PCT, DRIFT_MAX_ACCOUNTS
+```
 
 ## How the figures are worked out
 
@@ -56,6 +85,7 @@ In this order, each only when its count is above zero:
 | `kind` | What | `link` |
 |---|---|---|
 | `approval:<resource>` | Pending rows of one maker-checker resource (corporate actions are listed under their own kind below) | `/approvals` |
+| `approval:action-requests` | Actions waiting for a second approver (`lib/secondApproval.js`) that the user may see: the same count as `GET /api/approvals/summary`, which the sidebar shows | `/approvals` |
 | `negative_cash` | Accounts with cash below zero on the date | the account, or `/clients` when several |
 | `stale_prices` | Held securities from `findStalePrices`, leaving out deposits (carried at cost, never priced): the same count as daily processing's `verify_prices` step | `/securities/prices` |
 | `pending_activation` | Accounts with status `pending` | the account, or `/clients` |
@@ -120,8 +150,19 @@ WC_TEST_DB=wealthcortex_test_alerts WC_ONLY_MODULES=org,admin,clients,securities
 Every route is a `GET` and open to any signed-in user; nothing here changes state. All figures come
 from the coverage resolved for the caller, so no widget takes an account id of its own.
 
+`role-home` answers only for a role the caller holds (403 otherwise) and resolves coverage like every
+other widget (another client's account by id is a 404).
+
 For a user limited by `user_scope`, the attention list also leaves out what is not tied to one of
 their accounts: alerts without an account, and other modules' firm-level work (import batches, fee
 runs, corporate actions). `by` (top clients) is one of `family_group`, `owner`, `account`, looked up
 as an own property; `limit`, `months` and `days` are clamped; `min_value` is a plain decimal of at
 most 15 digits. The capital-flows report takes at most fifty years.
+
+## Pending approvals
+
+`pending_approvals` in the summary (and in the compliance view) is the number of maker-checker records
+awaiting a checker that the user may see, **plus** the actions waiting for a second approver
+(`pendingRequestCount`, the count behind `GET /api/approvals/summary`). The dashboard, the approvals
+inbox and the sidebar badge therefore show the same number. A user limited to some clients counts only
+requests about those clients.

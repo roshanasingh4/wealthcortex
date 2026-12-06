@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarRange, ChevronDown, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, MoreHorizontal, Play, RotateCw, SkipForward, Sunrise, Sunset } from 'lucide-react';
+import { CalendarRange, ChevronDown, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, LockOpen, MoreHorizontal, Play, RotateCw, SkipForward, Sunrise, Sunset } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { formatDate } from '../../lib/format.js';
 import { Badge, Banner, Button, Card, DateInput, Dialog, DropdownMenu, ErrorState, Field, IconButton, MenuItem, PageHeader, Skeleton, StatusBadge, Tooltip, cx, useToast } from '../../ui';
 import './processing.css';
 import { usePermission } from '../../lib/permissions.js';
+import { CloseChecks, LateEntries, ReopenDialog, RunHistory } from './Closing.jsx';
 
 export const REFRESH_MS = 2000;
 const PHASES = [{ id: 'start_of_day', label: 'Start of day', icon: Sunrise }, { id: 'end_of_day', label: 'End of day', icon: Sunset }];
@@ -56,7 +57,8 @@ export function detailLines(summary) {
   const lines = [];
   for (const w of summary.warnings || []) {
     // Warnings name a security, or (from the orders and alerts steps) a systematic plan or an alert rule.
-    const name = [w.security_code, w.security_name].filter(Boolean).join(' ')
+    // (and, from the close of the day, a check that found something).
+    const name = [w.security_code, w.security_name].filter(Boolean).join(' ') || w.label
       || (w.rule_name ? `Alert rule ${w.rule_name}` : w.rule_id ? `Alert rule ${w.rule_id}` : w.plan_id ? `Systematic plan ${w.plan_id}` : 'Item');
     if (w.reason) lines.push(`${name}: ${w.reason}`);
     else lines.push(`${name}: ${w.last_price_date ? `last price ${formatDate(w.last_price_date)}` : 'no price at all'}`);
@@ -128,6 +130,10 @@ export function Processing() {
   const canRun = hasRole(user, 'admin', 'operations');
   // Processing covers every client: an operations user limited to some clients is refused (403).
   const runPermission = usePermission('processing.run');
+  // The close checks, late entries and run history count and name the whole firm's work.
+  const wholeFirm = usePermission('admin.jobs').allowed;
+  const isAdmin = hasRole(user, 'admin');
+  const [reopenOpen, setReopenOpen] = useState(false);
   // Empty until the user picks one: the server then answers for the day after the processing date.
   const [picked, setPicked] = useState('');
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -223,6 +229,7 @@ export function Processing() {
           <>
             <DropdownMenu align="end" trigger={<IconButton icon={MoreHorizontal} variant="secondary" label="More ways to run" disabled={busy || !date || !runPermission.allowed} />}>
               <MenuItem icon={CalendarRange} onSelect={openRange}>Run a range of days…</MenuItem>
+              {isAdmin && data?.processing_date ? <MenuItem icon={LockOpen} onSelect={() => setReopenOpen(true)}>Reopen a closed day…</MenuItem> : null}
             </DropdownMenu>
             <Button variant="primary" icon={Play} onClick={() => runDay.mutate(date)} busy={runDay.isPending} disabled={!date || (busy && !runDay.isPending)} disabledReason={runPermission.reason}>Run day</Button>
           </>
@@ -289,6 +296,7 @@ export function Processing() {
         </Card>
 
         {failure ? <Banner className="processing-banner" tone="error" title={`${failure.title}.`}>{failure.message}</Banner> : null}
+        <LateEntries enabled={wholeFirm} canRun={canRun} disabledReason={runPermission.reason} busy={busy} />
         {data && !data.is_business_day ? (
           <Banner className="processing-banner" tone="neutral">{formatDate(data.date)} is {data.holiday ? `a holiday (${data.holiday})` : 'a weekend'}. It is skipped when a range is run; run it by hand only if you mean to.</Banner>
         ) : null}
@@ -321,7 +329,10 @@ export function Processing() {
             </Card>
           );
         })}
+        {status.error ? null : <CloseChecks date={date} enabled={wholeFirm} closed={Boolean(data?.closed)} />}
+        <RunHistory enabled={wholeFirm} canRun={canRun && runPermission.allowed} busy={busy} />
       </div>
+      <ReopenDialog open={reopenOpen} onClose={() => setReopenOpen(false)} processingDate={data?.processing_date} />
 
       <Dialog
         open={rangeOpen}

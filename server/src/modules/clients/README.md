@@ -132,3 +132,41 @@ From `modules/clients/index.js`: `clientTree(db, q, accountIds?)` and
 ```
 WC_TEST_DB=wealthcortex_test_masters npx vitest run src/modules/clients
 ```
+
+## Identifier checks, KYC validity, nominees and bank details (migrations 103, 104)
+
+- **Owner tax ID.** Trimmed and upper-cased on save. Two owners cannot carry the same tax ID (409 naming the
+  other owner) unless the parameter `allow_duplicate_tax_id` is true. The match is made on the blind index
+  (`searchKeys('owner', 'tax_id', value)` against `tax_id_bidx`), never by decrypting. With the parameter
+  `validate_tax_id_format` true (default false) the value must be five letters, four digits and a letter
+  (`TAX_ID_SHAPE`).
+- **Joint holders.** The same format rule; a tax ID is used once per account, and cannot be the tax ID of the
+  account's owner (422). A date of birth cannot be in the future.
+- **Nominees.** New fields `date_of_birth` (hidden like other dates of birth) and `guardian_relationship`.
+  A nominee under 18 today needs `guardian_name` (`isMinorOn(dateOfBirth, date)`).
+- **Account banks.** New fields `ifsc` (upper-cased; four letters, a zero, six letters or digits),
+  `holder_name` and `active`. A bank account that is not in use cannot be the default, and `defaultBank`
+  ignores it.
+- **Accounts.** `kyc_verified_on` (not in the future), `kyc_valid_until` (not before the verification date;
+  when the KYC fields are being changed, `verified` with a validity date already passed is refused), and
+  `stt_treatment` (`cost` | `expense`, see the transactions README).
+
+```js
+kycReview(db, { asOf = today, withinDays = parameter kyc_review_days (30), accountIds = null })
+// -> { as_of, within_days, rows: [{ account_id, code, name, owner_code, owner_name, status, kyc_status,
+//      kyc_verified_on, kyc_valid_until, days_left, review }], totals: { pending, expired, lapsed, due } }
+// review: 'pending' (not verified), 'expired', 'lapsed' (verified, validity date before asOf) or
+// 'due' (validity date within the window; the last valid day itself is 'due', days_left 0). No closed accounts.
+
+expireLapsedKyc(db, asOf = today, user, accountIds = null)
+// Sets kyc_status = 'expired' where it is 'verified' and kyc_valid_until < asOf. Does not send the account
+// back for approval. One audit row per account (action 'kyc_expire'). Call inside withTx.
+```
+
+| Route | Roles | Description |
+|---|---|---|
+| `GET /api/clients/kyc-review?as_of=&within_days=` | any | `kycReview` for the accounts the user may see. `within_days` 0 to 366 |
+| `POST /api/clients/kyc-expire` | admin, operations | `expireLapsedKyc` as of today, for the accounts the user may see |
+
+Nothing expires KYC on its own yet: the review screen has the action, and daily processing can call
+`expireLapsedKyc`.

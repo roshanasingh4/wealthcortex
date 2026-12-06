@@ -9,7 +9,7 @@ import { Button, Card, DateInput, EmptyState, ErrorState, Field, FilterBar, Icon
 import { lookbackRange } from '../transactions/lib/dates.js';
 import { PerformanceChart } from './PerformanceChart.jsx';
 import { Notes, PeriodTable } from './PeriodTable.jsx';
-import { Attribution, ByAssetClass, BySecurity, Contribution, DailyAudit, Risk } from './tabs.jsx';
+import { Attribution, ByAssetClass, BySecurity, ByYear, Contribution, DailyAudit, Risk } from './tabs.jsx';
 import './performance.css';
 
 export const METHODS = [
@@ -34,6 +34,7 @@ const TABS = [
   { id: 'contribution', label: 'Contribution', Panel: Contribution },
   { id: 'attribution', label: 'Attribution', Panel: Attribution },
   { id: 'risk', label: 'Risk', Panel: Risk },
+  { id: 'year', label: 'By year', Panel: ByYear },
   { id: 'audit', label: 'Daily audit', Panel: DailyAudit },
 ];
 
@@ -96,6 +97,7 @@ export function Performance() {
       <FilterBar aria-label="Return options">
         <Select className="performance-method" aria-label="Return method" value={method || data?.method || ''} onChange={setMethod} options={data?.methods || METHODS} />
         <Switch checked={beforeExpenses} onChange={setBeforeExpenses} label="Before expenses" />
+        <span className="performance-hint">The switch sets which return the excess, the chart and the analysis use. The table shows both.</span>
       </FilterBar>
 
       {summary.isPending ? (

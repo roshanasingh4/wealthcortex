@@ -3,12 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
-import { CalendarClock, FileText, Package, Play, Plus, Repeat, Trash2 } from 'lucide-react';
+import { CalendarClock, FileText, History, Package, Play, Plus, Repeat, Trash2 } from 'lucide-react';
 import { humanize } from '../../lib/format.js';
 import { Badge, Banner, Button, ConfirmDialog, DataTable, Dialog, Field, FormGrid, IconButton, NumberInput, PageHeader, SegmentedControl, Select, StatusBadge, Switch, TextInput, useToast } from '../../ui';
 import { exactTime, relativeTime } from '../admin/relativeTime.js';
 import { coverageParams } from './CoverageOverride.jsx';
-import { allReports, describeFrequency, FORMAT_LABELS, SCHEDULE_ROLES, useCatalogue, WEEKDAY_OPTIONS } from './reportApi.js';
+import { allReports, describeFrequency, FORMAT_LABELS, formatSize, SCHEDULE_ROLES, useCatalogue, WEEKDAY_OPTIONS } from './reportApi.js';
 import './reports.css';
 import { usePermission } from '../../lib/permissions.js';
 
@@ -22,6 +22,45 @@ const OUTPUTS = [
   { value: 'merged', label: 'One PDF' },
   { value: 'per_account', label: 'One PDF per account' },
 ];
+
+/** What a schedule has produced so far: every file and every failed attempt, newest first. */
+export function ScheduleHistory({ schedule, onClose }) {
+  const runs = useQuery({ queryKey: ['reports', 'schedule-runs', schedule.id], queryFn: () => api.get(`/report-schedules/${schedule.id}/runs`) });
+  const totals = runs.data?.totals;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="xl"
+      flush
+      title={`Runs of ${schedule.name}`}
+      description={totals ? `${totals.done} produced, ${totals.failed} failed. The files are in Generated reports.` : 'Every file and every failed attempt, newest first.'}
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      {runs.data?.attempts ? (
+        <Banner tone="warning" title="Trying again">
+          The last attempt failed. It will be tried again {runs.data.next_run_at ? relativeTime(runs.data.next_run_at) : 'shortly'} (attempt {runs.data.attempts + 1}).
+        </Banner>
+      ) : null}
+      <DataTable
+        caption={`Runs of ${schedule.name}`}
+        columns={[
+          { key: 'started_at', label: 'Started', width: 170, render: (row) => <span title={exactTime(row.started_at)}>{relativeTime(row.started_at)}</span> },
+          { key: 'status', label: 'Result', width: 110, render: (row) => (row.status === 'done' ? <Badge tone="positive">Produced</Badge> : row.status === 'failed' ? <Badge tone="negative">Failed</Badge> : <Badge>Running</Badge>) },
+          { key: 'title', label: 'Report' },
+          { key: 'coverage_label', label: 'Coverage', width: 150 },
+          { key: 'file_size', label: 'Size', width: 90, format: (v) => formatSize(v) },
+          { key: 'error', label: 'What went wrong', render: (row) => row.error || '' },
+        ]}
+        rows={runs.data?.rows}
+        loading={runs.isPending}
+        error={runs.error}
+        onRetry={runs.refetch}
+        empty={{ icon: History, title: 'Nothing produced yet', description: 'This schedule has not run so far.' }}
+      />
+    </Dialog>
+  );
+}
 
 function ScheduleDialog({ reports, packs, onClose, onSaved }) {
   const toast = useToast();
@@ -130,6 +169,7 @@ export function Schedules() {
   const canRunDue = usePermission('reports.schedules.runDue');
   const [creating, setCreating] = useState(false);
   const [asking, setAsking] = useState(null);
+  const [history, setHistory] = useState(null);
 
   const schedules = useQuery({ queryKey: ['reports', 'schedules'], queryFn: () => api.get('/report-schedules') });
   const packs = useQuery({ queryKey: ['reports', 'packs'], queryFn: () => api.get('/report-packs') });
@@ -157,6 +197,7 @@ export function Schedules() {
     mutationFn: () => api.post('/report-schedules/run-due'),
     onSuccess: (data) => {
       if (!data.due) toast.info('No schedule is due yet');
+      else if (!data.failed && data.retrying) toast.info(`${data.retrying} ${data.retrying === 1 ? 'schedule' : 'schedules'} failed and will be tried again shortly; ${data.succeeded} ran.`);
       else if (data.failed) toast.error(`${data.succeeded} of ${data.due} due schedules ran; ${data.failed} failed. Open the Jobs screen for the reasons.`);
       else toast.success(`${data.succeeded} due ${data.succeeded === 1 ? 'schedule' : 'schedules'} run`);
       reload();
@@ -212,6 +253,7 @@ export function Schedules() {
               <span className="reports-lastrun" title={row.last_error || exactTime(row.last_run_at)}>
                 {relativeTime(row.last_run_at)}
                 {row.last_status === 'failed' ? <Badge tone="negative">Failed</Badge> : null}
+                {row.last_status === 'retrying' ? <Badge tone="warning">Trying again</Badge> : null}
               </span>
             ) : <span className="reports-quiet">Not run yet</span>),
           },
@@ -230,7 +272,12 @@ export function Schedules() {
         loading={schedules.isPending}
         error={schedules.error}
         onRetry={schedules.refetch}
-        rowActions={canWrite ? (row) => <IconButton size="sm" icon={Trash2} label={`Delete ${row.name}`} onClick={() => setAsking(row)} /> : undefined}
+        rowActions={(row) => (
+          <>
+            <IconButton size="sm" icon={History} label={`Runs of ${row.name}`} onClick={() => setHistory(row)} />
+            {canWrite ? <IconButton size="sm" icon={Trash2} label={`Delete ${row.name}`} onClick={() => setAsking(row)} /> : null}
+          </>
+        )}
         empty={{
           icon: CalendarClock,
           title: 'No report schedules yet',
@@ -246,6 +293,7 @@ export function Schedules() {
           onSaved={() => { setCreating(false); reload(); }}
         />
       ) : null}
+      {history ? <ScheduleHistory schedule={history} onClose={() => setHistory(null)} /> : null}
       <ConfirmDialog
         open={Boolean(asking)}
         title="Delete this report schedule?"

@@ -28,6 +28,17 @@ export async function planBeforeSave(db, data, { existing }) {
   } else data.target_security_id = null;
   if (p.amount !== undefined && p.amount !== null && !(Number(p.amount) > 0)) errors.push({ path: 'amount', message: 'Must be more than zero' });
   if (p.end_date && p.start_date && p.end_date < p.start_date) errors.push({ path: 'end_date', message: 'Cannot be before the start date' });
+  const whole = (v) => /^\d{1,6}$/.test(String(v));
+  if (p.max_installments !== null && p.max_installments !== undefined && p.max_installments !== '') {
+    if (!whole(p.max_installments) || Number(p.max_installments) < 1) errors.push({ path: 'max_installments', message: 'Must be a whole number, 1 or more' });
+    else if (existing && Number(p.max_installments) < Number(existing.installments_done ?? 0)) errors.push({ path: 'max_installments', message: `${existing.installments_done} instalments are already done` });
+  } else if (Object.prototype.hasOwnProperty.call(data, 'max_installments')) data.max_installments = null;
+  if (p.skip_installments !== null && p.skip_installments !== undefined && p.skip_installments !== '') {
+    if (!whole(p.skip_installments) || Number(p.skip_installments) > 120) errors.push({ path: 'skip_installments', message: 'Must be a whole number, at most 120' });
+  } else if (Object.prototype.hasOwnProperty.call(data, 'skip_installments')) data.skip_installments = 0;
+  // Counters are the server's: a caller cannot set what has been done or skipped.
+  delete data.installments_done;
+  delete data.skipped_count;
   if (p.frequency !== 'weekly' && !p.day_of_month && p.start_date) data.day_of_month = Number(p.start_date.slice(8));
   if (errors.length) throw badRequest('Some fields are not valid', errors);
   const changed = !existing || SCHEDULE_FIELDS.some((k) => data[k] !== undefined && String(data[k]) !== String(existing[k]));
@@ -71,7 +82,7 @@ const LABEL = { sip: 'SIP', swp: 'SWP', stp: 'STP' };
  */
 export async function generatePlanOrders(db, date, user = null) {
   const job = await insert(db, 'job_run', { job: 'plan_orders', business_date: date, params: JSON.stringify({ date }), created_by: user?.id ?? null });
-  const summary = { date, plans: 0, orders: 0, completed: 0, failed: [], order_ids: [] };
+  const summary = { date, plans: 0, orders: 0, completed: 0, skipped: 0, failed: [], order_ids: [] };
   const holidays = await loadHolidays(db);
   const due = await many(db, "select * from systematic_plan where status = 'active' and next_run_date is not null and next_run_date <= $1 order by id for update", [date]);
   for (const plan of due) {
@@ -81,11 +92,24 @@ export async function generatePlanOrders(db, date, user = null) {
       swp: [{ ...common, security_id: plan.security_id, side: 'sell', reason: 'REDEEM' }],
       stp: [{ ...common, security_id: plan.security_id, side: 'sell', reason: 'OTHER' }, { ...common, security_id: plan.target_security_id, side: 'buy', reason: 'OTHER' }],
     }[plan.kind];
+    // An instalment the client asked to skip: no orders, the plan moves on and the skip is used up.
+    if (Number(plan.skip_installments) > 0) {
+      const next = nextRunDate(plan, date, holidays);
+      await update(db, 'systematic_plan', plan.id, {
+        skip_installments: Number(plan.skip_installments) - 1, skipped_count: Number(plan.skipped_count) + 1, next_run_date: next, status: next ? 'active' : 'completed', updated_by: user?.id ?? null,
+      });
+      await audit(db, user, 'systematic_plan', plan.id, 'skip_installment', { next_run_date: plan.next_run_date }, { next_run_date: next, date });
+      summary.skipped += 1;
+      if (!next) summary.completed += 1;
+      continue;
+    }
     await db.query('savepoint plan_orders');
     try {
       const created = await createOrders(db, orders, user, { asOf: date });
-      const next = nextRunDate(plan, date, holidays);
-      await update(db, 'systematic_plan', plan.id, { last_run_date: date, next_run_date: next, status: next ? 'active' : 'completed', updated_by: user?.id ?? null });
+      const done = Number(plan.installments_done) + 1;
+      // The plan ends at its end date or after the agreed number of instalments, whichever comes first.
+      const next = plan.max_installments && done >= Number(plan.max_installments) ? null : nextRunDate(plan, date, holidays);
+      await update(db, 'systematic_plan', plan.id, { last_run_date: date, next_run_date: next, installments_done: done, status: next ? 'active' : 'completed', updated_by: user?.id ?? null });
       await db.query('release savepoint plan_orders');
       summary.plans += 1;
       summary.orders += created.length;
@@ -98,6 +122,6 @@ export async function generatePlanOrders(db, date, user = null) {
     }
   }
   await db.query("update job_run set status = 'done', finished_at = now(), summary = $2 where id = $1", [job.id, JSON.stringify(summary)]);
-  await audit(db, user, 'job_run', job.id, 'plan_orders', null, { date, plans: summary.plans, orders: summary.orders, completed: summary.completed, failed: summary.failed.length });
+  await audit(db, user, 'job_run', job.id, 'plan_orders', null, { date, plans: summary.plans, orders: summary.orders, completed: summary.completed, skipped: summary.skipped, failed: summary.failed.length });
   return { job_run_id: job.id, ...summary };
 }

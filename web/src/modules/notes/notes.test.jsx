@@ -5,7 +5,7 @@ import { Providers, mockFetch } from '../../test/helpers.jsx';
 import { getAccountTabs } from '../clients/accountTabs.js';
 import './index.jsx';
 import { NotesPanel } from './NotesPanel.jsx';
-import { Tasks, dueParams } from './Tasks.jsx';
+import { Tasks, describeChange, dueParams } from './Tasks.jsx';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -85,6 +85,71 @@ describe('Tasks page', () => {
     expect(dueParams('week', '2026-02-26')).toEqual({ due_before: '2026-03-05' });
     expect(dueParams('month', '2026-03-12')).toEqual({ due_before: '2026-04-11' });
     expect(dueParams('', '2026-03-12')).toEqual({});
+  });
+});
+
+describe('Tasks page: priority, repeats, links and history', () => {
+  const task = (o) => ({ id: 1, title: 'Review cash forecast', detail: null, due_date: '2099-01-05', status: 'open', assigned_to: 7, assigned_to_name: 'Test operator', entity_kind: 'none', entity_id: null, priority: 'normal', recurrence: 'none', ...o });
+
+  it('shows priority, repetition and what the task is about, and completes every open task shown', async () => {
+    const posted = [];
+    const fetchMock = mockFetch({
+      'GET /api/tasks': {
+        rows: [
+          task({ priority: 'high', recurrence: 'monthly' }),
+          task({ id: 2, title: 'Chase the custodian', entity_kind: 'account', entity_id: 3, entity_label: 'ACC - Account C', link_kind: 'recon_break', link_id: 40, link_run_id: 12, link_label: 'Break on ACC ALPHA' }),
+        ],
+        total: 2, page: 1, pageSize: 200,
+      },
+      'POST /api/tasks/complete': (_url, init) => { posted.push(JSON.parse(init.body)); return { rows: [], completed: 2 }; },
+    });
+    render(<Providers route="/tasks"><Tasks /></Providers>);
+    const user = userEvent.setup();
+    const first = (await screen.findByText('Review cash forecast')).closest('li');
+    expect(within(first).getByText('High priority')).toBeInTheDocument();
+    expect(within(first).getByText('Every month')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Break on ACC ALPHA' })).toHaveAttribute('href', '/reconciliation/12');
+
+    await user.click(screen.getByRole('button', { name: 'Filter by priority' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'High' }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('priority=high'))).toBe(true));
+
+    await user.click(await screen.findByRole('button', { name: 'Complete all 2 shown' }));
+    const confirm = await screen.findByRole('dialog');
+    expect(confirm).toHaveTextContent('A task that repeats is followed by its next one.');
+    await user.click(within(confirm).getByRole('button', { name: 'Complete tasks' }));
+    expect(await screen.findByText('2 tasks completed')).toBeInTheDocument();
+    expect(posted).toEqual([{ ids: [1, 2] }]);
+  });
+
+  it('edits priority and repetition in the task dialog, which also shows the history', async () => {
+    const saved = [];
+    mockFetch({
+      'GET /api/tasks': { rows: [task({})], total: 1, page: 1, pageSize: 200 },
+      'GET /api/tasks/1/history': [
+        { id: 1, at: '2025-05-01T09:00:00Z', action: 'create', user_name: 'Test operator', changes: [] },
+        { id: 2, at: '2025-05-02T09:00:00Z', action: 'update', user_name: 'Second operator', changes: [{ field: 'due_date', from: null, to: '2025-05-12' }, { field: 'detail' }, { field: 'recurrence', from: 'none', to: 'weekly' }] },
+      ],
+      'PUT /api/tasks/1': (_url, init) => { saved.push(JSON.parse(init.body)); return task({}); },
+    });
+    render(<Providers route="/tasks"><Tasks /></Providers>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Review cash forecast' }));
+    const dialog = await screen.findByRole('dialog');
+    const history = await within(dialog).findByRole('list', { name: 'Task history' });
+    expect(within(history).getByText('Created by Test operator')).toBeInTheDocument();
+    expect(within(history).getByText('Changed by Second operator: due date: none to 12 May 2025; detail edited; repeats: does not repeat to every week')).toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText('Priority'), 'high');
+    await user.selectOptions(within(dialog).getByLabelText(/^Repeats/), 'quarterly');
+    expect(within(dialog).getByText('When this task is completed, the next one is added by itself.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save task' }));
+    expect(await screen.findByText('Task saved')).toBeInTheDocument();
+    expect(saved[0]).toMatchObject({ title: 'Review cash forecast', priority: 'high', recurrence: 'quarterly' });
+  });
+
+  it('describes one change in words', () => {
+    expect(describeChange({ field: 'assigned_to', from: 'Test operator', to: 'Second operator' })).toBe('assigned to: Test operator to Second operator');
+    expect(describeChange({ field: 'status', from: 'open', to: 'done' })).toBe('status: open to done');
   });
 });
 

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../lib/api.js';
 import { formatDate, today } from '../../lib/format.js';
-import { Calendar, CalendarX2, Plus } from 'lucide-react';
+import { Calendar, CalendarX2, Flag, Plus, Repeat } from 'lucide-react';
 import { Avatar, Badge, Button, Checkbox, DateInput, TextInput, cx, useToast } from '../../ui';
 import './notes.css';
 
@@ -11,6 +11,20 @@ import './notes.css';
 export function entityLink(kind, id) {
   if (kind === 'account') return `/clients/accounts/${id}`;
   if (kind === 'security') return `/securities/${id}`;
+  return null;
+}
+
+export const PRIORITIES = [{ value: 'high', label: 'High' }, { value: 'normal', label: 'Normal' }, { value: 'low', label: 'Low' }];
+export const RECURRENCES = [
+  { value: 'none', label: 'Does not repeat' }, { value: 'daily', label: 'Every working day' }, { value: 'weekly', label: 'Every week' },
+  { value: 'monthly', label: 'Every month' }, { value: 'quarterly', label: 'Every quarter' }, { value: 'yearly', label: 'Every year' },
+];
+export const recurrenceLabel = (value) => RECURRENCES.find((r) => r.value === value)?.label || '';
+
+/** Where the break or alert a task is about can be opened. */
+export function linkTarget(task) {
+  if (task.link_kind === 'recon_break') return task.link_run_id ? `/reconciliation/${task.link_run_id}` : '/reconciliation';
+  if (task.link_kind === 'alert_event') return '/alerts';
   return null;
 }
 
@@ -94,7 +108,8 @@ export function TaskList({ tasks, showAssignee = false, showEntity = true, onOpe
   const toggle = useMutation({
     mutationFn: (task) => api.post(`/tasks/${task.id}/${task.status === 'done' ? 'reopen' : 'complete'}`),
     onSuccess: (_data, task) => {
-      toast.success(task.status === 'done' ? 'Task reopened' : 'Task completed');
+      const repeats = task.recurrence && task.recurrence !== 'none';
+      toast.success(task.status === 'done' ? 'Task reopened' : repeats ? 'Task completed. The next one has been added' : 'Task completed');
       refresh();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -128,6 +143,9 @@ export function TaskList({ tasks, showAssignee = false, showEntity = true, onOpe
                 {task.detail ? <span className="notes-task__detail">{task.detail}</span> : null}
               </span>
               <span className="notes-task__meta">
+                {task.priority === 'high' && !done ? <Badge tone="negative" icon={Flag}>High priority</Badge> : null}
+                {task.recurrence && task.recurrence !== 'none' ? <Badge tone="neutral" icon={Repeat}>{recurrenceLabel(task.recurrence)}</Badge> : null}
+                {task.link_label ? <Link className="notes-task__entity" to={linkTarget(task)}>{task.link_label}</Link> : null}
                 {showEntity && task.entity_label ? (
                   link ? <Link className="notes-task__entity" to={link}>{task.entity_label}</Link> : <span className="notes-task__entity">{task.entity_label}</span>
                 ) : null}

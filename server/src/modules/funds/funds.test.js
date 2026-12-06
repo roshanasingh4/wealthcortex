@@ -345,7 +345,7 @@ describe('fund reports', () => {
     const reg = await runReport(db, 'fund-unit-holder-register', { fund_id: fund.id, as_of: '2024-06-30' }, user);
     expect(reg.sections[0].totals).toMatchObject({ units: '140000.0000', value: '1497300.00', cost: '1420000.00' });
     const st = await runReport(db, 'fund-investor-statement', { fund_id: fund.id, account_id: i1.id, from: '2024-04-01', to: '2024-06-30' }, user);
-    expect(st.sections.map((s) => s.title)).toEqual(['Capital account', 'Unit transactions', 'Distributions', 'Fees charged']);
+    expect(st.sections.map((s) => s.title)).toEqual(['Capital account', 'Unit transactions', 'Distributions', 'Fees charged', 'Cost and gain', 'Commitment']);
     expect(st.sections[0].rows.at(-1)).toMatchObject({ units: '80000.0000', value: '855600.00' });
     expect(st.notes[0]).toMatch(/Money-weighted return \(XIRR\)/);
     const ledger = await runReport(db, 'fund-investor-ledger', { fund_id: fund.id, from: '2024-04-01', to: '2024-06-30', status: 'allotted' }, user);

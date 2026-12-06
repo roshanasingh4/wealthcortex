@@ -40,3 +40,12 @@ a `FilterBar`.
 - "Save and add another" keeps the account, trade date, broker, family and type.
 - The batch grid checks each row on its own with the preview route, so a sell that depends on
   a buy in the same batch shows as refused until the buy is saved.
+
+- The entry form shows "of which transaction tax (STT) / stamp duty / GST" under Taxes on purchases and
+  sales. Taxes may be left blank: the server adds the three up. The help under the transaction tax says
+  how the chosen account books it.
+- The settle date is never filled in silently. While it is empty the form shows the usual date for the
+  instrument (`GET /transactions/settlement-date`) with a "Use usual date" button.
+- A trade date inside a closed period is flagged on the field before anything is sent.
+- `TransferPage` (`/transactions/transfer`) posts a transfer between two accounts; `UnsettledTrades`
+  (`/transactions/unsettled`) lists trades waiting for their settlement date, for the current coverage.

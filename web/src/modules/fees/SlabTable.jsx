@@ -113,7 +113,7 @@ export function WorkedExample({ template, slabs, valid = true, debounceMs = 500 
   const [basis, setBasis] = useState('50000000');
   const [days, setDays] = useState('91');
   const input = {
-    basis, days: Number(days), slab_mode: template.slab_mode, day_basis: template.day_basis, min_annual: template.min_annual, fixed_annual: template.fixed_annual,
+    basis, days: Number(days), slab_mode: template.slab_mode, day_basis: template.day_basis, min_annual: template.min_annual, max_annual: template.max_annual || null, fixed_annual: template.fixed_annual,
     tax_rate_pct: template.tax_rate_pct, slabs: slabs.filter((s) => s.component === 'management').map(({ component, asset_class_id, from_value, to_value, rate_pct }) => ({ component, asset_class_id, from_value, to_value, rate_pct })),
   };
   const local = valid ? workedExample(input) : null;
@@ -144,6 +144,7 @@ export function WorkedExample({ template, slabs, valid = true, debounceMs = 500 
           <dl className="fees-example__parts">
             <div><dt>Slab fee</dt><dd>{formatMoney(local.fee)}</dd></div>
             {local.top_up !== '0.00' ? <div><dt>Top-up to the minimum</dt><dd>{formatMoney(local.top_up)}</dd></div> : null}
+            {local.reduction !== '0.00' ? <div><dt>Reduction to the maximum</dt><dd>{formatMoney(`-${local.reduction}`)}</dd></div> : null}
             {local.fixed !== '0.00' ? <div><dt>Fixed charge</dt><dd>{formatMoney(local.fixed)}</dd></div> : null}
             <div><dt>GST</dt><dd>{formatMoney(local.tax)}</dd></div>
             <div className="fees-example__total"><dt>Total</dt><dd>{formatMoney(local.total)}</dd></div>

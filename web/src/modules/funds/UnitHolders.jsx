@@ -31,15 +31,21 @@ export function UnitHolders({ fund }) {
           { key: 'investor_code', label: 'Investor', render: (row) => <Investor code={row.investor_code} to={`/clients/accounts/${row.investor_account_id}?tab=units`} /> },
           { key: 'investor_name', label: 'Name' },
           ...(fund.classes_enabled ? [{ key: 'class_code', label: 'Class', mono: true }] : []),
-          { key: 'units', label: 'Units', align: 'right', format: (v) => formatUnits(v) },
+          { key: 'units', label: 'Units', align: 'right', format: (v) => formatUnits(v, fund.unit_precision) },
           { key: 'cost', label: 'Cost', format: 'money' },
           { key: 'nav_per_unit', label: 'NAV per unit', align: 'right', format: (v) => formatNav(v) },
           { key: 'value', label: 'Value', format: 'money' },
           { key: 'gain', label: 'Gain', format: 'money', signed: true },
           { key: 'pct_of_fund', label: '% of fund', format: 'pct' },
+          // Commitment columns only for a fund that calls money against commitments.
+          ...(r?.has_commitments ? [
+            { key: 'committed', label: 'Committed', format: 'money' },
+            { key: 'called', label: 'Drawn (called)', format: 'money' },
+            { key: 'undrawn', label: 'Undrawn', format: 'money' },
+          ] : []),
         ]}
         rows={r?.rows}
-        totals={r?.rows.length ? { investor_code: 'Total', units: r.totals.units, cost: r.totals.cost, value: r.totals.value, gain: r.totals.gain, pct_of_fund: r.totals.pct_of_fund } : undefined}
+        totals={r?.rows.length ? { investor_code: 'Total', units: r.totals.units, cost: r.totals.cost, value: r.totals.value, gain: r.totals.gain, pct_of_fund: r.totals.pct_of_fund, ...(r.commitment_totals ?? {}) } : undefined}
         loading={register.isPending}
         error={register.error}
         onRetry={register.refetch}

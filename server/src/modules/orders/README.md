@@ -118,7 +118,8 @@ transaction is rejected the whole post rolls back.
 `systematic_plan`: `account_id`, `kind` (`sip | swp | stp`), `security_id`, `target_security_id` (stp),
 `amount`, `frequency` (`monthly | quarterly | weekly`), `day_of_month`, `start_date`, `end_date`, `status`
 (`active | paused | completed`), `next_run_date`, `last_run_date`. CRUD is the resource `systematic-plans`;
-saving works out `next_run_date`. Both securities must be funds.
+saving works out `next_run_date`. Both securities must be funds. Wherever a plan is referred to by
+name (lookups, the audit trail) it reads `SIP, <account code>, <fund name>`, not a stored code and a row number.
 
 ```js
 generatePlanOrders(db, date, user = null)

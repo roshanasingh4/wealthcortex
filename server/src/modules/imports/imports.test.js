@@ -38,7 +38,7 @@ describe('templates', () => {
       'custodian_transactions', 'dividends_interest', 'family_groups', 'opening_cash', 'opening_holdings', 'owners', 'prices', 'securities', 'transactions',
     ]);
     expect(byCode.prices).toMatchObject({ name: 'Prices and NAVs', target: 'price', requires_approval: false, postable: true, available: true });
-    expect(byCode.prices.columns.map((c) => [c.key, c.required])).toEqual([['security', true], ['date', true], ['close', true], ['source', false]]);
+    expect(byCode.prices.columns.map((c) => [c.key, c.required])).toEqual([['security', true], ['date', true], ['close', true], ['settle', false], ['source', false]]);
     expect(byCode.transactions.requires_approval).toBe(true);
     expect(byCode.accounts.requires_approval).toBe(true);
     expect(byCode.custodian_holdings).toMatchObject({ target: 'statement', postable: false, requires_approval: false });
@@ -47,7 +47,7 @@ describe('templates', () => {
     expect(byCode.corporate_actions.available ? byCode.corporate_actions.unavailable_reason : 'x').toBe(byCode.corporate_actions.available ? null : 'x');
     // The table mirrors the handlers.
     const stored = await query("select columns from import_template where code = 'prices'");
-    expect(stored.rows[0].columns.map((c) => c.key)).toEqual(['security', 'date', 'close', 'source']);
+    expect(stored.rows[0].columns.map((c) => c.key)).toEqual(['security', 'date', 'close', 'settle', 'source']);
   });
 
   it('gives a sample file built from the column examples', async () => {
@@ -55,7 +55,7 @@ describe('templates', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/text\/csv/);
     expect(res.headers['content-disposition']).toContain('prices-sample.csv');
-    expect(res.text).toBe('Security code or ISIN,Date,Close,Source\nALPHAIND,2025-04-15,251.40,exchange\n');
+    expect(res.text).toBe('Security code or ISIN,Date,Close,Settlement price,Source\nALPHAIND,2025-04-15,251.40,,exchange\n');
     expect((await viewer.get('/api/imports/templates/nope/sample.csv')).status).toBe(404);
   });
 });

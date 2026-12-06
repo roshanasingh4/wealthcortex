@@ -6,10 +6,12 @@ import { resolveAccounts, scopeLabel } from '../../lib/coverage.js';
 import { addDays, isDate, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
 import { getPrices } from '../securities/prices.js';
-import { termThresholds } from '../transactions/service.js';
+import { holdingRule, longTermOn } from '../transactions/engine.js';
+import { HOLDING_COLS, termThresholds } from '../transactions/service.js';
 import { valuationAsOf } from '../valuation/service.js';
 import { isDue, loadHolidays } from './calendar.js';
 import { evaluateCondition, normalizeCondition } from './conditions.js';
+import { escalateAlerts, queueDigests, queueImmediate } from './delivery.js';
 
 const sumOf = (rows, key) => rows.reduce((s, r) => s.plus(D(r[key])), ZERO);
 
@@ -135,11 +137,12 @@ async function accountSubjects(db, rule, date, accounts, cache) {
     const thresholds = await termThresholds(db);
     const rows = await many(db, `
       select l.account_id, l.security_id, s.name as security_name, l.acquired_date, l.quantity_remaining as quantity,
-        coalesce(ss.equity_oriented, false) as equity_oriented
+        ${HOLDING_COLS}
       from tax_lot l join security s on s.id = l.security_id left join security_subtype ss on ss.id = s.security_subtype_id
       where l.account_id = any($1) and l.side = 'long' and l.quantity_remaining > 0 and l.open_date <= $2
       order by l.account_id, s.name, l.acquired_date`, [ids, date]);
-    for (const r of rows) push(lots, r.account_id, { ...r, long_term_days: r.equity_oriented ? thresholds.equity : thresholds.other });
+    // long_term_on: the first date the lot is long term (null when its kind of security never is), by the shared rule.
+    for (const r of rows) push(lots, r.account_id, { ...r, long_term_on: longTermOn(r.acquired_date, holdingRule(r, thresholds)) });
   }
   return accounts.map((a) => ({
     account_id: a.id, label: label(a), status: a.status, inception_date: a.inception_date, kyc_status: a.kyc_status,
@@ -179,10 +182,16 @@ export function emailFor(rule, date, message) {
   };
 }
 
-/** Store what a rule fired. Returns { created, existing }. */
+/**
+ * Store what a rule fired. Returns { created, existing, suppressed, events }: `suppressed` counts what the rule's
+ * quiet period held back, `events` are the rows created ({ id, account_id, message }).
+ */
 async function storeEvents(db, rule, date, fired, user) {
   let created = 0;
   let existing = 0;
+  let suppressed = 0;
+  const events = [];
+  const quiet = Number(rule.cooldown_days) || 0;
   for (const f of fired) {
     if (rule.keep_open) {
       const open = await one(db, `
@@ -193,6 +202,14 @@ async function storeEvents(db, rule, date, fired, user) {
         returning id`, [rule.id, f.account_id, f.security_id, date, f.value]);
       if (open) { existing += 1; continue; }
     }
+    // Quiet period: the same account and security was raised less than `cooldown_days` days ago, whatever became of it.
+    if (quiet > 0) {
+      const recent = await one(db, `
+        select id from alert_event where alert_rule_id = $1 and coalesce(account_id, 0) = coalesce($2::bigint, 0)
+          and coalesce(security_id, 0) = coalesce($3::bigint, 0) and triggered_on < $4::date and triggered_on > $4::date - $5::int limit 1`,
+      [rule.id, f.account_id, f.security_id, date, quiet]);
+      if (recent) { suppressed += 1; continue; }
+    }
     const mail = emailFor(rule, date, f.message);
     const row = await one(db, `
       insert into alert_event (alert_rule_id, account_id, security_id, triggered_on, last_seen_on, value, threshold, message,
@@ -201,9 +218,12 @@ async function storeEvents(db, rule, date, fired, user) {
       on conflict (alert_rule_id, coalesce(account_id, 0), coalesce(security_id, 0), triggered_on) do nothing
       returning id`,
     [rule.id, f.account_id, f.security_id, date, f.value, f.threshold, f.message, mail.notify_email, mail.email_subject, mail.email_body, user?.id ?? null]);
-    if (row) created += 1; else existing += 1;
+    if (row) {
+      created += 1;
+      events.push({ id: row.id, account_id: f.account_id, message: f.message });
+    } else existing += 1;
   }
-  return { created, existing };
+  return { created, existing, suppressed, events };
 }
 
 /**
@@ -218,8 +238,12 @@ async function storeEvents(db, rule, date, fired, user) {
  * @param date  business date 'YYYY-MM-DD' (defaults to the firm's processing date, then today)
  * @param user  who is running it (stored on the job and the events); may be null
  * @param opts  { ruleIds?: number[], force?: boolean }
+ * After the rules it queues the e-mail summaries of the day and escalates alerts nobody acknowledged in time
+ * (see delivery.js). A rule's `cooldown_days` holds back a repeat for the same account and security.
+ *
  * @returns { job_run_id, date, rules_evaluated, rules_skipped, rules_failed, events_created, events_existing,
- *            rules: [{ id, name, due, fired, created, existing, error? }] }
+ *            events_suppressed, escalated, mail_queued, mail_withheld,
+ *            rules: [{ id, name, due, fired, created, existing, suppressed, error? }] }
  */
 export async function evaluateAlerts(db, date, user = null, { ruleIds = null, force = false } = {}) {
   let runDate = date;
@@ -232,18 +256,22 @@ export async function evaluateAlerts(db, date, user = null, { ruleIds = null, fo
     const rules = await many(db, `select * from alert_rule where active and ($1::bigint[] is null or id = any($1)) order by id`, [ruleIds]);
     const holidays = await loadHolidays(db, addDays(runDate, -40), addDays(runDate, 7));
     const cache = newCache();
-    const summary = { date: runDate, rules_evaluated: 0, rules_skipped: 0, rules_failed: 0, events_created: 0, events_existing: 0, rules: [] };
+    const summary = { date: runDate, rules_evaluated: 0, rules_skipped: 0, rules_failed: 0, events_created: 0, events_existing: 0, events_suppressed: 0, escalated: 0, mail_queued: 0, mail_withheld: 0, rules: [] };
     for (const rule of rules) {
       const due = force || isDue(rule.frequency, runDate, holidays);
       if (!due) {
         summary.rules_skipped += 1;
-        summary.rules.push({ id: rule.id, name: rule.name, due: false, fired: 0, created: 0, existing: 0 });
+        summary.rules.push({ id: rule.id, name: rule.name, due: false, fired: 0, created: 0, existing: 0, suppressed: 0 });
         continue;
       }
       try {
         // Rules run on their whole coverage: who presses the button must not change what is monitored.
         const fired = await evaluateRule(db, rule, runDate, { cache });
-        const stored = await storeEvents(db, rule, runDate, fired, user);
+        const { events, ...stored } = await storeEvents(db, rule, runDate, fired, user);
+        const mail = await queueImmediate(db, rule, events, runDate);
+        summary.events_suppressed += stored.suppressed;
+        summary.mail_queued += mail.queued;
+        summary.mail_withheld += mail.withheld;
         await db.query('update alert_rule set last_evaluated_on = $2 where id = $1', [rule.id, runDate]);
         summary.rules_evaluated += 1;
         summary.events_created += stored.created;
@@ -252,9 +280,15 @@ export async function evaluateAlerts(db, date, user = null, { ruleIds = null, fo
       } catch (err) {
         if (!err.status) throw err; // only a rule that is itself invalid is skipped; a database failure stops the run
         summary.rules_failed += 1;
-        summary.rules.push({ id: rule.id, name: rule.name, due: true, fired: 0, created: 0, existing: 0, error: err.message });
+        summary.rules.push({ id: rule.id, name: rule.name, due: true, fired: 0, created: 0, existing: 0, suppressed: 0, error: err.message });
       }
     }
+    // After the rules: the day's summaries, then alerts nobody acknowledged in time.
+    const digests = await queueDigests(db, runDate);
+    const escalation = await escalateAlerts(db, runDate, user);
+    summary.mail_queued += digests.queued + escalation.queued;
+    summary.mail_withheld += digests.withheld;
+    summary.escalated = escalation.escalated;
     await db.query("update job_run set status = 'done', finished_at = now(), summary = $2, updated_at = now() where id = $1", [job.id, JSON.stringify(summary)]);
     return { job_run_id: job.id, ...summary };
   } catch (err) {

@@ -176,3 +176,23 @@ WC_TEST_DB=wealthcortex_test_ca WC_ONLY_MODULES=org,admin,clients,securities,tra
   `corporate_action_name_change` and `..._reversed`.
 - **Races.** Applying takes a row lock per account, so two requests cannot post twice. Reversing a name change
   locks the action row and marks it reversed in the same transaction that restores the security.
+
+## Tax deducted by residency and threshold (migration 105)
+
+Two optional fields on `dividend`, `fund_dividend` and `coupon` (refused on other kinds):
+
+- `tds_rate_non_resident`: the rate for accounts whose `residency` is not `resident`, applied whatever the
+  amount. Empty = non-residents are treated like everyone else.
+- `tds_threshold`: a resident account whose gross amount on this action is **at or below** it has nothing
+  deducted; above it, `tds_rate` applies to the whole amount. It needs `tds_rate`. The threshold is per
+  action, not per financial year.
+
+`tdsRateFor(ca, account, gross)` in `plan.js` is the rule; `planCorporateAction` takes `ctx.account`
+(`{ residency }`, a resident when absent). A plan spared by the threshold says so in `notes`. The entitlement
+preview and the application use the same rule, account by account.
+
+Example: 12.50 a share, 10%, threshold 5,000, non-residents 20%. 400 shares: 5,000.00, no tax. 401 shares:
+5,012.50, tax 501.25. A non-resident with 10 shares: 125.00, tax 25.00.
+
+A name change now also records the replaced code, ISIN and name as former identifiers of the security (see
+the securities README), and its reversal removes them.

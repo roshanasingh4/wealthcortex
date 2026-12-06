@@ -2,6 +2,7 @@
 
 import { many, one } from '../../db.js';
 import { publicUser } from '../../auth.js';
+import { getParam } from '../../lib/params.js';
 import { generatePackRuns, generateRun, publicError } from './store.js';
 import { processingDate } from './runner.js';
 
@@ -14,6 +15,23 @@ class ScheduleError extends Error {}
 /** Schedules fire at this hour (UTC) on the days they are due: 01:00 UTC is early morning in India. */
 export const RUN_HOUR_UTC = 1;
 const QUARTER_MONTHS = [0, 3, 6, 9];
+
+/**
+ * What to do with a schedule after a failed attempt (pure).
+ * Only an unexpected failure is worth trying again: a refusal of ours (a parameter that is no longer valid, a report
+ * the owner may no longer run, an inactive owner) fails the same way every time.
+ * @param failure { expected: boolean } - expected = one of our own refusals
+ * @param attempts failed attempts already made in this cycle
+ * @param policy { retries, minutes }
+ * @returns { retry: boolean, at: Date | null } - when to try again; never later than the schedule's regular next run
+ */
+export function retryPlan(failure, attempts, policy, now, regularNext) {
+  const retries = Math.max(0, Math.min(10, Number(policy?.retries) || 0));
+  const minutes = Math.max(1, Math.min(1440, Number(policy?.minutes) || 30));
+  if (failure?.expected || attempts >= retries) return { retry: false, at: null };
+  const at = new Date(now.getTime() + minutes * 60000);
+  return at < regularNext ? { retry: true, at } : { retry: false, at: null };
+}
 
 const lastDayOfMonth = (d) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
 
@@ -58,7 +76,9 @@ export function nextRunAt(schedule, after = new Date()) {
  * access rules as they are now decide which reports may run and which accounts they cover (a report the owner
  * may no longer run fails; an owner cut down to some clients gets those clients only).
  * Each schedule is claimed (its next_run_at moved on) before it runs, so two runners never produce it twice.
- * @returns { job_run_id, due, succeeded, failed, runs: [{ schedule_id, name, status, run_ids, error }] }
+ * A run that fails unexpectedly is tried again after `report_schedule_retry_minutes`, up to `report_schedule_retries`
+ * times (status 'retrying'); see retryPlan.
+ * @returns { job_run_id, due, succeeded, failed, retrying, runs: [{ schedule_id, name, status, run_ids, error, attempt, retry_at }] }
  */
 export async function runDueSchedules(db, now = new Date(), user = null) {
   const due = await many(db, `
@@ -67,12 +87,14 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
     insert into job_run (job, business_date, params, status, created_by) values ('report_schedules', $1, $2, 'running', $3) returning id`,
   [await processingDate(db), JSON.stringify({ as_of: now.toISOString() }), user?.id ?? null]);
   const runs = [];
+  const policy = { retries: await getParam(db, 'report_schedule_retries', 2), minutes: await getParam(db, 'report_schedule_retry_minutes', 30) };
   try {
     for (const s of due) {
       const next = nextRunAt(s, now);
       const claimed = await one(db, 'update report_schedule set next_run_at = $2 where id = $1 and active and (next_run_at is null or next_run_at <= $3) returning id', [s.id, next, now]);
       if (!claimed) continue; // another runner took it, or it was paused or deleted a moment ago
-      const entry = { schedule_id: s.id, name: s.name, status: 'done', run_ids: [], error: null };
+      const entry = { schedule_id: s.id, name: s.name, status: 'done', run_ids: [], error: null, attempt: (s.attempts ?? 0) + 1, retry_at: null };
+      let plan = { retry: false, at: null };
       try {
         const owner = s.run_as ? await one(db, 'select * from app_user where id = $1 and active', [s.run_as]) : null;
         if (!owner) throw new ScheduleError('The user this schedule runs as no longer exists or is inactive');
@@ -87,13 +109,21 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
       } catch (err) {
         entry.status = 'failed';
         entry.error = err instanceof ScheduleError ? err.message : publicError(err);
-        if (!(err instanceof ScheduleError) && !err?.status) console.error(`report schedule ${s.id}: ${err?.stack || err}`);
+        const expected = err instanceof ScheduleError || (Number(err?.status) >= 400 && Number(err?.status) < 500);
+        if (!expected) console.error(`report schedule ${s.id}: ${err?.stack || err}`);
+        plan = retryPlan({ expected }, s.attempts ?? 0, policy, now, next);
+        if (plan.retry) {
+          entry.status = 'retrying';
+          entry.retry_at = plan.at.toISOString();
+        }
       }
-      await db.query('update report_schedule set last_run_at = $2, last_status = $3, last_error = $4, updated_at = now() where id = $1',
-        [s.id, now, entry.status, entry.error]);
+      // A retry brings the next run forward; anything else leaves it on the regular date set when the schedule was claimed.
+      await db.query(`update report_schedule set last_run_at = $2, last_status = $3, last_error = $4, attempts = $5,
+        next_run_at = case when $6::timestamptz is not null and active then $6 else next_run_at end, updated_at = now() where id = $1`,
+      [s.id, now, entry.status, entry.error, plan.retry ? (s.attempts ?? 0) + 1 : 0, plan.at]);
       runs.push(entry);
     }
-    const summary = { due: runs.length, succeeded: runs.filter((r) => r.status === 'done').length, failed: runs.filter((r) => r.status === 'failed').length, runs };
+    const summary = { due: runs.length, succeeded: runs.filter((r) => r.status === 'done').length, failed: runs.filter((r) => r.status === 'failed').length, retrying: runs.filter((r) => r.status === 'retrying').length, runs };
     await db.query("update job_run set status = 'done', finished_at = now(), summary = $2, updated_at = now() where id = $1", [job.id, JSON.stringify(summary)]);
     return { job_run_id: job.id, ...summary };
   } catch (err) {

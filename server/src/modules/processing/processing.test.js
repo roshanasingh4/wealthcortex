@@ -10,7 +10,7 @@ import { accountValue } from '../valuation/service.js';
 import { accrueDividends, accrueInterest } from './accruals.js';
 import { businessDays, periodStart, processingStatus, runDay, runStep, STEP_NAMES } from './service.js';
 
-const OPTIONAL_STEPS = ['generate_plan_orders', 'accrue_fees', 'compute_performance', 'review_constraints', 'evaluate_alerts'];
+const OPTIONAL_STEPS = ['expire_orders', 'generate_plan_orders', 'accrue_fees', 'compute_performance', 'review_constraints', 'evaluate_alerts'];
 
 let admin; let viewer;
 const user = () => admin.user;
@@ -144,7 +144,7 @@ describe('a day of processing', () => {
     expect(out.status).toBe('done');
     expect(out.steps.map((s) => s.step)).toEqual(STEP_NAMES);
     expect(STEP_NAMES).toEqual([
-      'apply_due_corporate_actions', 'accrue_income', 'debt_maturities', 'expire_derivatives', 'generate_plan_orders',
+      'apply_due_corporate_actions', 'accrue_income', 'debt_maturities', 'expire_derivatives', 'expire_kyc', 'expire_orders', 'generate_plan_orders',
       'verify_prices', 'accrue_fees', 'value_portfolios', 'compute_performance', 'review_constraints', 'evaluate_alerts', 'advance_processing_date',
     ]);
     // Steps of this module always run. Those that belong to other modules run when that module is installed and are
@@ -196,7 +196,7 @@ describe('a day of processing', () => {
     expect(res.body).toMatchObject({ date: '2025-04-01', status: 'done', is_business_day: true, processing_date: '2025-04-01', next_date: '2025-04-02', running: false });
     expect(res.body.steps.map((s) => [s.step, s.phase])).toEqual([
       ['apply_due_corporate_actions', 'start_of_day'], ['accrue_income', 'start_of_day'], ['debt_maturities', 'start_of_day'],
-      ['expire_derivatives', 'start_of_day'], ['generate_plan_orders', 'start_of_day'], ['verify_prices', 'end_of_day'], ['accrue_fees', 'end_of_day'],
+      ['expire_derivatives', 'start_of_day'], ['expire_kyc', 'start_of_day'], ['expire_orders', 'start_of_day'], ['generate_plan_orders', 'start_of_day'], ['verify_prices', 'end_of_day'], ['accrue_fees', 'end_of_day'],
       ['value_portfolios', 'end_of_day'], ['compute_performance', 'end_of_day'], ['review_constraints', 'end_of_day'], ['evaluate_alerts', 'end_of_day'],
       ['advance_processing_date', 'end_of_day'],
     ]);
@@ -340,6 +340,29 @@ describe('a day of processing', () => {
     expect(none.summary.note).toMatch(/not installed/);
   });
 
+  it('marks KYC that lapsed before the business date as expired, once, and leaves valid KYC alone', async () => {
+    const lapsed = await fundedAccount();
+    const valid = await fundedAccount();
+    await query("update account set kyc_status = 'verified', kyc_valid_until = '2025-04-07' where id = $1", [lapsed.id]);
+    await query("update account set kyc_status = 'verified', kyc_valid_until = '2025-04-08' where id = $1", [valid.id]);
+    const out = await runStep(pool, '2025-04-08', 'expire_kyc', user());
+    expect(out).toMatchObject({ status: 'done', summary: { expired: 1, text: 'KYC marked expired for 1 account. Renew it before taking new investments' } });
+    expect(out.summary.warnings).toEqual([{ account_id: lapsed.id, account_code: lapsed.code, reason: 'KYC was valid until 2025-04-07' }]);
+    const status = async (id) => (await query('select kyc_status from account where id = $1', [id])).rows[0].kyc_status;
+    expect([await status(lapsed.id), await status(valid.id)]).toEqual(['expired', 'verified']);
+    expect((await query("select count(*)::int as n from audit_log where entity = 'account' and entity_id = $1 and action = 'kyc_expire'", [lapsed.id])).rows[0].n).toBe(1);
+    const again = await runStep(pool, '2025-04-08', 'expire_kyc', user());
+    expect(again).toMatchObject({ status: 'done', summary: { expired: 0, text: 'No KYC lapsed' } });
+    expect((await query("select count(*)::int as n from audit_log where entity = 'account' and entity_id = $1 and action = 'kyc_expire'", [lapsed.id])).rows[0].n).toBe(1);
+  });
+
+  it('cancels orders past their validity date through the orders module', async () => {
+    const calls = [];
+    const out = await runStep(pool, '2025-04-08', 'expire_orders', user(), { expireOrders: async (tx, date) => { calls.push(date); return { expired: 2, order_ids: [4, 5] }; } });
+    expect(out).toMatchObject({ status: 'done', summary: { expired: 2, order_ids: [4, 5], text: '2 orders past their validity date cancelled' } });
+    expect(calls).toEqual(['2025-04-08']);
+  });
+
   it('runs the other modules\' steps through their functions and skips each one when its module is absent', async () => {
     const date = '2025-04-08';
     const calls = [];
@@ -368,13 +391,14 @@ describe('a day of processing', () => {
     expect(calls[3][1][1]).toBe(date);
 
     // Absent: skipped with a note that names the module, and the day still completes.
-    const absent = { generatePlanOrders: null, accrueFees: null, performanceBatch: null, reviewAll: null, evaluateAlerts: null };
+    const absent = { expireOrders: null, generatePlanOrders: null, accrueFees: null, performanceBatch: null, reviewAll: null, evaluateAlerts: null };
     const day = await runDay(pool, date, user(), absent);
     expect(day.status).toBe('done');
     expect(Object.fromEntries(OPTIONAL_STEPS.map((step) => [step, stepOf(day, step).status]))).toEqual({
-      generate_plan_orders: 'skipped', accrue_fees: 'skipped', compute_performance: 'skipped', review_constraints: 'skipped', evaluate_alerts: 'skipped',
+      expire_orders: 'skipped', generate_plan_orders: 'skipped', accrue_fees: 'skipped', compute_performance: 'skipped', review_constraints: 'skipped', evaluate_alerts: 'skipped',
     });
     expect(OPTIONAL_STEPS.map((step) => stepOf(day, step).summary.text)).toEqual([
+      'The orders module is not installed, so no orders were checked for validity',
       'The orders module is not installed, so no plan orders were created', 'The fees module is not installed, so no fees were accrued',
       'The performance module is not installed, so no returns were computed', 'The constraints module is not installed, so no constraints were reviewed',
       'The alerts module is not installed, so no alert rules were evaluated',

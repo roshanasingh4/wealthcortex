@@ -71,6 +71,8 @@ const resource = {
     dec('cost_split_pct', 'Cost moved to the new security, percent'),
     { name: 'taxable', label: 'Taxable', type: 'boolean', default: true, list: false },
     dec('tds_rate', 'Tax deducted at source, percent'),
+    dec('tds_rate_non_resident', 'Tax deducted for non-resident accounts, percent', { list: false, help: 'Leave empty to use the same rate for everyone' }),
+    dec('tds_threshold', 'No tax deducted up to (amount per account)', { list: false, help: 'Resident accounts whose amount on this action is at or below this are paid in full' }),
     { name: 'fraction_handling', label: 'Fractions', type: 'select', default: 'drop', list: false, options: [{ value: 'drop', label: 'Dropped' }, { value: 'cash', label: 'Paid in cash' }] },
     dec('fraction_rate', 'Fraction price'),
     { name: 'payout_option', label: 'Fund dividend option', type: 'select', list: false, options: [{ value: 'payout', label: 'Paid out' }, { value: 'reinvest', label: 'Reinvested' }] },

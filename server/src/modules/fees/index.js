@@ -11,6 +11,7 @@ import { downloadHeaders } from '../../lib/safeCell.js';
 import { secondApprovalRequired, submitAction } from '../../lib/secondApproval.js';
 import { CREDIT_NOTE, registerFeeActions, RUN_CANCEL } from './actions.js';
 import { workedExample } from './example.js';
+import { addExclusion, addHoliday, listExclusions, listHolidays, removeExclusion, removeHoliday } from './exceptions.js';
 import { invoicePdf } from './pdf.js';
 import { registerFeeReports } from './reports.js';
 import {
@@ -24,6 +25,7 @@ import {
 export * from './calc.js';
 export * from './service.js';
 export * from './templates.js';
+export * from './exceptions.js';
 export { invoicePdf } from './pdf.js';
 export { workedExample } from './example.js';
 
@@ -165,6 +167,32 @@ export default {
     }));
     router.delete('/fees/assignments/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
       await withTx((tx) => removeAssignment(tx, idOf(req), req.user));
+      res.status(204).end();
+    }));
+
+    // ---- fee holidays and holdings left out of the fee basis (per account) ----
+    router.get('/fees/holidays', asyncHandler(async (req, res) => {
+      const rows = await listHolidays(req.db, await accountsFromRequest(req.db, req), { account_id: Number(req.query.account_id) || null });
+      res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
+    }));
+    router.post('/fees/holidays', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const { account_id, date_from, date_to, reason } = req.body ?? {};
+      res.status(201).json(await withTx((tx) => addHoliday(tx, { account_id, date_from, date_to, reason }, req.user)));
+    }));
+    router.delete('/fees/holidays/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      await withTx((tx) => removeHoliday(tx, idOf(req), req.user));
+      res.status(204).end();
+    }));
+    router.get('/fees/basis-exclusions', asyncHandler(async (req, res) => {
+      const rows = await listExclusions(req.db, await accountsFromRequest(req.db, req), { account_id: Number(req.query.account_id) || null });
+      res.json({ rows, total: rows.length, page: 1, pageSize: rows.length });
+    }));
+    router.post('/fees/basis-exclusions', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const { account_id, security_id, valid_from, valid_to, reason } = req.body ?? {};
+      res.status(201).json(await withTx((tx) => addExclusion(tx, { account_id, security_id, valid_from, valid_to, reason }, req.user)));
+    }));
+    router.delete('/fees/basis-exclusions/:id', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      await withTx((tx) => removeExclusion(tx, idOf(req), req.user));
       res.status(204).end();
     }));
 

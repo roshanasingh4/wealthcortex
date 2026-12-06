@@ -117,7 +117,8 @@ export function Approvals() {
     return (
       <>
         {header}
-        {requests.rows.length || requests.error ? <div className="admin-approvals"><ActionRequests requests={requests} /></div> : null}
+        {/* Always mounted: it keeps the list of what stopped an approval after the request itself has closed. */}
+        <div className="admin-approvals"><ActionRequests requests={requests} /></div>
         {requests.rows.length ? null : <EmptyState icon={CircleCheck} title="Nothing is waiting for approval" description="When someone adds or edits a record that needs a second person, it appears here until a checker approves or rejects it." />}
       </>
     );

@@ -79,8 +79,9 @@ export async function listModels(db, rawFilters = {}, vis = null) {
 
 const LINE_SQL = `
   select l.*, s.code as security_code, s.name as security_name, st.family as security_family, s.lot_size, s.sector as security_sector,
-    coalesce(lac.name, sac.name) as asset_class, coalesce(l.asset_class_id, sac.id) as class_id
-  from model_line l left join security s on s.id = l.security_id left join security_type st on st.id = s.security_type_id
+    coalesce(lac.name, sac.name) as asset_class, coalesce(l.asset_class_id, sac.id) as class_id,
+    sub.code as substitute_security_code, sub.name as substitute_security_name
+  from model_line l left join security s on s.id = l.security_id left join security sub on sub.id = l.substitute_security_id left join security_type st on st.id = s.security_type_id
   left join asset_class sac on sac.id = st.asset_class_id left join asset_class lac on lac.id = l.asset_class_id`;
 
 /** Lines of some versions, each with security and asset class names. Map(version_id -> lines). */
@@ -112,6 +113,8 @@ function cleanLine(raw) {
   return {
     line_kind: kind, security_id: kind === 'security' ? Number(l.security_id) || null : null, asset_class_id: kind === 'asset_class' ? Number(l.asset_class_id) || null : null,
     sector: kind === 'sector' ? String(l.sector ?? '').trim() : null, weight_pct: num(l.weight_pct), min_pct: num(l.min_pct), max_pct: num(l.max_pct),
+    // The security to buy instead when an account may not buy this one. Only a security line can have one.
+    substitute_security_id: kind === 'security' ? Number(l.substitute_security_id) || null : null,
   };
 }
 
@@ -151,11 +154,19 @@ async function validateModel(db, payload, existing) {
     const lines = (v?.lines || []).map(cleanLine);
     errors.push(...validateLines(lines, m.kind, `versions.${i}.lines`));
     lines.forEach((l) => l.security_id && securityIds.add(l.security_id));
+    const inVersion = new Set(lines.map((l) => l.security_id).filter(Boolean));
+    lines.forEach((l, j) => {
+      if (!l.substitute_security_id) return;
+      securityIds.add(l.substitute_security_id);
+      if (l.substitute_security_id === l.security_id) errors.push({ path: `versions.${i}.lines.${j}.substitute_security_id`, message: 'Must be a different security' });
+      else if (inVersion.has(l.substitute_security_id)) errors.push({ path: `versions.${i}.lines.${j}.substitute_security_id`, message: 'Already a line of this version; choose a security outside the model' });
+    });
   });
   if (securityIds.size) {
     const found = new Set((await many(db, 'select id from security where id = any($1)', [[...securityIds]])).map((r) => r.id));
     (versions || []).forEach((v, i) => (Array.isArray(v?.lines) ? v.lines : []).forEach((l, j) => {
       if (l?.security_id && !found.has(Number(l.security_id))) errors.push({ path: `versions.${i}.lines.${j}.security_id`, message: 'Unknown security' });
+      if (l?.substitute_security_id && !found.has(Number(l.substitute_security_id))) errors.push({ path: `versions.${i}.lines.${j}.substitute_security_id`, message: 'Unknown security' });
     }));
   }
   if (errors.length) {
@@ -216,7 +227,7 @@ export async function cloneVersion(db, modelId, versionId, { effective_date, not
   if (await one(db, 'select id from model_version where model_id = $1 and effective_date = $2', [modelId, effective_date])) {
     throw badRequest('This model already has a version on that date', [{ path: 'effective_date', message: 'Another version has this date' }]);
   }
-  const lines = await many(db, 'select line_kind, security_id, asset_class_id, sector, weight_pct, min_pct, max_pct from model_line where model_version_id = $1 order by id', [versionId]);
+  const lines = await many(db, 'select line_kind, security_id, asset_class_id, sector, weight_pct, min_pct, max_pct, substitute_security_id from model_line where model_version_id = $1 order by id', [versionId]);
   await writeVersion(db, modelId, { effective_date, note: note ?? `Copied from the version of ${source.effective_date}`, lines }, user);
   await db.query("update model set approval_status = 'pending', approved_by = null, approved_at = null, rejection_reason = null, updated_by = $2, updated_at = now() where id = $1", [modelId, user?.id ?? null]);
   // Recorded as an update: a new version changes what is being approved, and its maker may not approve it.

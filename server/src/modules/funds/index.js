@@ -67,6 +67,8 @@ const resources = [
       { name: 'unit_rounding', label: 'Unit rounding', type: 'select', default: 'half_up', options: [{ value: 'half_up', label: 'Round half up' }, { value: 'down', label: 'Round down' }] },
       { name: 'nav_frequency', label: 'NAV frequency', type: 'select', default: 'daily', options: [{ value: 'daily', label: 'Daily' }, { value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }] },
       { name: 'launch_date', label: 'Launch date', type: 'date' },
+      { name: 'dealing_cutoff_time', label: 'Dealing cut-off time', type: 'text', list: false, help: 'For example 15:00. An instruction received later is dealt at the next day\'s NAV. Leave empty for no cut-off' },
+      { name: 'min_holding', label: 'Minimum holding', type: 'decimal', list: false, help: 'The least an investor may be left holding after a partial redemption. Leave empty for none' },
       { name: 'classes_enabled', label: 'Unit classes', type: 'boolean', default: false },
       { name: 'status', label: 'Status', type: 'select', default: 'active', options: [{ value: 'active', label: 'Active' }, { value: 'closed', label: 'Closed' }] },
     ],
@@ -139,11 +141,11 @@ export default {
       res.json({ rows: await filterVisible(req.db, req.user, rows, (r) => r.investor_account_id) });
     }));
     router.post('/funds/:id/subscribe', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const input = pick(req.body, ['investor_account_id', 'date', 'amount', 'class', 'fund_class_id', 'entry_load', 'entry_load_pct', 'narration']);
+      const input = pick(req.body, ['investor_account_id', 'date', 'amount', 'class', 'fund_class_id', 'entry_load', 'entry_load_pct', 'narration', 'received_time']);
       res.status(201).json(await subscribe(req.db, { ...input, fund_id: req.params.id }, req.user));
     }));
     router.post('/funds/:id/redeem', requireRole(...WRITE), asyncHandler(async (req, res) => {
-      const input = pick(req.body, ['investor_account_id', 'date', 'units', 'amount', 'class', 'fund_class_id', 'exit_load', 'exit_load_pct', 'narration']);
+      const input = pick(req.body, ['investor_account_id', 'date', 'units', 'amount', 'class', 'fund_class_id', 'exit_load', 'exit_load_pct', 'narration', 'received_time']);
       res.status(201).json(await redeem(req.db, { ...input, fund_id: req.params.id }, req.user));
     }));
     router.post('/funds/:id/transfer', requireRole(...WRITE), asyncHandler(async (req, res) => {

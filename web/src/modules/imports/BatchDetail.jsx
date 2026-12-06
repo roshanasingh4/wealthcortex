@@ -12,7 +12,7 @@ import {
   Banner, Button, ConfirmDialog, DataTable, Dialog, DropdownMenu, ErrorState, Field, FilterBar, FilterChip, FormGrid, IconButton, MenuItem,
   MenuSeparator, MetricCard, MetricRow, PageHeader, Pagination, Skeleton, SkeletonTable, StatusBadge, Stepper, TextInput, Textarea, Tooltip, cx, useToast,
 } from '../../ui';
-import { ASKED, PendingRequest, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
+import { ASKED, PendingRequest, RefusalList, isPendingApproval, usePendingRequests, useSecondApproval } from '../../crud/secondApproval.jsx';
 import { ACTION_LABELS, FLOW_STEPS, batchActions, consequence, statusLabel } from './util.js';
 import './imports.css';
 
@@ -126,7 +126,8 @@ export function BatchDetail() {
   const batch = batchQuery.data;
   const rows = useQuery({
     queryKey: ['imports', 'batch', id, 'rows', filter, page, pageSize],
-    queryFn: () => api.get(`/imports/batches/${id}/rows`, { status: filter, page, pageSize }),
+    // "duplicate" is not a row status: it asks for the rows flagged as a possible second copy.
+    queryFn: () => api.get(`/imports/batches/${id}/rows`, filter === 'duplicate' ? { duplicates: '1', page, pageSize } : { status: filter, page, pageSize }),
     enabled: Boolean(batch),
   });
   // Deleting what a batch posted is asked for by one person and done when another approves.
@@ -231,6 +232,7 @@ export function BatchDetail() {
   const cancelLabel = { delete_posted: 'Keep posted data', discard: 'Keep batch', reject: 'Keep batch' };
   const lifecycle = [
     { label: 'Approval', value: !batch.postable ? 'Not posted' : batch.requires_approval ? 'Needed before posting' : 'Not needed' },
+    { label: 'Mapping', value: `${batch.mapping_name || 'Saved mapping'}, version ${batch.mapping_version}${batch.options?.mapping_adjusted ? ' (changed for this file)' : ''}`, hidden: !batch.mapping_version },
     { label: 'Submitted', value: batch.submitted_at ? formatDateTime(batch.submitted_at) : null, hidden: !batch.submitted_at },
     { label: 'Approved', value: batch.approved_at ? `${formatDateTime(batch.approved_at)} by ${batch.approved_by_name || 'a checker'}` : null, hidden: !batch.approved_at },
     { label: 'Posted', value: batch.posted_at ? `${formatDateTime(batch.posted_at)} by ${batch.posted_by_name || 'an unknown user'}` : null, hidden: !batch.posted_at },
@@ -295,12 +297,17 @@ export function BatchDetail() {
         {batch.status === 'rejected' ? <Banner tone="error" role="note" title={`Rejected by ${batch.rejected_by_name || 'a checker'}`}>{batch.rejection_reason}</Banner> : null}
         {ownPending ? <Banner tone="info">You uploaded this batch, so another checker has to approve or reject it.</Banner> : null}
         {!batch.postable && batch.status === 'validated' ? <Banner tone="info">This is a statement. It is compared with the books in Reconciliation and never posted.</Banner> : null}
-        {deleteRequest ? <PendingRequest request={deleteRequest} onChanged={refresh} /> : null}
+        {batch.duplicate_rows && ['validated', 'pending_approval', 'approved'].includes(batch.status) ? (
+          <Banner tone="warning" title={`${count(batch.duplicate_rows)} ${batch.duplicate_rows === 1 ? 'row looks' : 'rows look'} like a second copy.`}
+            actions={filter === 'duplicate' ? null : <Button size="sm" onClick={() => setRowFilter('duplicate')}>Show {batch.duplicate_rows === 1 ? 'it' : 'them'}</Button>}>
+            {batch.duplicate_rows === 1 ? 'It says' : 'They say'} the same as a row an earlier batch already posted, or as an earlier row of this file. Check before posting: {batch.duplicate_rows === 1 ? 'it' : 'they'} will be posted like any other row.
+          </Banner>
+        ) : null}
+        {/* Approving the delete can be refused for the same reason as deleting in one step: keep the rows on the page. */}
+        {deleteRequest ? <PendingRequest request={deleteRequest} onChanged={refresh} onRefused={setRefusal} /> : null}
         {refusal ? (
           <Banner tone="error" title={refusal.message} onDismiss={() => setRefusal(null)}>
-            <ul className="imports-refusal">
-              {refusal.details.map((d) => <li key={d.path}>{d.path[0].toUpperCase() + d.path.slice(1)}: {d.message}</li>)}
-            </ul>
+            <RefusalList details={refusal.details} className="imports-refusal" />
           </Banner>
         ) : null}
 
@@ -333,7 +340,7 @@ export function BatchDetail() {
                 <span className="imports-toggle__count" aria-label={`${batch.error_rows} ${batch.error_rows === 1 ? 'row' : 'rows'}`}>{count(batch.error_rows)}</span>
               </button>
             ) : null}
-            <FilterChip label="Rows" aria-label="Filter rows" value={filter} onChange={setRowFilter} options={ROW_FILTERS} />
+            <FilterChip label="Rows" aria-label="Filter rows" value={filter} onChange={setRowFilter} options={batch.duplicate_rows || filter === 'duplicate' ? [...ROW_FILTERS, { value: 'duplicate', label: 'Possible second copies' }] : ROW_FILTERS} />
           </FilterBar>
           <DataTable
             caption="Rows of this batch"

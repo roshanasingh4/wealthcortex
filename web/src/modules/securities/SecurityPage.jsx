@@ -131,6 +131,9 @@ function Details({ security, prices }) {
           { label: 'Currency', value: security.currency },
           { label: 'Face value', value: num(security.face_value) },
           { label: 'Lot size', value: num(security.lot_size) },
+          { label: 'Listing status', value: listingText(security), hidden: !security.listing_status || security.listing_status === 'listed' },
+          { label: 'Settlement days', value: security.settlement_days, hidden: security.settlement_days === null || security.settlement_days === undefined },
+          { label: 'Formerly known as', value: formerText(security.former_identifiers), span: 2, hidden: !(security.former_identifiers || []).length },
           { label: 'Latest price', value: price ? `${price4(price.close)} on ${formatDate(price.date)}` : null, span: 2 },
         ]}
       />
@@ -226,6 +229,14 @@ function Prices({ security, canWrite, onChanged }) {
 }
 
 /** One security: its terms, prices, classification and (for debt) schedule. */
+const LISTING = { listed: 'Listed', unlisted: 'Unlisted', suspended: 'Trading suspended', delisted: 'Delisted' };
+
+/** 'Trading suspended since 1 Feb 2025' */
+export const listingText = (security) => [LISTING[security.listing_status] || security.listing_status, security.listing_status_date ? `since ${formatDate(security.listing_status_date)}` : null].filter(Boolean).join(' ');
+
+/** 'OLDCODE (code, until 28 Feb 2025); INX000T01012 (ISIN, until 28 Feb 2025)' */
+export const formerText = (list = []) => (list || []).map((f) => `${f.value} (${f.kind === 'isin' ? 'ISIN' : f.kind}, until ${formatDate(f.valid_until)})`).join('; ');
+
 export function SecurityPage() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();

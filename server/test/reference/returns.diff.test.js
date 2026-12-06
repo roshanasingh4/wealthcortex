@@ -13,13 +13,13 @@ import { describe, expect, it } from 'vitest';
 import { D } from '../../src/lib/money.js';
 import { calcPeriod } from '../../src/modules/performance/service.js';
 import {
-  annualize, beta, dietz, flowWeight, informationRatio, linkReturns, maxDrawdown, modifiedDietz, navReturn, sharpe, simpleReturn,
-  sortino, stdev, trackingError, twrDaily, volatility, xirr,
+  activeSpan, annualize, beta, captureRatio, dietz, downsideDeviation, flowWeight, informationRatio, jensenAlpha, linkReturns, maxDrawdown, modifiedDietz,
+  navReturn, sharpe, simpleReturn, sortino, stdev, trackingError, treynor, twrDaily, volatility, weightedStdev, xirr,
 } from '../../src/modules/performance/returns.js';
 import {
-  Q, q, dayNo, refAnnualize, refBeta, refDietz, refExcess, refFlowWeight, refInformationRatio, refLink, refMaxDrawdown, refModifiedDietz,
-  refPeriodCashflows, refSharpe, refSimple, refSortino, refStdev, refTrackingError, refTwr, refVolatility, refXirrRoots, shiftDate,
-  show, within,
+  Q, q, dayNo, refActiveDates, refAnnualize, refBeta, refCapture, refDietz, refDownsideDeviation, refExcess, refFlowWeight, refInformationRatio,
+  refJensenAlpha, refLink, refMaxDrawdown, refModifiedDietz, refPeriodCashflows, refSharpe, refSimple, refSortino, refStdev, refTrackingError,
+  refTreynor, refTwr, refVolatility, refWeightedStdev, refXirrRoots, shiftDate, show, within,
 } from './returns.ref.js';
 import { scenarios } from './rng.js';
 
@@ -132,16 +132,59 @@ describe('worked examples: daily time-weighted return', () => {
   });
 
   it('days with no capital at all are flagged as empty (before the first deposit, after a full withdrawal)', () => {
-    // 1,000 -> 1,100 (+10%), everything withdrawn at the start of day 3, empty on day 4.
-    const { prod, ref } = run([
-      { date: '2025-01-01', value: 1000, flow: 0 }, { date: '2025-01-02', value: 1100, flow: 0 },
-      { date: '2025-01-03', value: 0, flow: -1100 }, { date: '2025-01-04', value: 0, flow: 0 },
-    ]);
+    // Nothing until 1,000 arrives on day 2 (closes 1,000), 1,100 on day 3 (+10%), everything withdrawn on day 4, empty on day 5.
+    // The withdrawal day itself is measured (1,100 paid out on 1,100 = 0%) and is not flagged.
+    const days = [
+      { date: '2024-12-31', value: 0, flow: 0 }, { date: '2025-01-01', value: 0, flow: 0 }, { date: '2025-01-02', value: 1000, flow: 1000 },
+      { date: '2025-01-03', value: 1100, flow: 0 }, { date: '2025-01-04', value: 0, flow: -1100 }, { date: '2025-01-05', value: 0, flow: 0 },
+    ];
+    const { prod, ref } = run(days);
     same(prod.return, '0.1', '1e-30', 'twr');
     same(ref.ret, '0.1', '0', 'twr ref');
-    expect(prod.flagged).toEqual(['2025-01-03', '2025-01-04']);
-    expect(ref.flagged).toEqual(['2025-01-03', '2025-01-04']);
+    expect(prod.flagged).toEqual(['2025-01-01', '2025-01-05']);
+    expect(ref.flagged).toEqual(['2025-01-01', '2025-01-05']);
     expect(prod.days.filter((d) => d.empty).map((d) => d.date)).toEqual(ref.empty);
+    expect(ref.empty).toEqual(['2025-01-01', '2025-01-05']);
+    // The part with something to measure: from the 1 Jan close to 4 Jan.
+    expect(activeSpan(days)).toEqual({ start: 1, end: 4 });
+    expect(refActiveDates(days)).toEqual({ from: '2025-01-01', to: '2025-01-04' });
+  });
+
+  it('an account emptied with a charge on its last day: the payout counts at the end of that day', () => {
+    // 1,000 at the close. Next day a closing fee of 10 is charged and the remaining 990 is paid out; the account closes at 0.
+    // Start-of-day flows would give 0 / (1,000 - 990) - 1 = -100%, as if everything left had been lost.
+    // Taken at the end of the day: after expenses (0 + 990) / 1,000 - 1 = -1%; before expenses (10 + 990) / 1,000 - 1 = 0%.
+    const days = [{ date: '2025-01-01', value: 1000, flow: 0 }, { date: '2025-01-02', value: 0, flow: -990 }];
+    const net = run(days);
+    same(net.prod.return, '-0.01', '1e-30', 'net');
+    same(net.ref.ret, '-0.01', '0', 'net ref');
+    expect(net.prod.flagged).toEqual([]);
+    expect(net.ref.flagged).toEqual([]);
+    const gross = run([days[0], { ...days[1], addBack: 10 }]);
+    same(gross.prod.return, '0', '1e-30', 'gross');
+    same(gross.ref.ret, '0', '0', 'gross ref');
+    // Sold higher during the last day and paid out 1,010: +1% (the flow is larger than the opening value).
+    const up = run([days[0], { date: '2025-01-02', value: 0, flow: -1010 }]);
+    same(up.prod.return, '0.01', '1e-30', 'paid out more than the opening value');
+    same(up.ref.ret, '0.01', '0', 'paid out more ref');
+    expect(up.prod.flagged).toEqual([]);
+    // A part withdrawal that leaves money in the account stays a start-of-day flow: 505 / (1,000 - 500) - 1 = +1%.
+    same(twrDaily([days[0], { date: '2025-01-02', value: 505, flow: -500 }]).return, '0.01', '1e-30', 'part withdrawal');
+    // A loss of everything without a withdrawal is still -100%.
+    same(twrDaily([days[0], { date: '2025-01-02', value: 0, flow: 0 }]).return, '-1', '1e-30', 'total loss');
+  });
+
+  it('active span: leading and trailing days with nothing in the account are left out', () => {
+    const d = (date, value, flow, addBack = 0) => ({ date, value, flow, addBack });
+    // Never funded: nothing to measure.
+    expect(activeSpan([d('2025-01-01', 0, 0), d('2025-01-02', 0, 0)])).toBeNull();
+    expect(refActiveDates([d('2025-01-01', 0, 0), d('2025-01-02', 0, 0)])).toBeNull();
+    // Funded on the first day and never emptied: the whole period.
+    expect(activeSpan([d('2025-01-01', 0, 0), d('2025-01-02', 100, 100), d('2025-01-03', 101, 0)])).toEqual({ start: 0, end: 2 });
+    // Emptied, two idle days, funded again, idle at the end: the idle days in the middle stay in.
+    const rows = [d('2025-01-01', 50, 0), d('2025-01-02', 0, -50), d('2025-01-03', 0, 0), d('2025-01-04', 0, 0), d('2025-01-05', 70, 70), d('2025-01-06', 0, -70), d('2025-01-07', 0, 0)];
+    expect(activeSpan(rows)).toEqual({ start: 0, end: 5 });
+    expect(refActiveDates(rows)).toEqual({ from: '2025-01-01', to: '2025-01-06' });
   });
 
   it('add-back (before-expenses return): closes 1,009 after a charge of 1 -> +1% gross, +0.9% net', () => {
@@ -324,6 +367,50 @@ describe('worked examples: risk measures (standard formulae)', () => {
     expect(refBeta(p, [0.01, 0.01, 0.01, 0.01])).toBeNull();
   });
 
+  it('population standard deviation, downside deviation and weighted standard deviation', () => {
+    // 2%, -1%, 3%, 0%: mean 1%; squared deviations 1 + 4 + 4 + 1 = 10 (x 1e-4). Population: sqrt(10 / 4) % = 1.5811388%.
+    const xs = ['0.02', '-0.01', '0.03', '0'];
+    same(stdev(xs, { population: true }), Math.sqrt(0.00025), '1e-12', 'population sd');
+    same(refStdev(xs, { population: true }), Math.sqrt(0.00025), '1e-12', 'population sd ref');
+    // Downside against a 0.5% target: shortfalls 1.5% and 0.5% -> sqrt((2.25 + 0.25) / 4) % = 0.7905694%.
+    same(downsideDeviation(xs, '0.005'), Math.sqrt(0.0000625), '1e-12', 'downside deviation');
+    same(refDownsideDeviation(xs, 0.005), Math.sqrt(0.0000625), '1e-12', 'downside deviation ref');
+    expect(downsideDeviation([], 0)).toBeNull();
+    // Returns 10%, 20%, 30% with assets 1, 1, 2: mean (10 + 20 + 60) / 4 = 22.5%;
+    // variance (156.25 + 6.25 + 2 x 56.25) / 4 = 68.75 -> 8.2915620%. Equal weights: sqrt(200 / 3) = 8.1649658%.
+    same(weightedStdev(['0.10', '0.20', '0.30'], [1, 1, 2]), Math.sqrt(0.006875), '1e-12', 'asset-weighted dispersion');
+    same(refWeightedStdev(['0.10', '0.20', '0.30'], [1, 1, 2]), Math.sqrt(0.006875), '1e-12', 'asset-weighted dispersion ref');
+    same(weightedStdev(['0.10', '0.20', '0.30'], [5, 5, 5]), stdev(['0.10', '0.20', '0.30'], { population: true }), '1e-30', 'equal weights = population sd');
+    expect(weightedStdev(['0.10'], [1])).toBeNull();
+    expect(weightedStdev(['0.10', '0.20'], [0, 0])).toBeNull();
+  });
+
+  it('capture ratios, Jensen\'s alpha and Treynor', () => {
+    // Benchmark +2%, -1%, +4%, -3%; portfolio +3%, -0.5%, +5%, -4%.
+    const b = ['0.02', '-0.01', '0.04', '-0.03'];
+    const p = ['0.03', '-0.005', '0.05', '-0.04'];
+    // Up periods (1 and 3): portfolio sqrt(1.03 x 1.05) - 1 = 3.9951922%, benchmark sqrt(1.02 x 1.04) - 1 = 2.9951455% -> 1.3338892
+    const up = (Math.sqrt(1.03 * 1.05) - 1) / (Math.sqrt(1.02 * 1.04) - 1);
+    same(captureRatio(p, b, 'up'), up, '1e-12', 'up capture');
+    same(refCapture(p, b, 'up'), up, '1e-12', 'up capture ref');
+    // Down periods (2 and 4): portfolio sqrt(0.995 x 0.96) - 1 = -2.2656365%, benchmark sqrt(0.99 x 0.97) - 1 = -2.0051026% -> 1.1299354
+    const down = (Math.sqrt(0.995 * 0.96) - 1) / (Math.sqrt(0.99 * 0.97) - 1);
+    same(captureRatio(p, b, 'down'), down, '1e-12', 'down capture');
+    same(refCapture(p, b, 'down'), down, '1e-12', 'down capture ref');
+    expect(captureRatio(p, ['0.01', '0.01', '0.01', '0.01'], 'down')).toBeNull(); // the benchmark never fell
+    // Means: portfolio 0.875%, benchmark 0.5%. Deviations (%): portfolio 2.125, -1.375, 4.125, -4.875; benchmark 1.5, -1.5, 3.5, -3.5.
+    // Sum of products 3.1875 + 2.0625 + 14.4375 + 17.0625 = 36.75; benchmark squares 2.25 + 2.25 + 12.25 + 12.25 = 29 -> beta 36.75 / 29 = 1.2672414.
+    // Risk-free 6% a year over 12 periods = 0.5% a period.
+    // Alpha = (0.875% - 0.5% - 1.2672414 x (0.5% - 0.5%)) x 12 = 4.5%. Treynor = (0.875% - 0.5%) x 12 / 1.2672414 = 0.0355102.
+    same(beta(p, b), 36.75 / 29, '1e-12', 'beta');
+    same(jensenAlpha(p, b, '0.06', 12), 0.045, '1e-12', 'alpha');
+    same(refJensenAlpha(p, b, 0.06, 12), 0.045, '1e-9', 'alpha ref');
+    same(treynor(p, b, '0.06', 12), 0.045 / (36.75 / 29), '1e-12', 'treynor');
+    same(refTreynor(p, b, 0.06, 12), 0.045 / (36.75 / 29), '1e-9', 'treynor ref');
+    expect(jensenAlpha(p, ['0.01', '0.01', '0.01', '0.01'], 0, 12)).toBeNull(); // no benchmark variance, no beta
+    expect(treynor(p, ['0.01', '0.01', '0.01', '0.01'], 0, 12)).toBeNull();
+  });
+
   it('benchmark-relative excess is the arithmetic difference of the figures shown', () => {
     // 2 years: portfolio +21% (10% a year), benchmark +10.25% (5% a year): excess 5 points, not 1.10/1.05 - 1 = 4.76%.
     const shown = annualize('0.21', 730).minus(annualize('0.1025', 730));
@@ -489,6 +576,39 @@ describe(`differential: daily time-weighted return (${N} scenarios each, 1e-30)`
       same(linked, refTwr(rows).ret, '1e-30', `split at ${cut}, seed ${seed}`);
     });
   });
+
+  it('active span against a list of the days that are not dead; trimming it never changes the return', () => {
+    let trimmedSeen = 0;
+    let emptiedSeen = 0;
+    scenarios(N, (r, seed) => {
+      // Random days with idle stretches put at the start and the end, and now and then an account emptied on its last active day.
+      const core = randomDays(r).map((d) => ({ ...d, addBack: d.expenses }));
+      const lead = r.int(0, 4);
+      const tail = r.int(0, 4);
+      const first = shiftDate(core[0].date, -lead);
+      const rows = [];
+      for (let i = 0; i < lead; i += 1) rows.push({ date: shiftDate(first, i), value: '0', flow: '0', expenses: '0', addBack: '0' });
+      rows.push(...(lead ? [{ ...core[0], value: '0', flow: '0', expenses: '0', addBack: '0' }, ...core.slice(1)] : core));
+      let lastDate = rows[rows.length - 1].date;
+      if (tail && r.chance(0.7) && Number(rows[rows.length - 1].value) > 0) {
+        lastDate = shiftDate(lastDate, 1);
+        const fee = r.decimal(0, 5, 2);
+        rows.push({ date: lastDate, value: '0', flow: q(fee).sub(rows[rows.length - 1].value).toFixed(2), expenses: fee, addBack: fee });
+        emptiedSeen += 1;
+      }
+      for (let i = 1; i <= tail; i += 1) rows.push({ date: shiftDate(lastDate, i), value: rows[rows.length - 1].value, flow: '0', expenses: '0', addBack: '0' });
+      const span = activeSpan(rows);
+      const ref = refActiveDates(rows);
+      expect(span === null ? null : { from: rows[span.start].date, to: rows[span.end].date }, `active dates, seed ${seed}`).toEqual(ref);
+      same(twrDaily(rows).return, refTwr(rows).ret, '1e-30', `twr with idle days, seed ${seed}`);
+      if (span) {
+        same(twrDaily(rows.slice(span.start, span.end + 1)).return, refTwr(rows).ret, '1e-30', `trimmed twr, seed ${seed}`);
+        if (span.start > 0 || span.end < rows.length - 1) trimmedSeen += 1;
+      }
+    });
+    expect(trimmedSeen, 'the scenarios must include idle days to trim').toBeGreaterThan(100);
+    expect(emptiedSeen, 'the scenarios must include emptied accounts').toBeGreaterThan(50);
+  });
 });
 
 /** Assert production XIRR against the brute-force roots. Returns 'null' | index of the root matched. */
@@ -648,6 +768,19 @@ describe(`differential: risk measures against naive two-pass formulas (${N} scen
       same(volatility(xs, periods), refVolatility(xs, periods), '1e-9', `volatility, seed ${seed}`);
       same(sharpe(xs, rf, periods), refSharpe(xs, Number(rf), periods), '1e-9', `sharpe, seed ${seed}`);
       same(sortino(xs, rf, periods), refSortino(xs, Number(rf), periods), '1e-9', `sortino, seed ${seed}`);
+      same(stdev(xs, { population: true }), refStdev(xs, { population: true }), '1e-9', `population sd, seed ${seed}`);
+      same(volatility(xs, periods, { population: true }), refVolatility(xs, periods, { population: true }), '1e-9', `population volatility, seed ${seed}`);
+      same(downsideDeviation(xs, q(rf).div(periods).toFixed(12)), refDownsideDeviation(xs, Number(rf) / periods), '1e-9', `downside deviation, seed ${seed}`);
+    });
+  });
+
+  it('weighted standard deviation against the values written out once per unit of weight', () => {
+    scenarios(N, (r, seed) => {
+      const n = r.int(1, 40);
+      const xs = series(r, n);
+      const weights = xs.map(() => r.int(0, 25));
+      const ref = weights.every((w) => w === 0) ? null : refWeightedStdev(xs, weights);
+      same(weightedStdev(xs, weights), ref, '1e-9', `weighted sd, seed ${seed}`);
     });
   });
 
@@ -675,6 +808,12 @@ describe(`differential: risk measures against naive two-pass formulas (${N} scen
       same(beta(p, b), refBeta(p, b), '1e-9', `beta, seed ${seed}`);
       same(trackingError(p, b, periods), refTrackingError(p, b, periods), '1e-9', `tracking error, seed ${seed}`);
       same(informationRatio(p, b, periods), refInformationRatio(p, b, periods), '1e-9', `information ratio, seed ${seed}`);
+      const rf = r.decimal(0, 0.09, 4);
+      same(captureRatio(p, b, 'up'), refCapture(p, b, 'up'), '1e-9', `up capture, seed ${seed}`);
+      same(captureRatio(p, b, 'down'), refCapture(p, b, 'down'), '1e-9', `down capture, seed ${seed}`);
+      // Compared to 1e-7: the reference works in doubles and alpha is a small difference of larger numbers.
+      same(jensenAlpha(p, b, rf, periods), refJensenAlpha(p, b, Number(rf), periods), '1e-7', `alpha, seed ${seed}`);
+      same(treynor(p, b, rf, periods), refTreynor(p, b, Number(rf), periods), '1e-7', `treynor, seed ${seed}`);
     });
   });
 });

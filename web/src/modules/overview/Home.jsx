@@ -40,6 +40,7 @@ import { Badge, Card, DataTable, Delta, EmptyState, ErrorState, LinkButton, Metr
 import { NOTE_ROLES } from '../notes/NotesPanel.jsx';
 import { TaskList, TaskQuickAdd } from '../notes/TaskList.jsx';
 import { FLOW_IN, FLOW_OUT, FlowChart, ValueChart, monthLabel } from './charts.jsx';
+import { RoleHome } from './RoleHome.jsx';
 import './home.css';
 
 const count = (n, one, many) => `${formatQty(n)} ${n === 1 ? one : many}`;
@@ -479,6 +480,7 @@ export function Home() {
         {header}
         <div className="overview">
           <Metrics data={data} currency={currency} />
+          <RoleHome currency={currency} />
           <div className="overview-grid">
             <GettingStarted steps={started} links={links} />
             <Attention rows={data.attention} />
@@ -494,6 +496,7 @@ export function Home() {
       {header}
       <div className="overview">
         <Metrics data={data} currency={currency} />
+        <RoleHome currency={currency} />
         <div className="overview-grid">
           <ValueOverTime series={data.aum_series} />
           <Attention rows={data.attention} />

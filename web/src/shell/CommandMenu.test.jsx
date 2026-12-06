@@ -104,6 +104,27 @@ describe('CommandMenu keyboard', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Remove the >');
   });
 
+  it('lists the newer pages and the account security page', async () => {
+    const user = setup();
+    await user.click(screen.getByRole('button', { name: 'Open search' }));
+    const input = screen.getByRole('combobox');
+    const first = async (text) => {
+      await user.clear(input);
+      await user.type(input, text);
+      return screen.getAllByRole('option')[0];
+    };
+    expect(await first('feed setup')).toHaveTextContent('Feed setup');
+    expect(await first('feed history')).toHaveTextContent('Feed history');
+    expect(await first('feeds')).toHaveTextContent('Feeds');
+    expect(await first('parallel')).toHaveTextContent('Parallel run');
+    expect(await first('regulatory formats')).toHaveTextContent('Regulatory formats');
+    expect(await first('filing register')).toHaveTextContent('Filing register');
+    expect(await first('account security')).toHaveTextContent('Account security');
+    expect(await first('two-step')).toHaveTextContent('Account security');
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('where')).toHaveTextContent('/account/security');
+  });
+
   it('keeps Tab inside the menu', async () => {
     const user = setup();
     await user.click(screen.getByRole('button', { name: 'Open search' }));

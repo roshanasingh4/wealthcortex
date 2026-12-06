@@ -16,7 +16,7 @@ import './fees-templates.css';
 
 const NEW_TEMPLATE = {
   name: '', description: '', valid_from: '', valuation_basis: 'average_daily', rate_level: 'portfolio', frequency: 'quarterly', charge_at: 'end',
-  slab_mode: 'stepped', min_annual: '0', fixed_annual: '0', tax_rate_pct: '18', day_basis: '365', active: true,
+  slab_mode: 'stepped', min_annual: '0', max_annual: '', fixed_annual: '0', tax_rate_pct: '18', day_basis: '365', basis_excludes_cash: false, aggregate_family: false, active: true,
 };
 const NEW_TERMS = {
   hurdle_rate_pct: '0', hurdle_type: 'none', benchmark_id: null, benchmark_name: null, high_water_mark: true, hwm_reset: 'on_charge', charge_frequency: 'annual',
@@ -28,7 +28,7 @@ const TERM_KEYS = ['hurdle_rate_pct', 'hurdle_type', 'benchmark_id', 'high_water
 function fromServer(t) {
   return {
     template: { ...Object.fromEntries(TEMPLATE_KEYS.map((k) => [k, t[k] ?? NEW_TEMPLATE[k]])), valid_from: t.valid_from === '1900-01-01' ? '' : t.valid_from,
-      min_annual: trimNumber(t.min_annual), fixed_annual: trimNumber(t.fixed_annual), tax_rate_pct: trimNumber(t.tax_rate_pct), description: t.description ?? '' },
+      min_annual: trimNumber(t.min_annual), max_annual: trimNumber(t.max_annual), fixed_annual: trimNumber(t.fixed_annual), tax_rate_pct: trimNumber(t.tax_rate_pct), description: t.description ?? '' },
     slabs: (t.slabs ?? []).map((s) => ({
       component: s.component, asset_class_id: s.asset_class_id, asset_class_name: s.asset_class_name ?? null, from_value: trimNumber(s.from_value),
       to_value: trimNumber(s.to_value), rate_pct: trimNumber(s.rate_pct), distributor_share_pct: trimNumber(s.distributor_share_pct),
@@ -42,7 +42,8 @@ function toServer({ template, slabs, terms }) {
   return {
     ...template,
     valid_from: template.valid_from || '1900-01-01',
-    min_annual: template.min_annual || '0', fixed_annual: template.fixed_annual || '0', tax_rate_pct: template.tax_rate_pct || '0',
+    min_annual: template.min_annual || '0', max_annual: template.max_annual || null, fixed_annual: template.fixed_annual || '0', tax_rate_pct: template.tax_rate_pct || '0',
+    aggregate_family: template.rate_level === 'portfolio' && Boolean(template.aggregate_family),
     slabs: slabs.filter((s) => terms || s.component !== 'performance').map((s) => ({
       component: s.component, asset_class_id: template.rate_level === 'asset_class' && s.component === 'management' ? s.asset_class_id : null,
       from_value: s.from_value || '0', to_value: s.to_value || null, rate_pct: s.rate_pct, distributor_share_pct: s.distributor_share_pct || null,
@@ -201,10 +202,20 @@ export function FeeTemplateEditor() {
               <Field label="Minimum fee a year" help="Pro-rated for the period; tops the fee up when the slabs give less" error={errors.min_annual}>
                 <NumberInput allowNegative={false} value={template.min_annual} onChange={(min_annual) => setTemplate({ min_annual })} />
               </Field>
+              <Field label="Maximum fee a year" optional help="Pro-rated for the period; brings the fee down when the slabs give more. Leave empty for no maximum" error={errors.max_annual}>
+                <NumberInput allowNegative={false} value={template.max_annual} onChange={(max_annual) => setTemplate({ max_annual })} />
+              </Field>
               <Field label="Fixed charge a year" help="Pro-rated and added to the fee" error={errors.fixed_annual}>
                 <NumberInput allowNegative={false} value={template.fixed_annual} onChange={(fixed_annual) => setTemplate({ fixed_annual })} />
               </Field>
             </FormGrid>
+            <div className="fees-editor__checks">
+              <Checkbox checked={Boolean(template.basis_excludes_cash)} disabled={!canWrite} onChange={(basis_excludes_cash) => setTemplate({ basis_excludes_cash })}
+                label="Charge on investments only" description="Cash, margin and application money are left out of the value the fee is charged on." />
+              <Checkbox checked={!byAssetClass && Boolean(template.aggregate_family)} disabled={!canWrite || byAssetClass} onChange={(aggregate_family) => setTemplate({ aggregate_family })}
+                label="Find the slab from the family's combined assets"
+                description={byAssetClass ? 'Available when rates are set for the whole portfolio.' : 'The accounts of one family on this template are added up to find the slab; each pays its share of the fee on the whole.'} />
+            </div>
           </div>
         </FormSection>
 

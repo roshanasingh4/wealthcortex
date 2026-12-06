@@ -6,8 +6,8 @@ layout: pick "NSE equity bhavcopy", upload the file, and there is nothing to map
 
 A feed never posts anything itself. It parses and matches a file, shows a preview, and on commit hands the
 matched rows to the imports module as a batch; validation, maker-checker, posting and undo are that
-module's (`createBatch`, `submitBatch`, `postBatch`). The one exception is the derivatives bhavcopy, see
-"NSE futures and options" below.
+module's (`createBatch`, `submitBatch`, `postBatch`). That holds for every feed, the derivatives
+bhavcopy included, so every committed run has a batch and with it an undo.
 
 Files: `text.js` (zip, character set, delimited records), `fields.js` (strict cell readers),
 `connectors/` (one parser per feed, pure), `registry.js`, `match.js` (instruments, folios, registrar
@@ -135,9 +135,10 @@ exact code first, then the longest mapped prefix.
   carries the last NAV of schemes that stopped declaring, years old); "N.A." is listed as left out.
 - **NSE futures and options** → matched on a saved alias or code equal to the contract name, else on
   underlying symbol + expiry + future/call/put + strike against derivative securities of the master.
-  Close and settlement price are saved with the securities module's `bulkSetPrices` (the import `prices`
-  template has no settlement column), so **these runs have no import batch and no undo**; load a
-  corrected file to replace them. Unknown contracts are reported per underlying, not per strike.
+  Close and settlement price go through the import `prices` template (its `settle` column), so the run
+  is an import batch like any other price file: deleting the batch in Import history removes the prices
+  it created and puts back the close and settlement price of the ones it replaced. A corrected file for
+  the day replaces them. (Runs committed before this had no batch; `discard` on one of those says so.) Unknown contracts are reported per underlying, not per strike.
 - **Security master** → template `securities`. The preview separates what is already in the master from
   what is new; commit takes `include_new: 'all' | 'selected' | 'none'` (with `item_ids`) and
   `update_existing` (names and face values that differ, written under the security's existing code).

@@ -12,14 +12,14 @@
 import { many, one, withTx } from '../../db.js';
 import { badRequest, notFound } from '../../http.js';
 import { visibility } from '../../lib/access.js';
-import { addDays, addMonths, addYears, daysBetween, eachDay, fyStart, isDate, isWeekend, monthEnd, today } from '../../lib/dates.js';
+import { addDays, addMonths, addYears, daysBetween, eachDay, fyStart, isDate, isWeekend, monthEnd, monthStart, today } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { ensureParam, getParam } from '../../lib/params.js';
 import { benchmarkReturn } from '../securities/prices.js';
 import { rebuildDaily } from '../valuation/service.js';
 import {
-  annualize, beta, dietz, flowWeight, informationRatio, maxDrawdown, modifiedDietz, sharpe, simpleReturn, sortino, trackingError,
-  twrDaily, volatility, xirr,
+  activeSpan, annualize, beta, captureRatio, dayReturn, dietz, downsideDeviation, flowWeight, informationRatio, jensenAlpha, maxDrawdown, modifiedDietz, sharpe,
+  simpleReturn, sortino, stdev, trackingError, treynor, twrDaily, volatility, weightedStdev, xirr,
 } from './returns.js';
 
 export const METHODS = ['simple', 'dietz', 'modified_dietz', 'twr_daily', 'xirr'];
@@ -29,8 +29,10 @@ export const METHOD_LABELS = {
 export const SEGMENT_LEVELS = ['asset_class', 'security_type', 'sector', 'security'];
 
 const ONE = new Decimal(1);
-const fr = (d) => (d === null || d === undefined ? null : D(d).toFixed(8));
-const pc = (d) => (d === null || d === undefined ? null : D(d).times(100).toFixed(4));
+// A figure that rounds to zero from below prints as 0, never as -0.
+const unsignedZero = (text) => (/^-0(\.0+)?$/.test(text) ? text.slice(1) : text);
+const fr = (d) => (d === null || d === undefined ? null : unsignedZero(D(d).toFixed(8)));
+const pc = (d) => (d === null || d === undefined ? null : unsignedZero(D(d).times(100).toFixed(4)));
 const f4 = (d) => D(d).toFixed(4);
 const minus = (a, b) => (a === null || b === null || a === undefined || b === undefined ? null : D(a).minus(D(b)));
 const isTxClient = (db) => typeof db?.release === 'function';
@@ -39,10 +41,24 @@ const inTx = (db, fn) => (isTxClient(db) ? fn(db) : withTx(fn));
 
 // ---- parameters ----
 
+export const BLEND_REBALANCING = ['none', 'monthly'];
+
 export async function ensurePerformanceParams(db) {
   await ensureParam(db, {
     category: 'Performance', key: 'risk_free_rate_pct', value: '6.5', data_type: 'decimal',
     description: 'Annual risk-free rate, in percent, used for Sharpe and Sortino ratios',
+  });
+  await ensureParam(db, {
+    category: 'Performance', key: 'risk_min_daily_observations', value: '20', data_type: 'integer',
+    description: 'Fewest daily returns a period must have before volatility, ratios and benchmark-relative risk measures are shown',
+  });
+  await ensureParam(db, {
+    category: 'Performance', key: 'risk_min_monthly_observations', value: '12', data_type: 'integer',
+    description: 'Fewest monthly returns a period must have before volatility, ratios and benchmark-relative risk measures are shown',
+  });
+  await ensureParam(db, {
+    category: 'Performance', key: 'benchmark_blend_rebalancing', value: 'none', data_type: 'select', options: BLEND_REBALANCING,
+    description: 'How a blended benchmark is rebalanced inside a measured period: none (weights set at the start of the period and left to drift) or monthly (back to the stated weights at every calendar month end)',
   });
 }
 
@@ -86,12 +102,19 @@ export async function ensureDaily(db, accountIds, from, to, { refresh = false } 
       from unnest($1::bigint[]) as a(id)
       left join account_value_daily v on v.account_id = a.id and v.date between $2 and $3
       group by a.id`, [accountIds, from, to]);
-    const starts = new Map(); // rebuild start date -> [account ids]
+    const starts = new Map(); // 'start|end' of a range to rebuild -> [account ids]
+    const add = (start, end, id) => { const k = `${start}|${end}`; starts.set(k, [...(starts.get(k) ?? []), id]); };
     for (const r of rows) {
-      let start = null;
-      if (refresh || r.n === 0) start = from;
-      else if (r.n !== expected) start = r.lo === from && r.n === daysBetween(r.lo, r.hi) + 1 ? addDays(r.hi, 1) : from;
-      if (start) starts.set(start, [...(starts.get(start) ?? []), r.id]);
+      if (refresh || r.n === 0) add(from, to, r.id);
+      else if (r.n !== expected) {
+        // One unbroken run of days: only the days before it and after it are missing (an account whose cache starts
+        // later than the period asked for, or ends before it). Rebuilding a sub-range gives the same rows as
+        // rebuilding the whole, so only the gaps are filled. Holes inside the run mean the whole range again.
+        if (r.n === daysBetween(r.lo, r.hi) + 1) {
+          if (r.lo > from) add(from, addDays(r.lo, -1), r.id);
+          if (r.hi < to) add(addDays(r.hi, 1), to, r.id);
+        } else add(from, to, r.id);
+      }
     }
     return starts;
   };
@@ -101,10 +124,13 @@ export async function ensureDaily(db, accountIds, from, to, { refresh = false } 
     await tx.query("select pg_advisory_xact_lock(hashtext('wc_performance_ensure_daily'))");
     const starts = await plan(tx);
     let rebuilt = 0;
-    for (const [start, ids] of starts) {
-      await rebuildDaily(tx, ids, start, to);
-      rebuilt += ids.length;
+    const touched = new Set();
+    for (const [range, ids] of starts) {
+      const [start, end] = range.split('|');
+      await rebuildDaily(tx, ids, start, end);
+      ids.forEach((id) => touched.add(id));
     }
+    rebuilt = touched.size;
     return { rebuilt };
   });
 }
@@ -213,6 +239,37 @@ function shape(calc, method, days, threshold) {
   };
 }
 
+/**
+ * One period measured after and before expenses, over the days that had capital.
+ * Leading and trailing days on which the accounts held nothing (see activeSpan) are left out, so that a
+ * money-weighted or Dietz figure, the annualization and the benchmark all cover the days capital was at work.
+ * A period with no capital at all is measured as it stands (`active: false`).
+ * @returns { net, gross (calcPeriod results), from, to (the measured dates), trimmed, active }
+ */
+function measure(byDate, from, to, method) {
+  const gross = toDays(byDate, from, to, true);
+  const net = toDays(byDate, from, to, false);
+  const span = activeSpan(gross);
+  const trimmed = !!span && (span.start > 0 || span.end < gross.length - 1);
+  const cut = (days) => (trimmed ? days.slice(span.start, span.end + 1) : days);
+  return {
+    net: calcPeriod(cut(net), method), gross: calcPeriod(cut(gross), method),
+    from: trimmed ? gross[span.start].date : from, to: trimmed ? gross[span.end].date : to, trimmed, active: !!span,
+  };
+}
+
+/** The after- and before-expenses figures of a measured period, as shown (annualized when the main figure is). */
+function bothBases(measured, method, days, threshold) {
+  const shown = (calc) => annualized(calc, method, days, threshold) ?? calc.ret;
+  return {
+    net_return: fr(measured.net.ret), net_return_pct: pc(shown(measured.net)),
+    gross_return: fr(measured.gross.ret), gross_return_pct: pc(shown(measured.gross)),
+  };
+}
+
+export const EXPENSES_NOTE = 'Before expenses adds back what was posted to the accounts as an expense: management and performance fees, custody and other charges, with the taxes on them. Brokerage and taxes on a trade are part of the trade and stay in both figures.';
+const TRIMMED_NOTE = 'Where the accounts held no capital at the start or the end of a period, the return, its annualization and the benchmark cover only the days with capital.';
+
 async function accountMeta(db, accountIds) {
   if (!accountIds.length) return [];
   return many(db, `
@@ -256,16 +313,20 @@ export async function computeReturns(db, accountIds, { from, to, method, beforeE
   const meta = await accountMeta(db, accountIds);
   const byAccount = await loadByAccount(db, accountIds, from, to);
   const totals = new Map();
+  const one1 = (byDate, startDate) => {
+    const x = measure(byDate, from, to, m);
+    const days = effectiveDays(x.from, x.to, startDate);
+    return { ...shape(beforeExpenses ? x.gross : x.net, m, days, threshold), ...bothBases(x, m, days, threshold), measured_from: x.from, measured_to: x.to };
+  };
   const rows = meta.map((a) => {
     const mine = byAccount.get(a.id) ?? new Map();
     for (const [date, r] of mine) {
       const t = totals.get(date);
       totals.set(date, t ? { value: t.value.plus(r.value), flow: t.flow.plus(r.flow), expenses: t.expenses.plus(r.expenses) } : r);
     }
-    const calc = calcPeriod(toDays(mine, from, to, beforeExpenses), m);
-    return { account_id: a.id, account_code: a.code, account_name: a.name, ...shape(calc, m, effectiveDays(from, to, a.start_date), threshold) };
+    return { account_id: a.id, account_code: a.code, account_name: a.name, ...one1(mine, a.start_date) };
   });
-  const total = shape(calcPeriod(toDays(totals, from, to, beforeExpenses), m), m, effectiveDays(from, to, earliest(meta.map((a) => a.start_date))), threshold);
+  const total = one1(totals, earliest(meta.map((a) => a.start_date)));
   return { from, to, method: m, before_expenses: !!beforeExpenses, annualize_after_days: threshold, rows, total };
 }
 
@@ -312,19 +373,147 @@ async function safeBenchmarkReturn(db, benchmarkId, from, to) {
 }
 
 /**
+ * Benchmark returns for one request: results are remembered, and a blended benchmark follows the
+ * `benchmark_blend_rebalancing` parameter.
+ *   none (default): one call to the securities module for the whole period. That uses the blend's weights at the
+ *     start of the period and applies them to each component's return over the whole period (no rebalancing
+ *     inside it; a change of composition on a later date splits the period there).
+ *   monthly: the period is split at calendar month ends and the pieces are chain-linked, so the blend goes
+ *     back to its stated weights at every month end.
+ * @returns { rebalancing, isBlend(id), ret(id, from, to) -> Decimal | null }
+ */
+export async function benchmarkCalc(db) {
+  const param = await getParam(db, 'benchmark_blend_rebalancing', 'none');
+  const rebalancing = BLEND_REBALANCING.includes(param) ? param : 'none';
+  const cache = new Map();
+  const blends = new Map();
+  const isBlend = async (id) => {
+    if (!blends.has(id)) {
+      blends.set(id, !!(await one(db, `
+        select b.id from benchmark b where b.id = $1 and b.kind = 'blend'
+          and exists (select 1 from benchmark_component c where c.benchmark_id = b.id)`, [id])));
+    }
+    return blends.get(id);
+  };
+  const raw = async (id, from, to) => {
+    const key = `${id}|${from}|${to}`;
+    if (!cache.has(key)) cache.set(key, await safeBenchmarkReturn(db, id, from, to));
+    return cache.get(key);
+  };
+  const ret = async (id, from, to) => {
+    if (!id || from > to) return null;
+    if (rebalancing === 'monthly' && from < to && await isBlend(id)) {
+      let growth = ONE;
+      for (const p of splitPeriods(from, to, 'monthly')) {
+        const r = await raw(id, p.from, p.to);
+        if (r === null) return null;
+        growth = growth.times(ONE.plus(r));
+      }
+      return growth.minus(ONE);
+    }
+    return raw(id, from, to);
+  };
+  return { rebalancing, isBlend, ret };
+}
+
+/**
+ * The benchmark of a set of accounts over time. A portfolio-level account_benchmark row with `valid_from` = d
+ * applies to the return of day d and later, so the schedule is cut at the close of d - 1. Each piece carries the
+ * benchmark resolveBenchmark gives at its end. A piece before the first benchmark was set takes the one that
+ * follows it, and neighbouring pieces with the same benchmark are merged.
+ * @returns { segments: [{ from, to, benchmark: { id, code, name, mixed } | null }], current (the benchmark on `to`), changed }
+ */
+export async function benchmarkSchedule(db, accountIds, from, to) {
+  const current = await resolveBenchmark(db, accountIds, to);
+  if (!accountIds.length || !(from < to)) return { segments: [{ from, to, benchmark: current }], current, changed: false };
+  const cuts = (await many(db, `
+    select distinct valid_from from account_benchmark
+    where account_id = any($1) and asset_class_id is null and valid_from > $2::date + 1 and valid_from <= $3 order by valid_from`, [accountIds, from, to]))
+    .map((r) => addDays(r.valid_from, -1));
+  const edges = [from, ...cuts, to];
+  const pieces = [];
+  for (let i = 0; i < edges.length - 1; i += 1) {
+    pieces.push({ from: edges[i], to: edges[i + 1], benchmark: i === edges.length - 2 ? current : await resolveBenchmark(db, accountIds, edges[i + 1]) });
+  }
+  for (let i = pieces.length - 2; i >= 0; i -= 1) pieces[i].benchmark ??= pieces[i + 1].benchmark;
+  const segments = [];
+  for (const piece of pieces) {
+    const last = segments[segments.length - 1];
+    if (last && (last.benchmark?.id ?? 0) === (piece.benchmark?.id ?? 0)) last.to = piece.to;
+    else segments.push({ ...piece });
+  }
+  return { segments, current, changed: segments.length > 1 };
+}
+
+/** Benchmark return from `from` to `to` over a schedule: each piece's benchmark over its part, chain-linked. null when a part is missing. */
+async function scheduleReturn(calc, segments, from, to) {
+  let growth = ONE;
+  let parts = 0;
+  for (const s of segments) {
+    const a = s.from > from ? s.from : from;
+    const b = s.to < to ? s.to : to;
+    if (!(a < b)) continue;
+    const r = s.benchmark ? await calc.ret(s.benchmark.id, a, b) : null;
+    if (r === null) return null;
+    growth = growth.times(ONE.plus(r));
+    parts += 1;
+  }
+  return parts ? growth.minus(ONE) : null;
+}
+
+/** Benchmark level on each of `dates` (100 on dates[0]) over a schedule; levels stop at the first part without values. */
+async function scheduleLevels(db, segments, dates, calc) {
+  if (!dates.length) return new Map();
+  const live = segments.filter((s) => s.to > dates[0] && s.from < dates[dates.length - 1]);
+  if (live.length <= 1) {
+    const only = live[0] ?? segments[segments.length - 1];
+    return only?.benchmark ? benchmarkLevels(db, only.benchmark.id, dates, { calc }) : new Map();
+  }
+  const out = new Map([[dates[0], new Decimal(100)]]);
+  let carry = new Decimal(100);
+  for (const s of live) {
+    if (!s.benchmark) break;
+    const anchor = s.from > dates[0] ? s.from : dates[0];
+    const inside = dates.filter((d) => d > anchor && d <= s.to);
+    const wanted = [anchor, ...inside, ...(inside[inside.length - 1] === s.to || s.to > dates[dates.length - 1] ? [] : [s.to])];
+    const levels = await benchmarkLevels(db, s.benchmark.id, wanted, { calc });
+    if (!levels.has(anchor)) break;
+    for (const d of inside) if (levels.has(d)) out.set(d, carry.times(levels.get(d)).div(100));
+    if (s.to > dates[dates.length - 1]) break;
+    if (!levels.has(s.to)) break;
+    carry = carry.times(levels.get(s.to)).div(100);
+  }
+  return out;
+}
+
+const scheduleNotes = async (schedule, calc) => {
+  const notes = [];
+  if (schedule.changed) {
+    notes.push(`The benchmark changed during the period: ${schedule.segments.map((s, i) => `${s.benchmark?.name ?? 'none'}${i < schedule.segments.length - 1 ? ` up to ${s.to}` : ' after that'}`).join(', then ')}. Each is measured over its own days and the pieces are chain-linked.`);
+  }
+  for (const s of schedule.segments) {
+    if (s.benchmark && await calc.isBlend(s.benchmark.id)) {
+      notes.push(calc.rebalancing === 'monthly'
+        ? `${s.benchmark.name} is a blend, rebalanced to its stated weights at every calendar month end.`
+        : `${s.benchmark.name} is a blend: its weights apply at the start of each measured period and are not rebalanced inside it, so linked monthly figures can differ slightly from the figure for a longer period.`);
+    }
+  }
+  return [...new Set(notes)];
+};
+
+/**
  * Benchmark level on each of `dates`, rebased to 100 on dates[0] (latest value on or before each date).
- * An index is read in one query. A blend is priced with one benchmarkReturn call per date, so keep the list short.
+ * An index is read in one query. A blend is priced with one benchmark return per date, so keep the list short.
+ * @param opts { calc } a benchmarkCalc to share its memory (one is made when absent)
  * @returns Map(date -> Decimal); dates without a value are absent
  */
-export async function benchmarkLevels(db, benchmarkId, dates) {
+export async function benchmarkLevels(db, benchmarkId, dates, { calc } = {}) {
   const out = new Map();
   if (!benchmarkId || !dates.length) return out;
-  const blend = await one(db, `
-    select b.id from benchmark b where b.id = $1 and b.kind = 'blend'
-      and exists (select 1 from benchmark_component c where c.benchmark_id = b.id)`, [benchmarkId]);
-  if (blend) {
+  const bc = calc ?? await benchmarkCalc(db);
+  if (await bc.isBlend(benchmarkId)) {
     for (const d of dates) {
-      const r = await safeBenchmarkReturn(db, benchmarkId, dates[0], d);
+      const r = await bc.ret(benchmarkId, dates[0], d);
       if (r !== null) out.set(d, ONE.plus(r).times(100));
     }
     return out;
@@ -387,33 +576,40 @@ export async function periodTable(db, accountIds, asOf, { method, beforeExpenses
     await ensureDaily(db, accountIds, first, asOf);
     totals = await loadTotals(db, accountIds, first, asOf);
   }
-  const benchmark = await resolveBenchmark(db, accountIds, asOf);
+  const calcB = await benchmarkCalc(db);
+  const schedule = await benchmarkSchedule(db, accountIds, first && first < asOf ? first : asOf, asOf);
+  const benchmark = schedule.current;
   if (benchmark?.mixed) notes.push(`The accounts have different benchmarks; ${benchmark.name} covers the largest value and is shown.`);
   if (!meta.length) notes.push('No accounts in this coverage.');
   else if (!inception) notes.push('None of the accounts has an inception date, so no period can be measured.');
 
   const periods = [];
   let flagged = 0;
+  let trimmed = false;
   for (const p of PERIODS) {
     const from = p.start(asOf, inception);
     const days = from ? daysBetween(from, asOf) : 0;
     const available = !!from && !!first && from >= first && from < asOf;
     const row = {
-      key: p.key, label: p.label, from, to: asOf, days, available,
+      key: p.key, label: p.label, from, to: asOf, days, available, measured_from: null, measured_to: null, measured_days: null,
       begin_value: null, end_value: null, net_flow: null, expenses: null, gain: null,
       return: null, annualized_return: null, annualized: false, return_pct: null, flagged_days: 0,
+      net_return: null, net_return_pct: null, gross_return: null, gross_return_pct: null,
       benchmark_return: null, benchmark_annualized_return: null, benchmark_return_pct: null, excess_return: null, excess_return_pct: null,
     };
     if (available) {
-      const calc = calcPeriod(toDays(totals, from, asOf, beforeExpenses), m);
-      Object.assign(row, shape(calc, m, days, threshold));
+      const x = measure(totals, from, asOf, m);
+      const calc = beforeExpenses ? x.gross : x.net;
+      const used = daysBetween(x.from, x.to);
+      Object.assign(row, shape(calc, m, used, threshold), bothBases(x, m, used, threshold), { days, measured_from: x.from, measured_to: x.to, measured_days: used });
       flagged += calc.flagged;
-      const shown = annualized(calc, m, days, threshold) ?? calc.ret;
+      trimmed ||= x.trimmed;
+      const shown = annualized(calc, m, used, threshold) ?? calc.ret;
       if (benchmark) {
-        const b = await safeBenchmarkReturn(db, benchmark.id, from, asOf);
-        const bShown = b === null ? null : annualize(b, days, { method: 'compound', threshold });
+        const b = await scheduleReturn(calcB, schedule.segments, x.from, x.to);
+        const bShown = b === null ? null : annualize(b, used, { method: 'compound', threshold });
         row.benchmark_return = fr(b);
-        row.benchmark_annualized_return = b !== null && days > threshold ? fr(bShown) : null;
+        row.benchmark_annualized_return = b !== null && used > threshold ? fr(bShown) : null;
         row.benchmark_return_pct = pc(bShown);
         const excess = minus(shown, bShown);
         row.excess_return = fr(excess);
@@ -424,7 +620,14 @@ export async function periodTable(db, accountIds, asOf, { method, beforeExpenses
   }
   if (flagged) notes.push('On some days there was no capital at the start of the day; those days count as a zero return.');
   if (periods.some((p) => p.annualized)) notes.push(`Returns for periods longer than ${threshold} days are annualized.`);
-  return { as_of: asOf, method: m, before_expenses: !!beforeExpenses, annualize_after_days: threshold, inception_date: inception, benchmark, periods, notes };
+  if (trimmed) notes.push(TRIMMED_NOTE);
+  if (benchmark) notes.push(...await scheduleNotes(schedule, calcB));
+  if (periods.some((p) => p.available && !D(p.expenses).isZero())) notes.push(EXPENSES_NOTE);
+  return {
+    as_of: asOf, method: m, before_expenses: !!beforeExpenses, annualize_after_days: threshold, inception_date: inception, benchmark,
+    benchmark_changes: schedule.changed ? schedule.segments.map((s) => ({ from: addDays(s.from, 1), to: s.to, benchmark_id: s.benchmark?.id ?? null, benchmark_name: s.benchmark?.name ?? null })) : [],
+    blend_rebalancing: calcB.rebalancing, periods, notes,
+  };
 }
 
 // ---- daily audit and chart ----
@@ -461,24 +664,28 @@ export async function dailyAudit(db, accountIds, from, to, { beforeExpenses = fa
 
 /**
  * Portfolio index against benchmark index, both rebased to 100 on `from` (time-weighted, daily).
- * @param opts { beforeExpenses, benchmarkId } (benchmark defaults to resolveBenchmark on `to`)
+ * @param opts { beforeExpenses, benchmarkId } (without an id: the accounts' benchmark, chained where it changed inside the period)
  * @returns { from, to, benchmark, rows: [{ date, portfolio_index, benchmark_index }] }
  */
 export async function chartSeries(db, accountIds, from, to, { beforeExpenses = false, benchmarkId } = {}) {
   checkRange(from, to);
   await ensureDaily(db, accountIds, from, to);
   const t = twrDaily(toDays(await loadTotals(db, accountIds, from, to), from, to, beforeExpenses));
-  const benchmark = benchmarkId
-    ? await one(db, 'select id, code, name from benchmark where id = $1', [benchmarkId])
-    : await resolveBenchmark(db, accountIds, to);
+  // A benchmark given by id is used for the whole period; otherwise the accounts' own, chained where it changed.
+  const calcB = await benchmarkCalc(db);
+  const schedule = benchmarkId
+    ? { segments: [{ from, to, benchmark: await one(db, 'select id, code, name from benchmark where id = $1', [benchmarkId]) }] }
+    : await benchmarkSchedule(db, accountIds, from, to);
+  const benchmark = benchmarkId ? schedule.segments[0].benchmark : schedule.current;
   const dates = eachDay(from, to);
   let levels = new Map();
   if (benchmark) {
     // A blend costs one calculation per point: sample it to about sixty points.
-    const blend = await one(db, "select 1 as x from benchmark b where b.id = $1 and b.kind = 'blend' and exists (select 1 from benchmark_component c where c.benchmark_id = b.id)", [benchmark.id]);
+    let blend = false;
+    for (const sgm of schedule.segments) blend ||= !!sgm.benchmark && await calcB.isBlend(sgm.benchmark.id);
     const step = blend ? Math.max(1, Math.ceil(dates.length / 60)) : 1;
     const wanted = dates.filter((d, i) => i % step === 0 || i === dates.length - 1);
-    levels = await benchmarkLevels(db, benchmark.id, wanted);
+    levels = await scheduleLevels(db, schedule.segments, wanted, calcB);
   }
   const rows = [{ date: from, portfolio_index: '100.0000', benchmark_index: levels.has(from) ? levels.get(from).toFixed(4) : null }];
   for (const d of t.days) rows.push({ date: d.date, portfolio_index: d.index.toFixed(4), benchmark_index: levels.has(d.date) ? levels.get(d.date).toFixed(4) : null });
@@ -768,12 +975,21 @@ export async function contribution(db, accountIds, from, to, { method, beforeExp
  * @param benchmarkWeights [{ asset_class_code, weight, return?, benchmark_id? }] or null. Weights are normalised
  *   (60/40 and 0.6/0.4 are the same). The benchmark return of a class is `return` (a fraction) when given,
  *   else the return of `benchmark_id` over the period. Without benchmark weights the effects are null and a note says why.
+ * @param opts { beforeExpenses, method (for the actual portfolio return in the reconciliation; default_return_method) }
  * @returns { from, to, rows: [{ asset_class_code, asset_class, portfolio_weight_pct, benchmark_weight_pct, portfolio_return_pct,
  *            benchmark_return_pct, allocation_pct, selection_pct, interaction_pct, total_effect_pct }],
  *            totals: { portfolio_return_pct, benchmark_return_pct, active_return_pct, allocation_pct, selection_pct, interaction_pct, total_effect_pct },
+ *            reconciliation: { actual_portfolio_return_pct (chosen method), actual_benchmark_return_pct (the accounts' benchmark),
+ *              actual_active_return_pct, explained_pct (the three effects), residual_pct (actual active - explained),
+ *              portfolio_residual_pct, benchmark_residual_pct (the two parts of the residual) },
  *            notes: [string] }
+ * The effects add up to `totals.active_return_pct`, which is built from the asset classes on both sides. The
+ * residual is what separates that from the active return a reader sees elsewhere: on the portfolio side the gap
+ * between the chosen method and the modified Dietz build-up, on the benchmark side the gap between the weighted
+ * asset-class benchmark returns and the benchmark itself. It is null when the effects are, or there is no benchmark.
  */
-export async function attribution(db, accountIds, benchmarkWeights, from, to, { beforeExpenses = false } = {}) {
+export async function attribution(db, accountIds, benchmarkWeights, from, to, { beforeExpenses = false, method } = {}) {
+  const m = await resolveMethod(db, method);
   const seg = await byAssetClass(db, accountIds, from, to, { beforeExpenses });
   const notes = ['Portfolio returns by asset class are modified Dietz; weights are average invested weights over the period.'];
   const supplied = Array.isArray(benchmarkWeights) ? benchmarkWeights.filter((w) => w && w.asset_class_code && D(w.weight).gt(0)) : [];
@@ -827,8 +1043,26 @@ export async function attribution(db, accountIds, benchmarkWeights, from, to, { 
     };
   }).sort((a, b) => a.order - b.order);
   const effects = complete ? sums.allocation.plus(sums.selection).plus(sums.interaction) : null;
+
+  // What the reader sees elsewhere: the portfolio return by the chosen method and the return of the accounts'
+  // own benchmark. The effects explain the active return built from the asset classes; the residual is the rest.
+  const actualPortfolio = calcPeriod(toDays(await loadTotals(db, accountIds, from, to), from, to, beforeExpenses), m).ret;
+  const schedule = await benchmarkSchedule(db, accountIds, from, to);
+  const actualBenchmark = schedule.current ? await scheduleReturn(await benchmarkCalc(db), schedule.segments, from, to) : null;
+  const actualActive = minus(actualPortfolio, actualBenchmark);
+  const benchmarkGap = complete ? minus(rb, actualBenchmark) : null;
+  const residual = complete ? minus(actualActive, effects) : null;
+  const portfolioGap = minus(residual, benchmarkGap);
+  if (complete && !schedule.current) notes.push('No benchmark is set for these accounts, so the effects cannot be reconciled to an actual active return.');
+  else if (residual !== null) {
+    notes.push(`Actual active return ${pc(actualActive)}% (${METHOD_LABELS[m]} ${pc(actualPortfolio)}% less ${schedule.current.name} ${pc(actualBenchmark)}%). The effects explain ${pc(effects)}%; the residual of ${pc(residual)}% is ${pc(portfolioGap)}% from the portfolio side (the chosen method against the asset-class build-up) and ${pc(benchmarkGap)}% from the benchmark side (the weighted asset-class benchmark returns against the benchmark itself).`);
+  }
   return {
-    from, to, before_expenses: !!beforeExpenses, rows,
+    from, to, before_expenses: !!beforeExpenses, method: m, benchmark: schedule.current, rows,
+    reconciliation: {
+      actual_portfolio_return_pct: pc(actualPortfolio), actual_benchmark_return_pct: pc(actualBenchmark), actual_active_return_pct: pc(actualActive),
+      explained_pct: pc(effects), residual_pct: pc(residual), portfolio_residual_pct: residual === null ? null : pc(portfolioGap), benchmark_residual_pct: residual === null ? null : pc(benchmarkGap),
+    },
     totals: {
       portfolio_weight_pct: '100.0000', benchmark_weight_pct: have ? '100.0000' : null,
       portfolio_return_pct: pc(sums.rp), benchmark_return_pct: pc(rb), active_return_pct: pc(minus(sums.rp, rb)),
@@ -844,8 +1078,11 @@ export async function attribution(db, accountIds, benchmarkWeights, from, to, { 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthLabel = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
 
+export const FREQUENCIES = ['monthly', 'quarterly', 'yearly', 'calendar_yearly'];
+
 /**
- * Split (from, to] into consecutive periods ending on month, calendar-quarter or financial-year (31 March) ends.
+ * Split (from, to] into consecutive periods ending on month, calendar-quarter, financial-year (31 March:
+ * 'yearly') or calendar-year (31 December: 'calendar_yearly') ends.
  * @returns [{ label, from, to }] where each `from` is the closing date before the period
  */
 export function splitPeriods(from, to, frequency = 'monthly') {
@@ -855,7 +1092,10 @@ export function splitPeriods(from, to, frequency = 'monthly') {
     const first = addDays(cursor, 1);
     let end;
     let label;
-    if (frequency === 'yearly') {
+    if (frequency === 'calendar_yearly') {
+      end = `${first.slice(0, 4)}-12-31`;
+      label = first.slice(0, 4);
+    } else if (frequency === 'yearly') {
       const fy = fyStart(first);
       end = `${Number(fy.slice(0, 4)) + 1}-03-31`;
       label = `FY ${fy.slice(0, 4)}-${String(Number(fy.slice(0, 4)) + 1).slice(2)}`;
@@ -875,37 +1115,71 @@ export function splitPeriods(from, to, frequency = 'monthly') {
   return out;
 }
 
+/** The close before the accounts' first day (earliest performance_start_date, else inception_date), or null. */
+export async function inceptionOpen(db, accountIds) {
+  const start = earliest((await accountMeta(db, accountIds)).map((a) => a.start_date));
+  return start ? addDays(start, -1) : null;
+}
+
 /**
- * Returns period by period (monthly, quarterly or by financial year) with the benchmark alongside.
- * Period returns are not annualized. `cumulative_return_pct` links the rows from the start.
+ * Returns period by period (monthly, quarterly, by financial year or by calendar year) with the benchmark
+ * alongside. Period returns are not annualized. `cumulative_return_pct` links the rows from the start. Every row
+ * carries the return after and before expenses (`net_return_pct`, `gross_return_pct`); `return_pct` is the one
+ * asked for. A first or last period in which the accounts held capital for only some of the days is measured over
+ * those days, and so is its benchmark (`measured_from`, `measured_to`); a period with no capital has no benchmark figure.
  * @param opts { frequency = 'monthly', method, beforeExpenses }
- * @returns { from, to, frequency, method, benchmark, rows: [{ label, from, to, begin_value, net_flow, expenses, end_value, gain,
- *            return, return_pct, cumulative_return_pct, benchmark_return_pct, excess_return_pct }], totals: { net_flow, expenses, gain, return_pct, benchmark_return_pct, excess_return_pct } }
+ * @returns { from, to, frequency, method, benchmark, rows: [{ label, from, to, measured_from, measured_to, begin_value, net_flow, expenses,
+ *            end_value, gain, return, return_pct, net_return_pct, gross_return_pct, cumulative_return_pct, benchmark_return_pct, excess_return_pct }],
+ *            totals: { net_flow, expenses, gain, return_pct, net_return_pct, gross_return_pct, annualized_return_pct, benchmark_return_pct,
+ *            benchmark_annualized_return_pct, excess_return_pct }, notes }
  */
 export async function periodHistory(db, accountIds, from, to, { frequency = 'monthly', method, beforeExpenses = false } = {}) {
   checkRange(from, to);
-  if (!['monthly', 'quarterly', 'yearly'].includes(frequency)) throw badRequest('frequency must be monthly, quarterly or yearly', [{ path: 'frequency', message: 'Unknown frequency' }]);
+  if (!FREQUENCIES.includes(frequency)) throw badRequest('frequency must be monthly, quarterly, yearly or calendar_yearly', [{ path: 'frequency', message: 'Unknown frequency' }]);
   const m = await resolveMethod(db, method);
+  const threshold = await annualizeThreshold(db);
   await ensureDaily(db, accountIds, from, to);
   const totals = await loadTotals(db, accountIds, from, to);
-  const benchmark = await resolveBenchmark(db, accountIds, to);
+  const calcB = await benchmarkCalc(db);
+  const schedule = await benchmarkSchedule(db, accountIds, from, to);
+  const benchmark = schedule.current;
+  const bench = (x) => (benchmark && x.active ? scheduleReturn(calcB, schedule.segments, x.from, x.to) : null);
   let linked = ONE;
+  let trimmed = false;
   const rows = [];
   for (const p of splitPeriods(from, to, frequency)) {
-    const calc = calcPeriod(toDays(totals, p.from, p.to, beforeExpenses), m);
+    const x = measure(totals, p.from, p.to, m);
+    const calc = beforeExpenses ? x.gross : x.net;
     if (calc.ret !== null) linked = linked.times(ONE.plus(calc.ret));
-    const b = benchmark ? await safeBenchmarkReturn(db, benchmark.id, p.from, p.to) : null;
+    trimmed ||= x.trimmed;
+    const b = await bench(x);
     rows.push({
-      label: p.label, from: p.from, to: p.to, begin_value: f4(calc.begin), net_flow: f4(calc.flow), expenses: f4(calc.expenses), end_value: f4(calc.end), gain: f4(calc.gain),
-      return: fr(calc.ret), return_pct: pc(calc.ret), cumulative_return_pct: pc(linked.minus(ONE)),
+      label: p.label, from: p.from, to: p.to, measured_from: x.from, measured_to: x.to,
+      begin_value: f4(calc.begin), net_flow: f4(calc.flow), expenses: f4(calc.expenses), end_value: f4(calc.end), gain: f4(calc.gain),
+      return: fr(calc.ret), return_pct: pc(calc.ret), net_return_pct: pc(x.net.ret), gross_return_pct: pc(x.gross.ret),
+      cumulative_return_pct: pc(linked.minus(ONE)),
       benchmark_return_pct: pc(b), excess_return_pct: pc(minus(calc.ret, b)),
     });
   }
-  const whole = calcPeriod(toDays(totals, from, to, beforeExpenses), m);
-  const bWhole = benchmark ? await safeBenchmarkReturn(db, benchmark.id, from, to) : null;
+  const x = measure(totals, from, to, m);
+  const whole = beforeExpenses ? x.gross : x.net;
+  const used = daysBetween(x.from, x.to);
+  const bWhole = await bench(x);
+  const ann = annualized(whole, m, used, threshold);
+  const notes = ['Period returns are not annualized.'];
+  if (trimmed || x.trimmed) notes.push(TRIMMED_NOTE);
+  if (benchmark) notes.push(...await scheduleNotes(schedule, calcB));
+  if (!whole.expenses.isZero()) notes.push(EXPENSES_NOTE);
   return {
     from, to, frequency, method: m, before_expenses: !!beforeExpenses, benchmark, rows,
-    totals: { label: 'Whole period', net_flow: f4(whole.flow), expenses: f4(whole.expenses), gain: f4(whole.gain), return_pct: pc(whole.ret), benchmark_return_pct: pc(bWhole), excess_return_pct: pc(minus(whole.ret, bWhole)) },
+    totals: {
+      label: 'Whole period', net_flow: f4(whole.flow), expenses: f4(whole.expenses), gain: f4(whole.gain), return_pct: pc(whole.ret),
+      net_return_pct: pc(x.net.ret), gross_return_pct: pc(x.gross.ret),
+      measured_from: x.from, measured_to: x.to, days: used, annualized_return_pct: pc(ann),
+      benchmark_return_pct: pc(bWhole), benchmark_annualized_return_pct: ann !== null && bWhole !== null ? pc(annualize(bWhole, used, { threshold })) : null,
+      excess_return_pct: pc(minus(whole.ret, bWhole)),
+    },
+    notes,
   };
 }
 
@@ -936,17 +1210,66 @@ export async function assertCompositeVisible(db, user, compositeId, { orOwnEmpty
   if (!ok) throw notFound('Composite');
 }
 
+export const MEMBERSHIP_RULES = ['daily', 'full_months'];
+export const COMPOSITE_WEIGHTINGS = ['asset', 'equal'];
+
 /**
- * Daily composite rows. On each day the composite is the accounts that are members that day (entry_date to
- * exit_date inclusive): opening = their values at the previous close, flow and closing = theirs for the day.
- * So an account contributes its own return for each day it is a member, weighted by its opening assets.
+ * The days a membership counts under the composite's rule.
+ *   daily: from entry_date to exit_date, both inclusive.
+ *   full_months: from the start of the first full calendar month under management (the entry month itself when
+ *     the entry date is the 1st, else the month after) to the end of the last full month (the exit month itself
+ *     when the exit date is its last day, else the month before).
+ * @returns { from, to | null } or null when no day qualifies
  */
-async function compositeDays(db, compositeId, from, to) {
-  const members = await many(db, 'select account_id, entry_date, exit_date from composite_member where composite_id = $1 order by entry_date, id', [compositeId]);
+export function membershipWindow(member, rule = 'daily') {
+  if (rule !== 'full_months') return { from: member.entry_date, to: member.exit_date ?? null };
+  const from = member.entry_date === monthStart(member.entry_date) ? member.entry_date : addDays(monthEnd(member.entry_date), 1);
+  let to = null;
+  if (member.exit_date) to = member.exit_date === monthEnd(member.exit_date) ? member.exit_date : addDays(monthStart(member.exit_date), -1);
+  return to !== null && to < from ? null : { from, to };
+}
+
+function checkWeighting(weighting) {
+  if (!COMPOSITE_WEIGHTINGS.includes(weighting)) throw badRequest('weighting must be asset or equal', [{ path: 'weighting', message: 'Unknown weighting' }]);
+}
+
+/**
+ * Daily composite rows. On each day the composite is the accounts that count that day: inside their membership
+ * window (membershipWindow, by the composite's `membership_rule`) and, when the composite has `minimum_assets`,
+ * worth at least that much at the close before their first member day of the calendar month (an account below
+ * it sits the whole month out).
+ *   asset weighting: opening = the members' values at the previous close, flow and closing = theirs for the day,
+ *     so each account contributes its own return weighted by its opening assets.
+ *   equal weighting: the day's return is the simple average of the members' own returns that day (members
+ *     with no capital that day are left out), i.e. equal weights reset every day.
+ * `return` is after expenses, `gross_return` before (the members' expenses of the day added back).
+ */
+async function compositeDays(db, composite, from, to, { weighting = 'asset' } = {}) {
+  checkWeighting(weighting);
+  const members = await many(db, 'select account_id, entry_date, exit_date from composite_member where composite_id = $1 order by entry_date, id', [composite.id]);
+  const rule = MEMBERSHIP_RULES.includes(composite.membership_rule) ? composite.membership_rule : 'daily';
+  const minimum = composite.minimum_assets === null || composite.minimum_assets === undefined ? ZERO : D(composite.minimum_assets);
+  const windows = members.map((m) => ({ account_id: m.account_id, ...(membershipWindow(m, rule) ?? { from: null }) })).filter((w) => w.from);
   const accountIds = [...new Set(members.map((m) => m.account_id))];
-  await ensureDaily(db, accountIds, from, to);
-  const byAccount = await loadByAccount(db, accountIds, from, to);
-  const isMember = (accountId, date) => members.some((m) => m.account_id === accountId && m.entry_date <= date && (!m.exit_date || date <= m.exit_date));
+  // The minimum is tested at the close before the month, which can lie before `from`.
+  const loadFrom = minimum.gt(0) ? [from, addDays(monthStart(addDays(from, 1)), -1)].sort()[0] : from;
+  await ensureDaily(db, accountIds, loadFrom, to);
+  const byAccount = await loadByAccount(db, accountIds, loadFrom, to);
+  const windowOn = (id, date) => windows.find((w) => w.account_id === id && w.from <= date && (!w.to || date <= w.to));
+  const passes = new Map();
+  const meetsMinimum = (id, date) => {
+    if (!minimum.gt(0)) return true;
+    const key = `${id}|${date.slice(0, 7)}`;
+    if (!passes.has(key)) {
+      const first = monthStart(date);
+      const last = monthEnd(date);
+      const w = windows.find((x) => x.account_id === id && x.from <= last && (!x.to || x.to >= first));
+      const firstDay = w && w.from > first ? w.from : first;
+      passes.set(key, (byAccount.get(id).get(addDays(firstDay, -1))?.value ?? ZERO).gte(minimum));
+    }
+    return passes.get(key);
+  };
+  const isMember = (id, date) => !!windowOn(id, date) && meetsMinimum(id, date);
   const dates = eachDay(from, to);
   const rows = [];
   let index = new Decimal(100);
@@ -954,7 +1277,11 @@ async function compositeDays(db, compositeId, from, to) {
     let open = ZERO;
     let flow = ZERO;
     let close = ZERO;
+    let expenses = ZERO;
     let accounts = 0;
+    let sumNet = ZERO;
+    let sumGross = ZERO;
+    let measured = 0;
     for (const id of accountIds) {
       if (!isMember(id, dates[i])) continue;
       const series = byAccount.get(id);
@@ -963,15 +1290,25 @@ async function compositeDays(db, compositeId, from, to) {
       open = open.plus(prev.value);
       flow = flow.plus(cur.flow);
       close = close.plus(cur.value);
+      expenses = expenses.plus(cur.expenses);
       accounts += 1;
+      if (weighting === 'equal') {
+        const own = dayReturn(prev.value, cur.flow, cur.value, 0);
+        if (!own.flagged) {
+          sumNet = sumNet.plus(own.return);
+          sumGross = sumGross.plus(dayReturn(prev.value, cur.flow, cur.value, cur.expenses).return);
+          measured += 1;
+        }
+      }
     }
-    const denom = open.plus(flow);
-    const flagged = accounts > 0 && denom.lte(0) && !(denom.isZero() && close.isZero());
-    const ret = denom.gt(0) ? close.div(denom).minus(ONE) : ZERO;
+    const net = dayReturn(open, flow, close, 0);
+    const gross = dayReturn(open, flow, close, expenses);
+    const ret = weighting === 'equal' ? (measured ? sumNet.div(measured) : ZERO) : net.return;
+    const grossRet = weighting === 'equal' ? (measured ? sumGross.div(measured) : ZERO) : gross.return;
     index = index.times(ONE.plus(ret));
-    rows.push({ date: dates[i], open, flow, close, accounts, return: ret, index, flagged });
+    rows.push({ date: dates[i], open, flow, close, accounts, return: ret, gross_return: grossRet, index, flagged: accounts > 0 && net.flagged && !net.empty });
   }
-  return { members, rows };
+  return { members, accountIds, byAccount, isMember, rows };
 }
 
 function compositeDefaultFrom(composite, members) {
@@ -979,135 +1316,334 @@ function compositeDefaultFrom(composite, members) {
   return start ? addDays(start, -1) : null;
 }
 
+const linkRows = (rows, key) => rows.reduce((acc, r) => acc.times(ONE.plus(r[key])), ONE).minus(ONE);
+
 /**
- * Composite return for a period: the asset-weighted time-weighted return of the member accounts, each counted
- * only on the days it was a member.
- * @returns { composite: { id, code, name, ... }, from, to, days, return, annualized_return, annualized, return_pct,
+ * Composite return for a period: the time-weighted return of the member accounts, each counted only on the days
+ * it was a member (see compositeDays for the membership rule, the minimum size and the weighting).
+ * @param opts { weighting: 'asset' (default) | 'equal' }
+ * @returns { composite: { id, code, name, ... }, from, to, days, weighting, return, annualized_return, annualized, return_pct,
+ *            gross_return, gross_return_pct (before expenses, annualized like return_pct), net_return_pct (= return_pct),
  *            accounts (members on `to`), assets (their value on `to`), flagged_days }
  */
-export async function compositeReturn(db, compositeId, from, to) {
+export async function compositeReturn(db, compositeId, from, to, { weighting = 'asset' } = {}) {
   checkRange(from, to);
   if (daysBetween(from, to) > MAX_COMPOSITE_DAYS) throw badRequest('Choose a period of at most twenty years', [{ path: 'from', message: 'Range too long' }]);
   const composite = await getComposite(db, compositeId);
   const threshold = await annualizeThreshold(db);
-  const { rows } = await compositeDays(db, compositeId, from, to);
-  const ret = rows.reduce((acc, r) => acc.times(ONE.plus(r.return)), ONE).minus(ONE);
+  const { rows } = await compositeDays(db, composite, from, to, { weighting });
+  const ret = linkRows(rows, 'return');
+  const gross = linkRows(rows, 'gross_return');
   const days = daysBetween(from, to);
   const ann = days > threshold ? annualize(ret, days, { threshold }) : null;
   const last = rows[rows.length - 1];
   return {
-    composite, from, to, days, return: fr(ret), annualized_return: fr(ann), annualized: ann !== null, return_pct: pc(ann ?? ret),
+    composite, from, to, days, weighting, return: fr(ret), annualized_return: fr(ann), annualized: ann !== null, return_pct: pc(ann ?? ret),
+    gross_return: fr(gross), gross_return_pct: pc(annualize(gross, days, { threshold })), net_return_pct: pc(ann ?? ret),
     accounts: last?.accounts ?? 0, assets: f4(last?.close ?? ZERO), flagged_days: rows.filter((r) => r.flagged).length,
   };
 }
 
+/** Sentences that state how a composite is built, for report notes and the screen. */
+export function compositeRuleNotes(composite, weighting = 'asset') {
+  const notes = [
+    composite.membership_rule === 'full_months'
+      ? 'An account joins at the start of its first full calendar month under management and leaves at the end of its last full month.'
+      : 'An account counts on every day from its entry date to its exit date.',
+  ];
+  if (composite.minimum_assets !== null && composite.minimum_assets !== undefined && D(composite.minimum_assets).gt(0)) {
+    notes.push(`An account worth less than ${D(composite.minimum_assets).toFixed(2)} at the start of a month is left out for that month.`);
+  }
+  notes.push(weighting === 'equal'
+    ? 'Equal-weighted: each day\'s return is the simple average of the member accounts\' time-weighted returns that day.'
+    : 'Asset-weighted: the time-weighted return of the member accounts taken together, each weighted by its assets at the start of the day.');
+  notes.push('Net is after everything charged to the accounts; gross adds back the amounts posted as expenses (fees and charges, with their taxes). Trading costs stay in both.');
+  return notes;
+}
+
 /**
- * Monthly composite table: return, number of accounts and composite assets at each month end, benchmark and
- * cumulative return. `from` defaults to the day before the composite's inception date (else its first entry date).
- * @returns { composite, from, to, rows: [{ label, from, to, return, return_pct, cumulative_return_pct, accounts, assets,
- *            benchmark_return_pct, excess_return_pct }], total: compositeReturn-like summary }
+ * Monthly composite table: return after and before expenses, number of accounts and composite assets at each
+ * month end, benchmark and cumulative return. `from` defaults to the day before the composite's inception date
+ * (else its first entry date).
+ * @param opts { weighting: 'asset' (default) | 'equal' }
+ * @returns { composite, from, to, weighting, rows: [{ label, from, to, return, return_pct, net_return_pct, gross_return_pct, cumulative_return_pct,
+ *            accounts, assets, benchmark_return_pct, excess_return_pct }], total: compositeReturn-like summary, notes }
  */
-export async function compositeMonthly(db, compositeId, from, to) {
+export async function compositeMonthly(db, compositeId, from, to, { weighting = 'asset' } = {}) {
+  checkWeighting(weighting);
   const composite = await getComposite(db, compositeId);
   const memberRows = await many(db, 'select entry_date from composite_member where composite_id = $1', [compositeId]);
   const start = from ?? compositeDefaultFrom(composite, memberRows);
-  if (!start || start >= to) return { composite, from: start, to, rows: [], total: null };
+  const notes = compositeRuleNotes(composite, weighting);
+  if (!start || start >= to) return { composite, from: start, to, weighting, rows: [], total: null, notes };
   if (daysBetween(start, to) > MAX_COMPOSITE_DAYS) throw badRequest('Choose a period of at most twenty years', [{ path: 'from', message: 'Range too long' }]);
   const threshold = await annualizeThreshold(db);
-  const { rows: days } = await compositeDays(db, compositeId, start, to);
+  const calcB = await benchmarkCalc(db);
+  const { rows: days } = await compositeDays(db, composite, start, to, { weighting });
   const byDate = new Map(days.map((d) => [d.date, d]));
   let linked = ONE;
+  let linkedGross = ONE;
   const rows = [];
   for (const p of splitPeriods(start, to, 'monthly')) {
-    let r = ONE;
-    for (const d of eachDay(addDays(p.from, 1), p.to)) r = r.times(ONE.plus(byDate.get(d)?.return ?? ZERO));
-    const ret = r.minus(ONE);
-    linked = linked.times(r);
+    const inside = eachDay(addDays(p.from, 1), p.to).map((d) => byDate.get(d)).filter(Boolean);
+    const ret = linkRows(inside, 'return');
+    const gross = linkRows(inside, 'gross_return');
+    linked = linked.times(ONE.plus(ret));
+    linkedGross = linkedGross.times(ONE.plus(gross));
     const end = byDate.get(p.to);
-    const b = composite.benchmark_id ? await safeBenchmarkReturn(db, composite.benchmark_id, p.from, p.to) : null;
+    const b = composite.benchmark_id ? await calcB.ret(composite.benchmark_id, p.from, p.to) : null;
     rows.push({
-      label: p.label, from: p.from, to: p.to, return: fr(ret), return_pct: pc(ret), cumulative_return_pct: pc(linked.minus(ONE)),
+      label: p.label, from: p.from, to: p.to, return: fr(ret), return_pct: pc(ret), net_return_pct: pc(ret), gross_return_pct: pc(gross),
+      cumulative_return_pct: pc(linked.minus(ONE)),
       accounts: end?.accounts ?? 0, assets: f4(end?.close ?? ZERO), benchmark_return_pct: pc(b), excess_return_pct: pc(minus(ret, b)),
     });
   }
   const ret = linked.minus(ONE);
   const n = daysBetween(start, to);
   const ann = n > threshold ? annualize(ret, n, { threshold }) : null;
-  const bWhole = composite.benchmark_id ? await safeBenchmarkReturn(db, composite.benchmark_id, start, to) : null;
+  const bWhole = composite.benchmark_id ? await calcB.ret(composite.benchmark_id, start, to) : null;
   const bShown = bWhole === null ? null : annualize(bWhole, n, { threshold });
   const last = days[days.length - 1];
   return {
-    composite, from: start, to, rows,
+    composite, from: start, to, weighting, rows,
     total: {
       days: n, return: fr(ret), annualized_return: fr(ann), annualized: ann !== null, return_pct: pc(ann ?? ret),
+      net_return_pct: pc(ann ?? ret), gross_return_pct: pc(annualize(linkedGross.minus(ONE), n, { threshold })),
       benchmark_return_pct: pc(bShown), excess_return_pct: pc(minus(ann ?? ret, bShown)),
       accounts: last?.accounts ?? 0, assets: f4(last?.close ?? ZERO), flagged_days: days.filter((d) => d.flagged).length,
     },
+    notes,
   };
+}
+
+/** Net value of every account of the firm that had started by `date` (filling the daily value where it is missing). */
+async function firmAssetsOn(db, date) {
+  const ids = (await many(db, 'select id from account where coalesce(performance_start_date, inception_date) <= $1 order by id', [date])).map((r) => r.id);
+  if (!ids.length) return ZERO;
+  await ensureDaily(db, ids, date, date);
+  return D((await one(db, 'select coalesce(sum(net_value), 0) as value from account_value_daily where account_id = any($1) and date = $2', [ids, date])).value);
+}
+
+export const COMPOSITE_YEARS = ['financial', 'calendar'];
+const THREE_YEAR_MONTHS = 36;
+
+/**
+ * Year-by-year composite presentation: return after and before expenses, benchmark, number of accounts and
+ * composite assets at each year end, the share of firm assets, internal dispersion and three-year risk.
+ *
+ * - Years are financial years (to 31 March) or calendar years. The first and the last row can be part years
+ *   (`full_year: false`); returns of part years are not annualized.
+ * - Internal dispersion, full years only: the standard deviation of the annual returns (before expenses) of the
+ *   accounts that were in the composite on every day of the year. Equal-weighted is the population standard
+ *   deviation; asset-weighted weighs each account by its value at the start of the year (with money that arrived on
+ *   the first day). Not shown
+ *   (null) when fewer than the composite's `dispersion_min_accounts` (default 6) accounts were in for the whole year.
+ * - Three-year standard deviation: the sample standard deviation of the 36 monthly returns (before expenses, full
+ *   calendar months) ending at the year end, times sqrt(12), for the composite and for its benchmark. null until
+ *   36 full months exist.
+ * - Firm assets: the net value of every account on the platform that had started by the year end.
+ *
+ * @param opts { from (opening close; default the composite's start), year: 'financial' | 'calendar', weighting, firmAssets = true }
+ * @returns { composite, from, to, year, weighting, dispersion_min_accounts, rows: [{ label, from, to, full_year, net_return_pct, gross_return_pct,
+ *   benchmark_return_pct, excess_return_pct, accounts, assets, firm_assets, pct_of_firm_assets, dispersion_accounts,
+ *   dispersion_asset_weighted_pct, dispersion_equal_weighted_pct, three_year_sd_pct, benchmark_three_year_sd_pct }], notes }
+ */
+export async function compositeAnnual(db, compositeId, to, { from = null, year = 'financial', weighting = 'asset', firmAssets = true } = {}) {
+  checkWeighting(weighting);
+  if (!COMPOSITE_YEARS.includes(year)) throw badRequest('year must be financial or calendar', [{ path: 'year', message: 'Unknown kind of year' }]);
+  const composite = await getComposite(db, compositeId);
+  const memberRows = await many(db, 'select entry_date from composite_member where composite_id = $1', [compositeId]);
+  const start = from ?? compositeDefaultFrom(composite, memberRows);
+  const minAccounts = Number(composite.dispersion_min_accounts ?? 6);
+  const notes = [
+    ...compositeRuleNotes(composite, weighting),
+    `Internal dispersion is the standard deviation of the annual returns, before expenses, of the accounts that were in the composite for the whole year: equal-weighted (population) and weighted by assets at the start of the year. It is not shown for a year with fewer than ${minAccounts} such accounts, or for a part year.`,
+    'Three-year standard deviation is the sample standard deviation of the 36 monthly returns, before expenses, to the year end, multiplied by the square root of 12. It is shown once 36 full months exist.',
+    ...(firmAssets ? ['Firm assets are the net value of every account on the platform that had started by the year end.'] : []),
+    'Returns for part years are not annualized.',
+  ];
+  const base = { composite, from: start, to, year, weighting, dispersion_min_accounts: minAccounts };
+  if (!start || start >= to) return { ...base, rows: [], notes };
+  if (daysBetween(start, to) > MAX_COMPOSITE_DAYS) throw badRequest('Choose a period of at most twenty years', [{ path: 'from', message: 'Range too long' }]);
+  const calcB = await benchmarkCalc(db);
+  const cd = await compositeDays(db, composite, start, to, { weighting });
+  const byDate = new Map(cd.rows.map((d) => [d.date, d]));
+  const inside = (a, b) => eachDay(addDays(a, 1), b).map((d) => byDate.get(d)).filter(Boolean);
+
+  // Full calendar months, for the three-year figures.
+  const months = splitPeriods(start, to, 'monthly')
+    .filter((p) => p.to === monthEnd(p.to) && p.from === addDays(monthStart(p.to), -1))
+    .map((p) => ({ ...p, gross: linkRows(inside(p.from, p.to), 'gross_return') }));
+
+  const rows = [];
+  for (const p of splitPeriods(start, to, year === 'calendar' ? 'calendar_yearly' : 'yearly')) {
+    const first = addDays(p.from, 1);
+    const naturalEnd = year === 'calendar' ? `${first.slice(0, 4)}-12-31` : `${Number(fyStart(first).slice(0, 4)) + 1}-03-31`;
+    const naturalFirst = year === 'calendar' ? `${first.slice(0, 4)}-01-01` : fyStart(first);
+    const fullYear = first === naturalFirst && p.to === naturalEnd;
+    const days = inside(p.from, p.to);
+    const net = linkRows(days, 'return');
+    const gross = linkRows(days, 'gross_return');
+    const end = byDate.get(p.to);
+    const b = composite.benchmark_id ? await calcB.ret(composite.benchmark_id, p.from, p.to) : null;
+
+    let dispersion = { accounts: null, asset: null, equal: null };
+    if (fullYear) {
+      const dates = eachDay(first, p.to);
+      const whole = cd.accountIds.filter((id) => dates.every((d) => cd.isMember(id, d)));
+      dispersion.accounts = whole.length;
+      if (whole.length >= minAccounts) {
+        const own = whole.map((id) => twrDaily(toDays(cd.byAccount.get(id), p.from, p.to, true)).return);
+        // Assets at the start of the year: the opening value plus what arrived on the first day (flows count from the start of their day).
+        const weights = whole.map((id) => {
+          const series = cd.byAccount.get(id);
+          return Decimal.max((series.get(p.from)?.value ?? ZERO).plus(series.get(first)?.flow ?? ZERO), ZERO);
+        });
+        dispersion = { accounts: whole.length, asset: weightedStdev(own, weights), equal: stdev(own, { population: true }) };
+      }
+    }
+
+    let sd = null;
+    let bSd = null;
+    const at = months.findIndex((mth) => mth.to === p.to);
+    if (at >= THREE_YEAR_MONTHS - 1) {
+      const window = months.slice(at - THREE_YEAR_MONTHS + 1, at + 1);
+      // The 36 months must follow one another without a gap.
+      if (window.every((mth, i) => i === 0 || mth.from === window[i - 1].to)) {
+        sd = volatility(window.map((mth) => mth.gross), 12);
+        if (composite.benchmark_id) {
+          const bs = [];
+          for (const mth of window) bs.push(await calcB.ret(composite.benchmark_id, mth.from, mth.to));
+          bSd = bs.every((r) => r !== null) ? volatility(bs, 12) : null;
+        }
+      }
+    }
+
+    const assets = end?.close ?? ZERO;
+    const firm = firmAssets ? await firmAssetsOn(db, p.to) : null;
+    rows.push({
+      label: p.label, from: p.from, to: p.to, full_year: fullYear,
+      net_return_pct: pc(net), gross_return_pct: pc(gross), benchmark_return_pct: pc(b), excess_return_pct: pc(minus(net, b)),
+      accounts: end?.accounts ?? 0, assets: f4(assets),
+      firm_assets: firm === null ? null : f4(firm), pct_of_firm_assets: firm !== null && firm.gt(0) ? pc(assets.div(firm)) : null,
+      dispersion_accounts: dispersion.accounts, dispersion_asset_weighted_pct: pc(dispersion.asset), dispersion_equal_weighted_pct: pc(dispersion.equal),
+      three_year_sd_pct: pc(sd), benchmark_three_year_sd_pct: pc(bSd),
+    });
+  }
+  return { ...base, rows, notes };
 }
 
 // ---- risk ----
 
+export const RISK_FREQUENCIES = ['daily', 'monthly'];
+export const DEVIATIONS = ['sample', 'population'];
+
 /**
- * Risk-adjusted measures for a period, from daily time-weighted returns on weekdays (Saturday and Sunday are
- * folded into Monday; 252 periods a year). Leading days before the first capital are left out. The risk-free
- * rate is the `risk_free_rate_pct` parameter (default 6.5). Benchmark-relative measures need a benchmark with
- * values over the period.
- * @param opts { beforeExpenses, benchmarkId }
- * @returns { from, to, observations, risk_free_rate_pct, benchmark,
- *   portfolio: { return_pct, annualized_return_pct, volatility_pct, max_drawdown_pct, drawdown_peak_date, drawdown_trough_date, sharpe, sortino },
+ * Risk-adjusted measures for a period.
+ *   frequency 'daily' (default): daily time-weighted returns on weekdays (Saturday and Sunday fold into Monday),
+ *     252 periods a year.
+ *   frequency 'monthly': time-weighted returns for full calendar months, 12 periods a year; a part month at
+ *     the start or the end of the period is left out of the risk measures (the return shown still covers it).
+ * Leading days before the first capital are left out. The risk-free rate is the `risk_free_rate_pct` parameter
+ * (an annual rate; divided by the periods a year for one period). Standard deviation is the sample one unless
+ * `deviation` is 'population'. Below the `risk_min_daily_observations` / `risk_min_monthly_observations` parameter
+ * (20 / 12) volatility, the ratios and every benchmark-relative risk measure are null and a note says so; the
+ * return and the drawdown are still shown. Benchmark-relative measures need a benchmark with values over the period;
+ * without a `benchmarkId` the accounts' own benchmark is used, chained where it changed.
+ * @param opts { beforeExpenses, benchmarkId, frequency, deviation }
+ * @returns { from, to, frequency, periods_per_year, observations, minimum_observations, sufficient, risk_free_rate_pct, benchmark, conventions,
+ *   portfolio: { return_pct, annualized_return_pct, volatility_pct, downside_deviation_pct, max_drawdown_pct, drawdown_peak_date, drawdown_trough_date, sharpe, sortino },
  *   benchmark_stats: { return_pct, volatility_pct, max_drawdown_pct } | null,
- *   relative: { excess_return_pct, beta, tracking_error_pct, information_ratio } | null, notes }
+ *   relative: { excess_return_pct, beta, tracking_error_pct, information_ratio, up_capture, down_capture, jensen_alpha_pct, treynor } | null, notes }
  */
-export async function riskSummary(db, accountIds, from, to, { beforeExpenses = false, benchmarkId } = {}) {
+export async function riskSummary(db, accountIds, from, to, { beforeExpenses = false, benchmarkId, frequency = 'daily', deviation = 'sample' } = {}) {
   checkRange(from, to);
+  if (!RISK_FREQUENCIES.includes(frequency)) throw badRequest('frequency must be daily or monthly', [{ path: 'frequency', message: 'Unknown frequency' }]);
+  if (!DEVIATIONS.includes(deviation)) throw badRequest('deviation must be sample or population', [{ path: 'deviation', message: 'Unknown kind of standard deviation' }]);
   await ensureDaily(db, accountIds, from, to);
   const threshold = await annualizeThreshold(db);
   const rfPct = D(await getParam(db, 'risk_free_rate_pct', '6.5'));
   const rf = rfPct.div(100);
+  const monthly = frequency === 'monthly';
+  const ppy = monthly ? 12 : 252;
+  const minParam = Number(await getParam(db, monthly ? 'risk_min_monthly_observations' : 'risk_min_daily_observations', monthly ? 12 : 20));
+  const minimum = Number.isInteger(minParam) && minParam >= 2 ? minParam : 2;
+  const sdOpts = { population: deviation === 'population' };
   const t = twrDaily(toDays(await loadTotals(db, accountIds, from, to), from, to, beforeExpenses));
-  const notes = ['Daily time-weighted returns on weekdays, annualized with 252 periods a year.'];
+  const notes = [monthly
+    ? 'Time-weighted returns for full calendar months, annualized with 12 periods a year. A part month at the start or the end of the period is left out of the risk measures.'
+    : 'Daily time-weighted returns on weekdays, annualized with 252 periods a year.'];
 
-  // Index levels on weekdays, starting from the last day without capital (or `from`).
+  // Index levels, starting from the last day without capital (or `from`).
   let startAt = 0;
   while (startAt < t.days.length && t.days[startAt].flagged && t.days[startAt].empty) startAt += 1;
   const points = [{ date: startAt === 0 ? from : t.days[startAt - 1].date, index: new Decimal(100) }];
   for (const d of t.days.slice(startAt)) points.push({ date: d.date, index: d.index });
-  const kept = points.filter((p, i) => i === 0 || i === points.length - 1 || !isWeekend(p.date));
+  const firstPoint = points[0];
+  const lastPoint = points[points.length - 1];
+  const kept = monthly
+    ? points.filter((p) => p.date === monthEnd(p.date))
+    : points.filter((p, i) => i === 0 || i === points.length - 1 || !isWeekend(p.date));
   const returns = [];
   for (let i = 1; i < kept.length; i += 1) returns.push(kept[i].index.div(kept[i - 1].index).minus(ONE));
   const dates = kept.map((p) => p.date);
+  const enough = returns.length >= minimum;
+  const gate = (v) => (enough ? v : null);
 
   const sixDp = (d) => (d === null ? null : d.toFixed(6));
-  const total = returns.reduce((acc, r) => acc.times(ONE.plus(r)), ONE).minus(ONE);
-  const span = dates.length > 1 ? daysBetween(dates[0], dates[dates.length - 1]) : 0;
+  const total = lastPoint.index.div(firstPoint.index).minus(ONE);
+  const span = daysBetween(firstPoint.date, lastPoint.date);
   const dd = maxDrawdown(returns);
+  const rfPeriod = rf.div(ppy);
+  const downside = returns.length ? downsideDeviation(returns, rfPeriod).times(new Decimal(ppy).sqrt()) : null;
   const portfolio = {
     return_pct: pc(total), annualized_return_pct: span > threshold ? pc(annualize(total, span, { threshold })) : null,
-    volatility_pct: pc(volatility(returns)), max_drawdown_pct: pc(dd.drawdown),
+    volatility_pct: pc(gate(volatility(returns, ppy, sdOpts))), downside_deviation_pct: pc(gate(downside)), max_drawdown_pct: pc(dd.drawdown),
     drawdown_peak_date: dd.trough >= 0 ? dates[dd.peak + 1] : null, drawdown_trough_date: dd.trough >= 0 ? dates[dd.trough + 1] : null,
-    sharpe: sixDp(sharpe(returns, rf)), sortino: sixDp(sortino(returns, rf)),
+    sharpe: sixDp(gate(sharpe(returns, rf, ppy, sdOpts))), sortino: sixDp(gate(sortino(returns, rf, ppy))),
   };
 
-  const benchmark = benchmarkId
-    ? await one(db, 'select id, code, name from benchmark where id = $1', [benchmarkId])
-    : await resolveBenchmark(db, accountIds, to);
+  const calcB = await benchmarkCalc(db);
+  const schedule = benchmarkId
+    ? { segments: [{ from, to, benchmark: await one(db, 'select id, code, name from benchmark where id = $1', [benchmarkId]) }], changed: false }
+    : await benchmarkSchedule(db, accountIds, from, to);
+  const benchmark = benchmarkId ? schedule.segments[0].benchmark : schedule.current;
   let benchmarkStats = null;
   let relative = null;
   if (!benchmark) notes.push('No benchmark is set for these accounts, so beta, tracking error and information ratio are not shown.');
-  else if (returns.length) {
-    const levels = await benchmarkLevels(db, benchmark.id, dates);
-    if (dates.every((d) => levels.has(d))) {
+  else if (points.length > 1) {
+    const levelDates = [...new Set([firstPoint.date, ...dates, lastPoint.date])].sort();
+    const levels = await scheduleLevels(db, schedule.segments, levelDates, calcB);
+    if (levelDates.every((d) => levels.has(d))) {
       const bReturns = [];
       for (let i = 1; i < dates.length; i += 1) bReturns.push(levels.get(dates[i]).div(levels.get(dates[i - 1])).minus(ONE));
-      const bTotal = bReturns.reduce((acc, r) => acc.times(ONE.plus(r)), ONE).minus(ONE);
-      benchmarkStats = { return_pct: pc(bTotal), volatility_pct: pc(volatility(bReturns)), max_drawdown_pct: pc(maxDrawdown(bReturns).drawdown) };
+      const bTotal = levels.get(lastPoint.date).div(levels.get(firstPoint.date)).minus(ONE);
+      benchmarkStats = { return_pct: pc(bTotal), volatility_pct: pc(gate(volatility(bReturns, ppy, sdOpts))), max_drawdown_pct: pc(maxDrawdown(bReturns).drawdown) };
       relative = {
-        excess_return_pct: pc(total.minus(bTotal)), beta: sixDp(beta(returns, bReturns)),
-        tracking_error_pct: pc(trackingError(returns, bReturns)), information_ratio: sixDp(informationRatio(returns, bReturns)),
+        excess_return_pct: pc(total.minus(bTotal)), beta: sixDp(gate(beta(returns, bReturns))),
+        tracking_error_pct: pc(gate(trackingError(returns, bReturns, ppy, sdOpts))), information_ratio: sixDp(gate(informationRatio(returns, bReturns, ppy, sdOpts))),
+        up_capture: sixDp(gate(captureRatio(returns, bReturns, 'up'))), down_capture: sixDp(gate(captureRatio(returns, bReturns, 'down'))),
+        jensen_alpha_pct: pc(gate(jensenAlpha(returns, bReturns, rf, ppy))), treynor: sixDp(gate(treynor(returns, bReturns, rf, ppy))),
       };
+      if (schedule.changed) notes.push(...await scheduleNotes(schedule, calcB));
     } else notes.push(`${benchmark.name} has no values for part of the period, so benchmark-relative measures are not shown.`);
   }
-  if (returns.length < 2) notes.push('There are too few daily returns in this period to measure risk.');
-  return { from, to, before_expenses: !!beforeExpenses, observations: returns.length, risk_free_rate_pct: rfPct.toFixed(4), benchmark, portfolio, benchmark_stats: benchmarkStats, relative, notes };
+  if (!enough) {
+    notes.push(`Only ${returns.length} ${monthly ? 'monthly' : 'daily'} return${returns.length === 1 ? '' : 's'} in this period. Volatility, the ratios and the benchmark-relative risk measures need at least ${minimum} and are not shown; choose a longer period${monthly ? ' or daily returns' : ''}.`);
+  }
+  const conventions = {
+    returns: monthly ? 'Time-weighted returns for full calendar months' : 'Daily time-weighted returns on weekdays; weekends fold into Monday',
+    standard_deviation: deviation === 'population' ? 'Population (divide by n)' : 'Sample (divide by n - 1)',
+    annualization: `Standard deviation x square root of ${ppy}; mean return x ${ppy}`,
+    risk_free_rate: `${rfPct.toFixed(4)}% a year, divided by ${ppy} for one period (${rfPeriod.times(100).toFixed(6)}%)`,
+    downside_deviation: 'Root mean square of the shortfalls below the per-period risk-free rate, over all observations',
+    capture: 'Geometric mean return of the portfolio over that of the benchmark, in the periods the benchmark rose (up) or fell (down)',
+    alpha: 'Jensen: mean excess return less beta x benchmark mean excess return, x periods a year',
+    minimum_observations: `${minimum} ${monthly ? 'monthly' : 'daily'} returns`,
+  };
+  notes.push(`Standard deviation: ${conventions.standard_deviation.toLowerCase()}. Risk-free rate: ${conventions.risk_free_rate}. Downside deviation: ${conventions.downside_deviation.toLowerCase()}.`);
+  return {
+    from, to, before_expenses: !!beforeExpenses, frequency, periods_per_year: ppy, deviation, observations: returns.length, minimum_observations: minimum, sufficient: enough,
+    risk_free_rate_pct: rfPct.toFixed(4), benchmark, conventions, portfolio, benchmark_stats: benchmarkStats, relative, notes,
+  };
 }

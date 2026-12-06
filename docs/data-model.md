@@ -95,7 +95,7 @@ benchmark 1─* benchmark_component, 1─* benchmark_value
 |---|---|
 | `asset_class` | code, name, sort_order |
 | `security_type` | asset_class_id, code, name, family (`equity`, `fund`, `debt`, `deposit`, `discounted`, `future`, `option`, `cash`, `other`) |
-| `security_subtype` | security_type_id, code, name |
+| `security_subtype` | security_type_id, code, name, equity_oriented, holding_period_class (`equity`, `by_listing`, `debt`, `specified_fund`, `always_short`, `other`: when a gain is long term; the periods are parameters) |
 | `issuer` | code, name, kind (company, fund house, government) |
 | `registrar` | code, name |
 | `security` | code, name, isin, security_subtype_id, issuer_id, face_value, lot_size, currency, active, ext_refs |
@@ -184,7 +184,7 @@ report time, so annualization rules stay configurable.
 | `invoice` | account_id, period_from, period_to, number, status, subtotal, tax, total, posted_txn_id |
 | `invoice_line` | invoice_id, component, basis_amount, rate, amount |
 | `credit_note` | invoice_id, amount, reason |
-| `high_water_mark` | account_id, date, value |
+| `high_water_mark` | account_id, date, value_per_unit, fees_charged, fees_charged_per_unit (the performance fee already charged against a mark that never resets, per unit so that it follows deposits and withdrawals), invoice_id |
 
 ## 10. Imports and reconciliation (phase 2)
 
@@ -195,6 +195,10 @@ report time, so annualization rules stay configurable.
 | `import_row` | batch_id, row_no, raw (jsonb), parsed (jsonb), status, errors (jsonb), created_ref |
 | `recon_run` | kind (`holdings`, `cash`, `transactions`, `ledger`), as_of, source_batch_id |
 | `recon_break` | recon_run_id, account_id, security_id, ours, theirs, difference, resolved |
+| `feed_run` / `feed_run_item` | one uploaded or downloaded feed file: feed_code, layout, file hash, counts, status (`preview`, `committed`, `discarded`), batch_id (the import batch it became); its items are what was unmatched, set aside or left out |
+| `feed_alias` / `feed_txn_type_map` | how a code in a published file maps to a security, account or transaction type here, remembered for later files |
+| `feed_profile` / `feed_source` | a firm's own file layout (custodian, bank); where a published file can be downloaded from (all disabled until switched on) |
+| `parallel_run` / `parallel_run_profile` / `parallel_run_file` / `parallel_run_result` / `parallel_run_signoff` | a comparison with another system: settings, the other system's files as loaded, each compared figure with its difference and likely cause, and the sign-offs. The book itself lives in a schema of its own (`prw_<run id>`), never in these tables |
 
 ## 11. Models, orders, constraints (phase 3)
 
@@ -235,6 +239,8 @@ report time, so annualization rules stay configurable.
 | `audit_log` | entity, entity_id, action, before (jsonb), after (jsonb), user_id, at |
 | `action_request` | a request for a second approver: kind, target_table, target_id, target_label, target_path, summary, payload (jsonb), reason, status (`pending`, `approved`, `rejected`, `withdrawn`, `stale`), requested_by, requested_at, decided_by, decided_at, decision_reason, result (jsonb). One pending row per kind and target; never decided by its requester |
 | `job_run` | job, business_date, status, started_at, finished_at, log |
+| `regulatory_account_class` / `regulatory_strategy_class` / `regulatory_security_class` | how accounts, strategies and securities are classed for the regulators' layouts |
+| `regulatory_format_filing` | the filing register of the regulatory formats: format, period, the figures as filed, who prepared and reviewed them |
 | `note` / `task` | user notes and calendar tasks linked to a client |
 
 ## 13. Coverage resolution

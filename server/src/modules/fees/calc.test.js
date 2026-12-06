@@ -317,14 +317,34 @@ describe('performance fee', () => {
   });
 
   it('with a mark that never resets, charges the cumulative fee less what was already charged', () => {
-    // mark stays 100; 20,000 already charged. Now 115 on 10,000 units: 20% x 15 x 10,000 = 30,000 - 20,000 = 10,000
-    const res = performanceFee(base({ terms: terms({ hwm_reset: 'never' }), closing_unit_value: 115, closing_value: 1150000, hwm: { value_per_unit: 100, fees_charged: 20000 } }));
+    // mark stays 100; 20,000 already charged on 10,000 units = 2 a unit. Now 115: (20% x 15 - 2) x 10,000 = 10,000
+    const mark = { value_per_unit: 100, fees_charged: 20000, fees_charged_per_unit: 2 };
+    const res = performanceFee(base({ terms: terms({ hwm_reset: 'never' }), closing_unit_value: 115, closing_value: 1150000, hwm: mark }));
     expect(res.subtotal).toBe('10000.00');
-    expect(res.hwm_after).toMatchObject({ value_per_unit: '100.0000000000', fees_charged: '30000.0000', moved: false });
+    expect(res.hwm_after).toMatchObject({ value_per_unit: '100.0000000000', fees_charged: '30000.0000', fees_charged_per_unit: '3.0000000000', moved: false });
     // and nothing while the cumulative fee is below what was charged
-    const flat = performanceFee(base({ terms: terms({ hwm_reset: 'never' }), closing_unit_value: 108, closing_value: 1080000, hwm: { value_per_unit: 100, fees_charged: 20000 } }));
+    const flat = performanceFee(base({ terms: terms({ hwm_reset: 'never' }), closing_unit_value: 108, closing_value: 1080000, hwm: mark }));
     expect(flat.subtotal).toBe('0.00');
-    expect(flat.hwm_after.fees_charged).toBe('20000.0000');
+    expect(flat.hwm_after).toMatchObject({ fees_charged: '20000.0000', fees_charged_per_unit: '2.0000000000' });
+  });
+
+  it('with a mark that never resets, what was charged follows the units: a deposit is not charged again, a withdrawal takes its share', () => {
+    const mark = { value_per_unit: 100, fees_charged: 20000, fees_charged_per_unit: 2 };
+    const never = (o) => performanceFee(base({ terms: terms({ hwm_reset: 'never' }), hwm: mark, opening_unit_value: 110, ...o }));
+    // charged at 110 (2 a unit); a deposit then doubled the units to 20,000 and nothing was gained: no fee
+    expect(never({ closing_unit_value: 110, closing_value: 2200000 }).subtotal).toBe('0.00');
+    // half the units withdrawn instead (5,000 left), then 110 -> 115: (3 - 2) x 5,000 = 5,000
+    expect(never({ closing_unit_value: 115, closing_value: 575000 }).subtotal).toBe('5000.00');
+    // 220,000 withdrawn at 110 (2,000 units) crystallizes nothing: those units were charged up to 110 already
+    const res = never({ closing_unit_value: 115, closing_value: 920000, withdrawals: [{ date: '2025-05-10', amount: 220000, unit_value: 110 }] });
+    expect(res.lines.map((l) => [l.detail.kind, l.amount])).toEqual([['performance', '8000.00']]);
+  });
+
+  it('gives no fee and no broken figures when the other fees of the invoice take up the whole closing value', () => {
+    const res = performanceFee(base({ pending_deduction: 1100000 }));
+    expect(res).toMatchObject({ lines: [], subtotal: '0.00' });
+    expect(res.detail).toMatchObject({ units: '0.000000', excess_value: '0.0000', value_charged_on: '0.0000' });
+    expect(JSON.stringify(res)).not.toContain('NaN');
   });
 
   it('catch-up charges the whole gain once the hurdle is passed', () => {

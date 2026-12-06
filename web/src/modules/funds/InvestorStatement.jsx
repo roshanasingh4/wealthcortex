@@ -2,12 +2,11 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, FileText, Printer } from 'lucide-react';
 import { api, download, errorMessage } from '../../lib/api.js';
-import { formatDate, formatPct, signClass, today } from '../../lib/format.js';
+import { formatDate, formatMoney, formatPct, signClass, today } from '../../lib/format.js';
 import { Button, Card, CardBody, CardFooter, CardHeader, DataTable, DateInput, EmptyState, ErrorState, Field, KeyValue, Select, Skeleton, SkeletonTable, Toolbar, ToolbarSpacer, useToast } from '../../ui';
 import { distributionKind, formatNav, formatUnits, investorOptions, KIND_LABELS } from './util.js';
 import './funds.css';
 
-const units = { align: 'right', format: (v) => (v === null || v === undefined ? '' : formatUnits(v)) };
 const nav = { align: 'right', format: (v) => (v ? formatNav(v) : '') };
 const table = { frame: false, density: 'compact', maxHeight: 'none' };
 
@@ -28,6 +27,7 @@ export function StatementView({ fundId, accountId, from, to, controls }) {
   }
   if (statement.error) return <ErrorState error={statement.error} onRetry={statement.refetch} />;
   const s = statement.data;
+  const units = { align: 'right', format: (v) => (v === null || v === undefined ? '' : formatUnits(v, s.fund.unit_precision)) };
   const get = (format) => download('/reports/fund-investor-statement/run', { fund_id: fundId, account_id: accountId, from: s.from, to: s.to, format }, { filename: `capital-account-statement.${format}` })
     .catch((error) => toast.error(errorMessage(error)));
   return (
@@ -85,6 +85,7 @@ export function StatementView({ fundId, accountId, from, to, controls }) {
             { key: 'nav_per_unit', label: 'NAV per unit', ...nav },
             { key: 'units', label: 'Units', ...units },
             { key: 'proceeds', label: 'Paid out', format: 'money' },
+            { key: 'gain', label: 'Gain realised', format: 'money', signed: true },
             { key: 'balance_units', label: 'Unit balance', ...units },
           ]}
           rows={s.transactions}
@@ -110,6 +111,33 @@ export function StatementView({ fundId, accountId, from, to, controls }) {
           empty={<p className="funds-tablenote">No distributions were paid in this period.</p>}
         />
       </Card>
+
+      {s.costs ? (
+        <Card title="Cost and gain" description="Cost is the money paid in, at average cost after redemptions and transfers.">
+          <CardBody>
+            <KeyValue columns={3} items={[
+              { label: `Cost of the units held on ${formatDate(s.closing.date)}`, value: formatMoney(s.costs.closing) },
+              { label: 'Gain on the units held, not realised', value: s.costs.unrealised_gain === null ? 'Not valued' : <span className={signClass(s.costs.unrealised_gain)}>{formatMoney(s.costs.unrealised_gain)}</span> },
+              { label: 'Gain realised on redemptions in the period', value: <span className={signClass(s.totals.realised_gain)}>{formatMoney(s.totals.realised_gain)}</span> },
+            ]} />
+          </CardBody>
+        </Card>
+      ) : null}
+
+      {s.commitment ? (
+        <Card title="Commitment" description={`As of ${formatDate(s.to)}.`}>
+          <CardBody>
+            <KeyValue columns={3} items={[
+              { label: 'Committed', value: formatMoney(s.commitment.committed) },
+              { label: 'Drawn (called)', value: formatMoney(s.commitment.called) },
+              { label: 'Received', value: formatMoney(s.commitment.received) },
+              { label: 'Undrawn commitment', value: <strong>{formatMoney(s.commitment.undrawn)}</strong> },
+              { label: 'Called, not yet received', value: formatMoney(s.commitment.outstanding) },
+              { label: 'Of which overdue', value: formatMoney(s.commitment.overdue) },
+            ]} />
+          </CardBody>
+        </Card>
+      ) : null}
 
       {s.fees.length ? (
         <Card title="Fees charged" flush>

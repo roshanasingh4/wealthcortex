@@ -55,6 +55,8 @@ export async function createApp() {
   const jsonSmall = express.json({ limit: config.jsonLimit });
   const jsonLarge = express.json({ limit: config.jsonLimitLarge });
   app.use((req, res, next) => (largeRoutes.has(req.path.replace(/\/+$/, '')) ? jsonLarge : jsonSmall)(req, res, next));
+  // Load tests only: a Server-Timing header with the time each request spent waiting for the database (db.js).
+  if (process.env.WC_SERVER_TIMING === '1') app.use(dbApi.serverTiming());
 
   const pub = express.Router();
   pub.get('/health', (req, res) => res.json({ ok: true }));

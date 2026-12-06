@@ -13,3 +13,13 @@
   color: var(--text-secondary);
   font-size: var(--fs-12);
 }
+
+/* An approval that was refused with a list of what is in the way. */
+.admin-request__refusal {
+  margin: 0;
+}
+
+.admin-request__refusal-list {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}

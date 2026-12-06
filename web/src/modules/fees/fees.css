@@ -375,3 +375,10 @@
     grid-auto-rows: 1fr;
   }
 }
+
+/* Fee holidays and holdings left out of the fee sit side by side on a wide screen. */
+@media (min-width: 1100px) {
+  .fees-account__half {
+    grid-column: span 6;
+  }
+}

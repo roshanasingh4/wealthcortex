@@ -222,6 +222,39 @@ describe('Approvals: actions waiting for a second approver', () => {
     expect(await screen.findByText(/This can no longer be done: Only a posted invoice can be credited/)).toBeInTheDocument();
   });
 
+  it('keeps the rows that stopped an import delete on the page, with the way to the batch, after the request has closed', async () => {
+    const del = request({
+      id: 40, kind: 'import_batch_delete', kind_label: 'Delete a posted import batch', target_table: 'import_batch', target_id: 7, target_label: 'Transactions: trades.csv (batch 7)',
+      target_path: '/imports/batches/7', summary: 'Undo the 3 rows this batch posted', reason: 'Loaded twice',
+    });
+    let rows = [del];
+    mockFetch({
+      'GET /api/approvals/pending': { rows: [], total: 0 },
+      'GET /api/action-requests': () => ({ rows, total: rows.length }),
+      // The server closes the request as out of date and answers with the rows in the way.
+      'POST /api/action-requests/40/approve': () => {
+        rows = [];
+        return [422, { error: {
+          code: 'business_rule', message: 'This can no longer be done: This batch cannot be deleted because rows 2, 4 could not be undone. Nothing was changed. The request was closed as out of date; ask again if it is still needed.',
+          details: [{ path: 'row 2', message: 'A later sale uses the units this purchase bought', row_no: 2 }, { path: 'row 4', message: 'The period is closed', row_no: 4 }],
+        } }];
+      },
+    });
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: /^Approve delete a posted import batch/ }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Approve: delete a posted import batch?' })).getByRole('button', { name: 'Approve and do it' }));
+    const banner = (await screen.findByText('Not done: delete a posted import batch, Transactions: trades.csv (batch 7)')).closest('.wc-banner');
+    expect(banner).toHaveAttribute('role', 'alert');
+    expect(banner).toHaveTextContent('rows 2, 4 could not be undone. Nothing was changed.');
+    expect(within(banner).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Row 2: A later sale uses the units this purchase bought', 'Row 4: The period is closed']);
+    expect(within(banner).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/imports/batches/7');
+    // The request is gone from the inbox; the list stays until it is dismissed.
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Actions waiting for a second approver' })).not.toBeInTheDocument());
+    expect(within(banner).getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.click(within(banner).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(/^Not done:/)).not.toBeInTheDocument();
+  });
+
   it('shows them above the record changes when both are waiting, and says so when they cannot be loaded', async () => {
     mockFetch({ ...inbox(), 'GET /api/action-requests': { rows: [nav], total: 1 } });
     const view = show();

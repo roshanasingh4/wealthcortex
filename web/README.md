@@ -63,7 +63,9 @@ Do not use paths under `/r/`; those belong to the generic CRUD screens.
   CRUD resources come last, alphabetically. Give the pages people open every day a low number
   (Home is 1 in Overview; Transactions runs New transaction, Transactions, Quick batch entry).
 - Every link has an icon: add your page's path to `shell/navIcons.js` (a link without an
-  entry gets its group's icon).
+  entry gets its group's icon). `shell/nav.test.js` fails for a link without one, and for a
+  `permission` that is not in `lib/permissions.js`: a module's rules go in that table, not in
+  the module.
 - Labels are sentence case, name the thing ("Fee invoices", not "Invoices") and are unique
   across the whole sidebar. `shell/nav.test.js` checks the groups, the case and the uniqueness of
   every module's links.
@@ -200,6 +202,11 @@ or administrator who did not; the server sends `can_decide` and `can_withdraw` o
 Word the button as asking ("Ask to…", "Send for approval") while `second.required`, hide it
 while a request is waiting, and collect the reason before sending. The approvals inbox lists
 every waiting request (`modules/admin/ActionRequests.jsx`) and links to `target_path`.
+
+An approval can be refused with a list of what is in the way (the rows of an import batch that
+cannot be undone). Pass `onRefused={({ message, details }) => ...}` to `PendingRequest` (or to
+`useRequestDecision`) to keep that list on the page instead of a toast, and render it with
+`<RefusalList details={details} />`; the import batch page and the approvals inbox both do.
 
 ## Talking to the server: `lib/api.js`
 
@@ -1348,7 +1355,8 @@ which is the scrolling element (so `position: sticky; bottom: 0` works for `Form
 - **Top bar** (`TopBar.jsx`): breadcrumbs (group › link › the `PageHeader` title), the
   coverage and as-of pills, approvals and alerts with their counts, the theme switch.
 - **Command menu** (`CommandMenu.jsx`): Cmd/Ctrl+K or `/`. Pages (every nav link),
-  actions, clients and securities. New nav links appear in it by themselves.
+  actions, clients and securities. New nav links appear in it by themselves; a page that is
+  not a nav link (Account security, `/account/security`) is listed as an action.
 - **Theme** (`lib/theme.jsx`): `const { theme, resolved, setTheme, toggle } = useTheme()`.
   `theme` is `'system' | 'light' | 'dark'`; `resolved` is what is on screen. Components
   rarely need it: write CSS with tokens and the theme takes care of itself.

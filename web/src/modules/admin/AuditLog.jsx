@@ -1,15 +1,16 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useResourceMeta } from '../../crud/useResourceMeta.js';
-import { api } from '../../lib/api.js';
+import { api, download, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
-import { ArrowUpRight, CalendarDays, Database, GitCompareArrows, ScrollText, SearchX, UserRound, Zap } from 'lucide-react';
+import { ArrowUpRight, CalendarDays, Database, Download, GitCompareArrows, Hash, ScrollText, SearchX, UserRound, Zap } from 'lucide-react';
 import { formatDate, formatDateTime, humanize } from '../../lib/format.js';
-import { Avatar, Badge, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, IconButton, KeyValue, LinkButton, NoAccess, PageHeader, Pagination } from '../../ui';
+import { Avatar, Badge, Button, DataTable, DateInput, Dialog, Field, FilterBar, FilterChip, IconButton, KeyValue, LinkButton, NoAccess, NumberInput, PageHeader, Pagination, useToast } from '../../ui';
 import { diffAudit, displayValue } from './auditDiff.js';
 import { auditRoute, entityLabel } from './auditRoutes.js';
 import './admin.css';
+import './reviews.css';
 
 // Offered until the server's list of recorded actions arrives (GET /admin/audit-log/actions), and if it cannot be read.
 const COMMON_ACTIONS = ['create', 'update', 'delete', 'approve', 'reject'];
@@ -101,7 +102,7 @@ export function AuditChange({ row }) {
   );
 }
 
-const NO_FILTERS = { entity: '', action: '', user_id: '', from: '', to: '' };
+const NO_FILTERS = { entity: '', action: '', user_id: '', entity_id: '', from: '', to: '' };
 
 export function AuditLog() {
   const { user } = useAuth();
@@ -112,6 +113,12 @@ export function AuditLog() {
   const [pageSize, setPageSize] = useState(50);
   const [open, setOpen] = useState(null);
   const { resources } = useResourceMeta();
+  const toast = useToast();
+  // The same filters as the list, as a file (the server caps it and says so in the file).
+  const exportCsv = useMutation({
+    mutationFn: (query) => download('/admin/audit-log.csv', query),
+    onError: (error) => toast.error(`The file was not made: ${errorMessage(error)}`),
+  });
 
   const entities = useQuery({ queryKey: ['admin', 'audit-log', 'entities'], queryFn: () => api.get('/admin/audit-log/entities'), enabled: canView });
   // Names only, readable by compliance as well as administrators.
@@ -152,6 +159,7 @@ export function AuditLog() {
       <PageHeader title="Audit log" description="Every change to a record: who made it, when, and what it was before and after." />
       <FilterBar
         aria-label="Filters"
+        actions={<Button icon={Download} busy={exportCsv.isPending} onClick={() => exportCsv.mutate(Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== '' && v !== null && v !== undefined)))}>Export CSV</Button>}
         onClear={filtered ? () => {
           setFilters(NO_FILTERS);
           setPage(1);
@@ -160,6 +168,11 @@ export function AuditLog() {
         <FilterChip label="Record type" icon={Database} value={filters.entity} onChange={set('entity')} options={entityOptions} />
         <FilterChip label="Action" icon={Zap} value={filters.action} onChange={set('action')} options={actionOptions} />
         <FilterChip label="User" icon={UserRound} value={filters.user_id} onChange={set('user_id')} options={userOptions} />
+        <FilterChip label="Record" aria-label="Filter by record number" icon={Hash} valueLabel={filters.entity_id ? String(filters.entity_id) : null} onClear={() => set('entity_id')('')} width={200}>
+          <Field label="Record number" help="The number shown in the Record column.">
+            <NumberInput integer allowNegative={false} value={filters.entity_id} onChange={(value) => set('entity_id')(value ?? '')} />
+          </Field>
+        </FilterChip>
         <FilterChip label="Date" aria-label="Filter by date" icon={CalendarDays} valueLabel={range} onClear={() => { setFilters((current) => ({ ...current, from: '', to: '' })); setPage(1); }} width={240}>
           <div className="admin-daterange">
             <Field label="From"><DateInput value={filters.from} max={filters.to || undefined} onChange={set('from')} /></Field>

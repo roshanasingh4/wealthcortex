@@ -173,6 +173,20 @@ export const BOOKS = [
     balance: true,
   },
   {
+    id: 'trial-balance-movement',
+    label: 'Movements',
+    path: '/accounting/trial-balance-movement',
+    period: 'range',
+    description: 'Every ledger account with its opening balance, the debits and credits of the period and its closing balance.',
+    options: {
+      format: { opening_debit: blankZero, opening_credit: blankZero, debit: blankZero, credit: blankZero, closing_debit: blankZero, closing_credit: blankZero },
+      totals: {
+        label: 'Total',
+        values: (t) => ({ opening_debit: t.opening_debit, opening_credit: t.opening_credit, debit: t.debit, credit: t.credit, closing_debit: t.closing_debit, closing_credit: t.closing_credit }),
+      },
+    },
+  },
+  {
     id: 'profit-loss',
     label: 'Profit and loss',
     path: '/accounting/profit-loss',

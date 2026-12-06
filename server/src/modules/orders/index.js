@@ -6,14 +6,14 @@ import { many, one, withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound } from '../../http.js';
 import { accountFilter, assertAccountsVisible, requireUnrestricted, visibility } from '../../lib/access.js';
 import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
-import { downloadHeaders, safeRow } from '../../lib/safeCell.js';
+import { downloadHeaders, safeRow, safeRows } from '../../lib/safeCell.js';
 import { isDate, today } from '../../lib/dates.js';
 import { registerReport } from '../../lib/reports.js';
 import { businessDate } from '../constraints/service.js';
 import { generatePlanOrders, listPlans, planBeforeSave } from './plans.js';
 import {
-  OPEN_STATUSES, allocateDeal, blockAccountIds, blockExport, blockOrders, cancelBlock, cancelDeal, cancelOrders, createOrders, enterDeal, getBlock, getDeal, getOrder,
-  listBlocks, listOrders, overrideOrder, postDeal, previewAllocation, previewOrders, recheckOrders, sendBlock, updateOrder, verifyOrders,
+  OPEN_STATUSES, allocateDeal, blockAccountIds, blockExport, blockOrders, blocksExport, cancelBlock, cancelDeal, cancelOrders, createOrders, enterDeal, expireOrders, fitOrders,
+  getBlock, getDeal, getOrder, listBlocks, listOrders, overrideOrder, postDeal, previewAllocation, previewOrders, recheckOrders, sendBlock, updateOrder, verifyOrders,
 } from './service.js';
 import { dealTicketPdf } from './ticket.js';
 
@@ -26,8 +26,14 @@ const VERIFY_ROLES = ['fund_manager', 'operations', 'checker'];
 const DEAL_ROLES = ['dealer', 'operations'];
 const opt = (o) => Object.entries(o).map(([value, label]) => ({ value, label }));
 
+// How a plan is named wherever a record is referred to (audit trail, lookups): what it does, for whom, in which fund.
+// 'SIP, ACC001, Sample Equity Fund' - never the stored code with a row number.
+const PLAN_LABEL_SQL = "upper(t.kind)"
+  + " || coalesce(', ' || (select acc.code from account acc where acc.id = t.account_id), '')"
+  + " || coalesce(', ' || (select sec.name from security sec where sec.id = t.security_id), '')";
+
 const resources = [{
-  name: 'systematic-plans', table: 'systematic_plan', label: 'Systematic plan', group: 'Trading', hidden: true, labelSql: "t.kind || ' #' || t.id", defaultSort: 'id',
+  name: 'systematic-plans', table: 'systematic_plan', label: 'Systematic plan', group: 'Trading', hidden: true, labelSql: PLAN_LABEL_SQL, labelField: 'kind', defaultSort: 'id',
   writeRoles: ['admin', 'operations', 'fund_manager', 'relationship_manager'],
   fields: [
     { name: 'account_id', label: 'Account', type: 'ref', resource: 'accounts', required: true },
@@ -39,6 +45,10 @@ const resources = [{
     { name: 'day_of_month', label: 'Day of month', type: 'integer' },
     { name: 'start_date', label: 'Start date', type: 'date', required: true },
     { name: 'end_date', label: 'End date', type: 'date' },
+    { name: 'max_installments', label: 'Number of instalments', type: 'integer', help: 'The plan completes after this many instalments. Leave empty to run until the end date' },
+    { name: 'skip_installments', label: 'Instalments to skip', type: 'integer', default: 0, help: 'The next instalments that should not be ordered, for example 1 to skip the coming one' },
+    { name: 'installments_done', label: 'Instalments done', type: 'integer', readOnly: true },
+    { name: 'skipped_count', label: 'Instalments skipped', type: 'integer', readOnly: true, list: false },
     { name: 'status', label: 'Status', type: 'select', default: 'active', options: opt({ active: 'Active', paused: 'Paused', completed: 'Completed' }) },
     { name: 'next_run_date', label: 'Next run', type: 'date', readOnly: true },
     { name: 'last_run_date', label: 'Last run', type: 'date', readOnly: true },
@@ -109,8 +119,8 @@ registerReport({
 const MAX_ORDERS = 500;
 const MAX_IDS = 1000;
 /** The only fields of an order a caller may set. Status, batch, source, checks, estimates and the people columns are the server's. */
-const ORDER_INPUT = ['account_id', 'security_id', 'side', 'quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'reason', 'note'];
-const ORDER_PATCH = ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note'];
+const ORDER_INPUT = ['account_id', 'security_id', 'side', 'quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'reason', 'note', 'valid_until'];
+const ORDER_PATCH = ['quantity', 'amount', 'order_type', 'limit_price', 'reason_id', 'note', 'valid_until'];
 const pick = (source, keys) => {
   const out = {};
   if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
@@ -226,6 +236,12 @@ function register(router) {
     const blocks = await withTx((tx) => blockOrders(tx, ids, options, req.user));
     res.status(201).json({ blocks });
   }));
+  // One file of blocks for a broker (open ones unless `status` says otherwise). Declared before /blocks/:id.
+  router.get('/orders/blocks/export.csv', asyncHandler(async (req, res) => {
+    const file = await blocksExport(req.db, req.query, accountFilter(await visibility(req.db, req.user)));
+    res.set(downloadHeaders(file.filename, 'text/csv; charset=utf-8'));
+    res.send(stringify([file.columns, ...safeRows(file.rows)]));
+  }));
   router.get('/orders/blocks/:id', numeric, blockGuard, asyncHandler(async (req, res) => res.json(await getBlock(req.db, idOf(req)))));
   router.post('/orders/blocks/:id/send', requireRole(...DEAL_ROLES), blockGuard, asyncHandler(async (req, res) => {
     res.json(await withTx((tx) => sendBlock(tx, idOf(req), req.user)));
@@ -302,6 +318,19 @@ function register(router) {
     const ids = idList(req.body?.ids);
     await assertOrdersCovered(req.db, req.user, ids);
     res.json({ orders: await withTx((tx) => cancelOrders(tx, ids, req.body?.reason, req.user)) });
+  }));
+
+  // Cut draft orders down to the cash or the holding the account has.
+  router.post('/orders/fit', requireRole(...ORDER_ROLES), asyncHandler(async (req, res) => {
+    const ids = idList(req.body?.ids);
+    await assertOrdersCovered(req.db, req.user, ids);
+    const asOf = await checkDateForOrders(req.db, req.body?.as_of, ids);
+    res.json(await withTx((tx) => fitOrders(tx, ids, req.user, { asOf })));
+  }));
+  // Cancel every order of the firm that is past its validity date: not for users limited to some clients.
+  router.post('/orders/expire', requireRole('operations', 'dealer'), requireUnrestricted, asyncHandler(async (req, res) => {
+    const date = await businessDate(req.db, req.body?.date, 'date');
+    res.json(await withTx((tx) => expireOrders(tx, date, req.user)));
   }));
 
   router.get('/orders/:id', numeric, asyncHandler(async (req, res) => {

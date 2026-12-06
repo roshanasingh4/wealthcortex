@@ -4,11 +4,11 @@ import { insert, many, one } from '../../db.js';
 import { badRequest, forbidden, notFound, rule as businessRule } from '../../http.js';
 import { visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
-import { isDate, today } from '../../lib/dates.js';
+import { addDays, isDate, today } from '../../lib/dates.js';
 import { D } from '../../lib/money.js';
 import { getPrices } from '../securities/prices.js';
 import { valuationAsOf } from '../valuation/service.js';
-import { RULE_KINDS, applicableRules, evaluate, ruleSentence, utilisation } from './evaluator.js';
+import { RULE_KINDS, applicableRules, evaluate, furtherOut, ruleSentence, utilisation } from './evaluator.js';
 
 export * from './evaluator.js';
 
@@ -211,20 +211,56 @@ function byRule(violations) {
   return out;
 }
 
+/** Why an exception may be granted or a breach closed. Free text goes in the note; this is the category. */
+export const BREACH_REASONS = {
+  market_movement: 'Market movement',
+  client_instruction: 'Client instruction',
+  corporate_action: 'Corporate action',
+  cash_flow: 'Subscription or redemption',
+  rebalance_planned: 'Rebalance planned',
+  rule_changed: 'Rule or mandate changed',
+  other: 'Other',
+};
+
+async function breachEvent(db, breachId, date, event, { actual = null, limit = null, note = null } = {}, user = null) {
+  await insert(db, 'constraint_breach_event', { breach_id: breachId, date, event, actual, limit_value: limit, note, created_by: user?.id ?? null });
+}
+
+/**
+ * Accounts that traded in the period a review answers for: from the day after the previous review (or the day
+ * itself when there was none before it) to `date`. A breach first seen in an account that traded is put down to
+ * trading ('trade'); otherwise prices or cash moved it there ('market').
+ */
+async function tradedAccounts(db, date) {
+  const prev = await one(db, "select max(business_date) as d from job_run where job = 'constraint_review' and status = 'done' and business_date < $1", [date]);
+  const from = prev?.d ? addDays(prev.d, 1) : date;
+  const rows = await many(db, `
+    select distinct t.account_id from txn t join txn_type tt on tt.id = t.txn_type_id
+    where t.status = 'posted' and t.reverses_txn_id is null and t.security_id is not null and tt.qty_effect <> 0 and t.trade_date between $1 and $2`, [from, date]);
+  return new Set(rows.map((r) => r.account_id));
+}
+
 /**
  * Batch review: evaluate every active account on `date` and keep `constraint_breach` in step.
- * One live (open or approved) post-trade breach per rule and account: a new violation opens one, a continuing one
- * has its figures refreshed (an approved exception stays approved), and a breach that no longer applies is resolved.
- * Records a `job_run` named `constraint_review`. Safe to run again for the same date.
- * @returns { job_run_id, date, accounts, rules, violations, opened, updated, resolved }
+ * One live (open or approved) post-trade breach per rule and account.
+ * - A new violation opens a breach with the date it was first seen, its cause ('trade' when the account traded
+ *   since the previous review, else 'market') and, when the rule gives days to cure, the date it must be cured by.
+ * - A continuing one has its figures refreshed and the worst figure kept. An approved exception stays approved
+ *   unless its approval has run out (`approved_until`) or the figure is now further out than what was approved;
+ *   then it is open again.
+ * - A breach that no longer applies is resolved.
+ * Every step is written to `constraint_breach_event` (one measurement per breach and day), so the history of a
+ * breach can be read back. Records a `job_run` named `constraint_review`. Safe to run again for the same date.
+ * @returns { job_run_id, date, accounts, rules, violations, opened, updated, resolved, reopened, overdue }
  */
 export async function reviewAll(db, date, user = null) {
   const job = await insert(db, 'job_run', { job: 'constraint_review', business_date: date, params: JSON.stringify({ date }), created_by: user?.id ?? null });
   try {
     const accountIds = (await many(db, "select id from account where status = 'active' and approval_status = 'approved' order by id")).map((r) => r.id);
-    const summary = { date, accounts: accountIds.length, rules: 0, violations: 0, opened: 0, updated: 0, resolved: 0 };
-    const live = await many(db, "select id, rule_id, account_id from constraint_breach where context = 'post_trade' and status in ('open','approved')");
-    const liveKey = new Map(live.map((b) => [`${b.rule_id}:${b.account_id}`, b.id]));
+    const summary = { date, accounts: accountIds.length, rules: 0, violations: 0, opened: 0, updated: 0, resolved: 0, reopened: 0, overdue: 0 };
+    const live = await many(db, "select * from constraint_breach where context = 'post_trade' and status in ('open','approved') for update");
+    const liveKey = new Map(live.map((b) => [`${b.rule_id}:${b.account_id}`, b]));
+    const traded = await tradedAccounts(db, date);
     const seen = new Set();
     for (let i = 0; i < accountIds.length; i += 50) {
       const contexts = await accountContexts(db, accountIds.slice(i, i + 50), date);
@@ -236,14 +272,34 @@ export async function reviewAll(db, date, user = null) {
           const key = `${v.rule_id}:${ctx.account.id}`;
           const detail = JSON.stringify({ message: v.message, messages: v.messages, subject_name: v.subject_name, security_id: v.security_id, severity: v.severity });
           seen.add(key);
-          if (liveKey.has(key)) {
-            await db.query('update constraint_breach set date = $2, actual = $3, limit_value = $4, detail = $5, updated_at = now(), updated_by = $6 where id = $1',
-              [liveKey.get(key), date, v.actual, v.limit, detail, user?.id ?? null]);
-            summary.updated += 1;
-          } else {
-            await insert(db, 'constraint_breach', { rule_id: v.rule_id, account_id: ctx.account.id, date, context: 'post_trade', actual: v.actual, limit_value: v.limit, detail, created_by: user?.id ?? null });
+          const b = liveKey.get(key);
+          if (!b) {
+            const cureDays = v.rule?.cure_days;
+            const row = await insert(db, 'constraint_breach', {
+              rule_id: v.rule_id, account_id: ctx.account.id, date, first_date: date, context: 'post_trade', actual: v.actual, limit_value: v.limit, worst_actual: v.actual, detail,
+              cause: traded.has(ctx.account.id) ? 'trade' : 'market', cure_by: cureDays === null || cureDays === undefined ? null : addDays(date, Number(cureDays)),
+              created_by: user?.id ?? null,
+            });
+            await breachEvent(db, row.id, date, 'opened', { actual: v.actual, limit: v.limit, note: v.message }, user);
             summary.opened += 1;
+            continue;
           }
+          const worst = b.worst_actual === null || furtherOut(v.kind, v.actual, b.worst_actual) ? v.actual : b.worst_actual;
+          const lapsed = b.status === 'approved' && b.approved_until && date > b.approved_until;
+          const beyond = b.status === 'approved' && b.approved_actual !== null && furtherOut(v.kind, v.actual, b.approved_actual);
+          const reopen = lapsed || beyond;
+          const why = lapsed ? `The exception ran until ${b.approved_until}` : beyond ? `Now ${plainNumber(v.actual)}, further out than the ${plainNumber(b.approved_actual)} that was approved` : null;
+          await db.query(`update constraint_breach set date = $2, actual = $3, limit_value = $4, detail = $5, worst_actual = $6, updated_at = now(), updated_by = $7,
+            status = case when $8 then 'open' else status end, note = case when $8 then concat_ws(' | ', note, $9::text) else note end where id = $1`,
+            [b.id, date, v.actual, v.limit, detail, worst, user?.id ?? null, reopen, why]);
+          // One measurement per breach and day, so a rerun of the day does not write the history twice.
+          const kind = reopen ? 'reopened' : b.actual !== null && furtherOut(v.kind, v.actual, b.actual) ? 'worsened' : 'measured';
+          const today_ = await one(db, "select id, event from constraint_breach_event where breach_id = $1 and date = $2 and event in ('opened','measured','worsened','reopened') order by id desc limit 1", [b.id, date]);
+          if (!today_) await breachEvent(db, b.id, date, kind, { actual: v.actual, limit: v.limit, note: why }, user);
+          else if (reopen && today_.event !== 'reopened') await breachEvent(db, b.id, date, 'reopened', { actual: v.actual, limit: v.limit, note: why }, user);
+          else await db.query('update constraint_breach_event set actual = $2, limit_value = $3, updated_at = now() where id = $1', [today_.id, v.actual, v.limit]);
+          if (reopen) summary.reopened += 1;
+          summary.updated += 1;
         }
       }
     }
@@ -252,8 +308,10 @@ export async function reviewAll(db, date, user = null) {
       if (seen.has(`${b.rule_id}:${b.account_id}`) || !reviewed.has(b.account_id)) continue;
       await db.query(`update constraint_breach set status = 'resolved', resolved_at = now(), updated_at = now(), updated_by = $2,
         note = concat_ws(' | ', note, $3::text) where id = $1`, [b.id, user?.id ?? null, `No longer in breach on ${date}`]);
+      await breachEvent(db, b.id, date, 'cleared', { note: `No longer in breach on ${date}` }, user);
       summary.resolved += 1;
     }
+    summary.overdue = (await one(db, "select count(*)::int as n from constraint_breach where context = 'post_trade' and status = 'open' and cure_by is not null and cure_by < $1", [date])).n;
     await db.query("update job_run set status = 'done', finished_at = now(), summary = $2 where id = $1", [job.id, JSON.stringify(summary)]);
     await audit(db, user, 'job_run', job.id, 'constraint_review', null, summary);
     return { job_run_id: job.id, ...summary };
@@ -263,7 +321,8 @@ export async function reviewAll(db, date, user = null) {
   }
 }
 
-/** Record an exception granted before a trade (an order allowed through a constraint). Returns the breach row. */
+const plainNumber = (v) => D(v).toDecimalPlaces(2).toFixed().replace(/\.0+$/, '');
+
 export async function recordPreTradeException(db, { rule_id, account_id, date, actual, limit, detail = {}, note }, user) {
   return insert(db, 'constraint_breach', {
     rule_id, account_id, date, context: 'pre_trade', actual, limit_value: limit, detail: JSON.stringify(detail), status: 'approved',
@@ -273,7 +332,9 @@ export async function recordPreTradeException(db, { rule_id, account_id, date, a
 
 const BREACH_SQL = `
   select b.*, a.code as account_code, a.name as account_name, r.kind, r.severity, r.scope_kind, u.name as approved_by_name,
-    b.detail->>'message' as message
+    b.detail->>'message' as message, r.cure_days,
+    (b.status = 'open' and b.cure_by is not null and b.cure_by < coalesce((select processing_date from firm order by id limit 1), current_date)) as overdue,
+    (coalesce(case when b.status = 'resolved' then b.resolved_at::date end, (select processing_date from firm order by id limit 1), current_date) - coalesce(b.first_date, b.date)) as days_open
   from constraint_breach b join account a on a.id = b.account_id join constraint_rule r on r.id = b.rule_id
   left join app_user u on u.id = b.approved_by`;
 
@@ -289,6 +350,10 @@ export async function listBreaches(db, accountIds, rawFilters = {}) {
   if (filters.rule_id) add('b.rule_id = ?', Number(filters.rule_id));
   if (filters.from) add('b.date >= ?', filters.from);
   if (filters.to) add('b.date <= ?', filters.to);
+  if (filters.cause) add('b.cause = ?', filters.cause);
+  if (filters.overdue === '1' || filters.overdue === 'true' || filters.overdue === true) {
+    where.push("b.status = 'open' and b.cure_by is not null and b.cure_by < coalesce((select processing_date from firm order by id limit 1), current_date)");
+  }
   const page = Math.max(1, Number(filters.page) || 1);
   const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
   const w = `where ${where.join(' and ')}`;
@@ -298,20 +363,68 @@ export async function listBreaches(db, accountIds, rawFilters = {}) {
   return { rows: rows.map((r) => ({ ...r, sentence: rules.get(r.rule_id) ?? null })), total, page, pageSize };
 }
 
-/** Approve an open breach as an exception, or mark a live one resolved. A note is required. */
-export async function decideBreach(db, breachId, action, note, user) {
+/**
+ * Decide on a breach. `approve` (from open) runs it as an approved exception; `resolve` closes it. A note is required.
+ * `extra`: `reason_code` (a key of BREACH_REASONS) and, for an approval, `approved_until` (a date on or after the
+ * breach date; the next review after it opens the breach again). An approval also records the figure that was
+ * approved, so a review that finds the account further out opens it again.
+ */
+export async function decideBreach(db, breachId, action, note, user, extra = {}) {
   if (!['approve', 'resolve'].includes(action)) throw badRequest('Unknown decision');
   if (typeof note !== 'string' || !note.trim()) throw badRequest('Write a note explaining the decision', [{ path: 'note', message: 'Required' }]);
   if (note.length > MAX_NOTE) throw badRequest('The note is too long', [{ path: 'note', message: `At most ${MAX_NOTE} characters` }]);
+  const reasonCode = extra?.reason_code === undefined || extra?.reason_code === null || extra?.reason_code === '' ? null : extra.reason_code;
+  if (reasonCode !== null && !own(BREACH_REASONS, reasonCode)) throw badRequest('Choose a reason from the list', [{ path: 'reason_code', message: 'Unknown reason' }]);
+  const until = extra?.approved_until === undefined || extra?.approved_until === null || extra?.approved_until === '' ? null : extra.approved_until;
+  if (until !== null && (action !== 'approve' || !isDate(until))) throw badRequest('Give the date the exception runs until', [{ path: 'approved_until', message: action === 'approve' ? 'Must be a date (YYYY-MM-DD)' : 'Only for an approval' }]);
   const b = await one(db, 'select * from constraint_breach where id = $1 for update', [breachId]);
   if (!b) throw notFound('Breach');
   if (action === 'approve' && b.status !== 'open') throw businessRule('Only an open breach can be approved as an exception');
   if (action === 'resolve' && b.status === 'resolved') throw businessRule('This breach is already resolved');
+  if (until !== null && until < b.date) throw badRequest('The exception cannot end before the breach date', [{ path: 'approved_until', message: `On or after ${b.date}` }]);
   const row = action === 'approve'
-    ? await one(db, "update constraint_breach set status = 'approved', approved_by = $2, approved_at = now(), note = $3, updated_at = now(), updated_by = $2 where id = $1 returning *", [breachId, user?.id ?? null, note.trim()])
-    : await one(db, "update constraint_breach set status = 'resolved', resolved_at = now(), note = concat_ws(' | ', note, $3::text), updated_at = now(), updated_by = $2 where id = $1 returning *", [breachId, user?.id ?? null, note.trim()]);
+    ? await one(db, `update constraint_breach set status = 'approved', approved_by = $2, approved_at = now(), note = $3, approved_actual = actual, approved_until = $4,
+        reason_code = coalesce($5, reason_code), updated_at = now(), updated_by = $2 where id = $1 returning *`, [breachId, user?.id ?? null, note.trim(), until, reasonCode])
+    : await one(db, `update constraint_breach set status = 'resolved', resolved_at = now(), note = concat_ws(' | ', note, $3::text), reason_code = coalesce($4, reason_code),
+        updated_at = now(), updated_by = $2 where id = $1 returning *`, [breachId, user?.id ?? null, note.trim(), reasonCode]);
+  // Dated the day the breach was last measured: the decision is about that figure. `created_at` has the real time.
+  await breachEvent(db, breachId, b.date, action === 'approve' ? 'approved' : 'resolved', { actual: b.actual, limit: b.limit_value, note: note.trim() }, user);
   await audit(db, user, 'constraint_breach', breachId, action, b, row);
   return row;
+}
+
+/** A breach with the steps it went through, oldest first: { breach, events: [{ date, event, actual, limit_value, note, by_name, created_at }] }. */
+export async function breachHistory(db, breachId) {
+  const breach = await one(db, `${BREACH_SQL} where b.id = $1`, [breachId]);
+  if (!breach) throw notFound('Breach');
+  const events = await many(db, `
+    select e.id, e.date, e.event, e.actual, e.limit_value, e.note, e.created_at, u.name as by_name
+    from constraint_breach_event e left join app_user u on u.id = e.created_by where e.breach_id = $1 order by e.id`, [breachId]);
+  const rule = (await listRules(db)).find((r) => r.id === breach.rule_id);
+  return { breach: { ...breach, sentence: rule?.sentence ?? null }, events };
+}
+
+/**
+ * Open and approved post-trade breaches by how long they have run and whether they are past their cure date.
+ * @returns { open, approved, overdue, due_soon (cure date within 7 days), by_cause: { trade, market }, by_age: { '0-7', '8-30', '31-90', '90+' } }
+ */
+export async function breachAgeing(db, accountIds) {
+  const rows = await many(db, `
+    select b.status, b.cause, b.cure_by, coalesce((select processing_date from firm order by id limit 1), current_date) as ref,
+      (coalesce((select processing_date from firm order by id limit 1), current_date) - coalesce(b.first_date, b.date)) as age
+    from constraint_breach b where b.account_id = any($1) and b.context = 'post_trade' and b.status in ('open','approved')`, [accountIds]);
+  const out = { open: 0, approved: 0, overdue: 0, due_soon: 0, by_cause: { trade: 0, market: 0 }, by_age: { '0-7': 0, '8-30': 0, '31-90': 0, '90+': 0 } };
+  for (const r of rows) {
+    out[r.status] += 1;
+    if (r.cause === 'trade' || r.cause === 'market') out.by_cause[r.cause] += 1;
+    const age = Number(r.age);
+    out.by_age[age <= 7 ? '0-7' : age <= 30 ? '8-30' : age <= 90 ? '31-90' : '90+'] += 1;
+    if (r.status === 'open' && r.cure_by) {
+      if (r.cure_by < r.ref) out.overdue += 1;
+      else if (r.cure_by <= addDays(r.ref, 7)) out.due_soon += 1;
+    }
+  }
+  return out;
 }
 
 const SCOPE_TABLES = { account: 'account', family_group: 'family_group', strategy: 'strategy' };
@@ -356,7 +469,13 @@ export async function normalizeRule(db, data, existing = null) {
     else if (!isDecimal(r.limit_value)) fail('limit_value', 'Must be a number');
     else if (D(r.limit_value).lt(0)) fail('limit_value', 'Cannot be negative');
     else if (def.unit === 'pct' && D(r.limit_value).gt(100)) fail('limit_value', 'A percentage cannot be more than 100');
-    else if (r.kind === 'max_positions' && !D(r.limit_value).isInteger()) fail('limit_value', 'Must be a whole number');
+    else if (['max_positions', 'min_positions'].includes(r.kind) && !D(r.limit_value).isInteger()) fail('limit_value', 'Must be a whole number');
+  }
+  if (r.cure_days === '' || r.cure_days === undefined) { if (own(data, 'cure_days')) data.cure_days = null; }
+  else if (r.cure_days !== null) {
+    if (!/^\d{1,4}$/.test(String(r.cure_days)) || Number(r.cure_days) > 3650) fail('cure_days', 'Must be a whole number of days, at most 3650');
+    else if (def.unit === null || ['max_order_value', 'max_order_pct', 'freeze_quantity'].includes(r.kind)) fail('cure_days', 'A rule that only stops trades has nothing to cure; leave this empty');
+    else data.cure_days = Number(r.cure_days);
   }
   if (r.valid_from && r.valid_to && r.valid_from > r.valid_to) fail('valid_to', 'Must not be before the start date');
   if (errors.length) throw badRequest('Some fields are not valid', errors);

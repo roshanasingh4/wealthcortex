@@ -120,6 +120,7 @@ describe('alert rule editor', () => {
     expect(sent.save).toEqual({
       name: 'Concentration', kind: 'portfolio', scope_kind: 'firm', scope_id: null, condition: { type: 'position_weight_above', level: 'account', pct: '10' },
       frequency: 'weekly', active: true, notify_email: null, keep_open: false,
+      delivery: 'none', cooldown_days: 0, escalate_after_days: null, escalate_to_role: null,
     });
   });
 
@@ -220,6 +221,42 @@ describe('alerts page', () => {
     await userEvent.click(check);
   });
 
+  it('snoozes an open alert until a date, and brings a snoozed one back from its own tab', async () => {
+    const sent = [];
+    const snoozed = event({ id: 4, snoozed: true, snoozed_until: '2099-01-31', escalated_at: null });
+    mockFetch({
+      'GET /api/alerts': (url) => (url.includes('snoozed=1') ? { rows: [snoozed], total: 1, page: 1, pageSize: 500 } : { rows: [event({ escalated_at: '2025-05-18T04:00:00Z', escalated_to_role: 'compliance' })], total: 1, page: 1, pageSize: 500 }),
+      'GET /api/alerts/summary': { open: 1, by_kind: { portfolio: 1, market: 0, account: 0 }, acknowledged: 0, snoozed: 1, escalated: 1 },
+      'POST /api/alerts/1/snooze': (_url, init) => { sent.push(['snooze', JSON.parse(init.body)]); return event({ snoozed_until: '2099-01-01' }); },
+      'POST /api/alerts/4/unsnooze': () => { sent.push(['unsnooze']); return event({ id: 4 }); },
+    });
+    const fetchMock = globalThis.fetch;
+    render(<Providers route="/alerts"><Alerts /></Providers>);
+    const user = userEvent.setup();
+    const group = await screen.findByRole('region', { name: 'Concentration' });
+    // An alert nobody acknowledged in time is marked, and the page says so.
+    expect(within(group).getByText('Escalated to compliance')).toBeInTheDocument();
+    expect(screen.getByText('1 alert has been escalated')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('snoozed=0'))).toBe(true);
+
+    await user.click(within(group).getByRole('button', { name: /^Snooze:/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/stays open but leaves this list and is not escalated/)).toBeInTheDocument();
+    const until = within(dialog).getByLabelText(/^Snooze until/);
+    expect(until.value).toMatch(/^\d{4}-\d{2}-\d{2}$/); // a week from today by default
+    await user.type(within(dialog).getByLabelText('Note'), 'Client is selling next week');
+    await user.click(within(dialog).getByRole('button', { name: 'Snooze alert' }));
+    expect(await screen.findByText(/^Alert snoozed until/)).toBeInTheDocument();
+    expect(sent[0]).toEqual(['snooze', { until: until.value, note: 'Client is selling next week' }]);
+
+    await user.click(screen.getByRole('tab', { name: /Snoozed/ }));
+    expect(await screen.findByText('Snoozed until 31 Jan 2099')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Snooze:/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Bring back:/ }));
+    expect(await screen.findByText('Alert is back in the open list')).toBeInTheDocument();
+    expect(sent[1]).toEqual(['unsnooze']);
+  });
+
   it('history lists closed alerts with who handled them', async () => {
     const fetch = mockFetch({
       'GET /api/alerts': (url) => (url.includes('status=closed')
@@ -233,5 +270,46 @@ describe('alerts page', () => {
     const handled = screen.getByText('Test operator').closest('td');
     expect(handled).toHaveTextContent('16 May 2025');
     expect(fetch.mock.calls.some(([url]) => String(url).includes('status=closed'))).toBe(true);
+  });
+});
+
+describe('alert rule form: e-mail, quiet period and escalation', () => {
+  const renderForm = (route) => render(
+    <Providers route={route}>
+      <Routes>
+        <Route path="/alerts/rules/:id" element={<AlertRuleForm />} />
+        <Route path="/alerts/rules" element={<p>Rules list</p>} />
+      </Routes>
+    </Providers>,
+  );
+
+  it('asks for the days only when a role is chosen, and sends what was set', async () => {
+    const sent = {};
+    mockFetch({
+      'GET /api/alert-rules/7': {
+        id: 7, name: 'Quiet accounts', kind: 'account', scope_kind: 'firm', scope_id: null, scope_label: 'All clients',
+        condition: { type: 'no_activity_days', days: 90 }, frequency: 'monthly', active: true, notify_email: 'desk@firm.example', keep_open: true,
+        delivery: 'digest', cooldown_days: 5, escalate_after_days: null, escalate_to_role: null,
+      },
+      'PUT /api/alert-rules/7': (_url, init) => {
+        sent.save = JSON.parse(init.body);
+        return [400, { error: { code: 'validation', message: 'Alerts can only be e-mailed to a user of this system', details: [{ path: 'notify_email', message: 'Not the e-mail address of an active user' }] } }];
+      },
+    });
+    renderForm('/alerts/rules/7');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('heading', { name: 'Quiet accounts' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Email')).toHaveValue('digest');
+    expect(screen.getByLabelText(/^Quiet period/)).toHaveValue('5');
+    expect(screen.queryByLabelText(/^Escalate after/)).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(/^Escalate to/), 'compliance');
+    const after = screen.getByLabelText(/^Escalate after/);
+    expect(after).toHaveValue('2');
+    await user.clear(after);
+    await user.type(after, '3');
+    await user.selectOptions(screen.getByLabelText('Email'), 'immediate');
+    await user.click(screen.getByRole('button', { name: 'Save alert rule' }));
+    expect(await screen.findByText('Not the e-mail address of an active user')).toBeInTheDocument();
+    expect(sent.save).toMatchObject({ delivery: 'immediate', notify_email: 'desk@firm.example', cooldown_days: 5, escalate_after_days: 3, escalate_to_role: 'compliance' });
   });
 });

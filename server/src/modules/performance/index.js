@@ -11,8 +11,9 @@ import { addDays, addYears, daysBetween, fyStart, isDate } from '../../lib/dates
 import { downloadHeaders, safeRows } from '../../lib/safeCell.js';
 import { AUDIT_COLUMNS } from './reports.js';
 import {
-  METHOD_LABELS, METHODS, SEGMENT_LEVELS, assertCompositeVisible, attribution, bySegment, chartSeries, compositeMonthly, computeReturns, contribution,
-  dailyAudit, defaultMethod, ensurePerformanceParams, periodHistory, periodTable, processingDate, readSeries, riskSummary, runPerformanceBatch,
+  COMPOSITE_WEIGHTINGS, COMPOSITE_YEARS, DEVIATIONS, FREQUENCIES, METHOD_LABELS, METHODS, RISK_FREQUENCIES, SEGMENT_LEVELS, assertCompositeVisible, attribution,
+  bySegment, chartSeries, compositeAnnual, compositeMonthly, computeReturns, contribution, dailyAudit, defaultMethod, ensurePerformanceParams, inceptionOpen,
+  periodHistory, periodTable, processingDate, readSeries, riskSummary, runPerformanceBatch,
 } from './service.js';
 
 export * from './service.js';
@@ -76,15 +77,37 @@ const COMPOSITE_SCOPE = {
   },
 };
 
+/** One of a fixed list, or 400 with the list. */
+function oneOf(value, list, name, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (!list.includes(value)) throw badRequest(`${name} must be one of ${list.join(', ')}`, [{ path: name, message: 'Not one of the choices' }]);
+  return value;
+}
+
+async function checkComposite(db, data) {
+  if (data.minimum_assets !== undefined && data.minimum_assets !== null && Number(data.minimum_assets) < 0) {
+    throw badRequest('The minimum account size cannot be negative', [{ path: 'minimum_assets', message: 'Enter zero or more, or leave it empty' }]);
+  }
+  if (data.dispersion_min_accounts !== undefined && data.dispersion_min_accounts !== null && Number(data.dispersion_min_accounts) < 2) {
+    throw badRequest('Dispersion needs at least two accounts', [{ path: 'dispersion_min_accounts', message: 'Enter 2 or more' }]);
+  }
+}
+
 const resources = [
   {
     name: 'composites', table: 'composite', label: 'Composite', group: 'Portfolio', hidden: true, searchFields: ['code', 'name'], defaultSort: 'code',
-    writeRoles: ['admin', 'operations', 'fund_manager'], scope: COMPOSITE_SCOPE,
+    writeRoles: ['admin', 'operations', 'fund_manager'], scope: COMPOSITE_SCOPE, beforeSave: checkComposite,
     fields: [
       text('code', 'Code', { required: true, unique: true }), text('name', 'Name', { required: true }),
       { name: 'strategy_id', label: 'Strategy', type: 'ref', resource: 'strategies' },
       { name: 'benchmark_id', label: 'Benchmark', type: 'ref', resource: 'benchmarks' },
       { name: 'inception_date', label: 'Inception date', type: 'date', help: 'Leave empty to start at the first entry date' },
+      {
+        name: 'membership_rule', label: 'Accounts count', type: 'select', default: 'daily', list: false,
+        options: [{ value: 'daily', label: 'From the entry date to the exit date' }, { value: 'full_months', label: 'For full calendar months only' }],
+      },
+      { name: 'minimum_assets', label: 'Minimum account size', type: 'decimal', list: false, help: 'An account below this at the start of a month is left out for that month' },
+      { name: 'dispersion_min_accounts', label: 'Accounts needed to show dispersion', type: 'integer', default: 6, list: false },
       { name: 'description', label: 'Description', type: 'textarea', list: false },
       { name: 'active', label: 'Active', type: 'boolean', default: true },
     ],
@@ -148,7 +171,8 @@ export default {
       }
       if (chartFrom > chartTo) throw badRequest('chart_from must not be after chart_to', [{ path: 'chart_from', message: 'After chart_to' }]);
       if (daysBetween(chartFrom, chartTo) > MAX_DAYS) throw badRequest('Choose a chart period of at most ten years', [{ path: 'chart_from', message: 'Range too long' }]);
-      const chart = await chartSeries(req.db, c.accountIds, chartFrom, chartTo, { beforeExpenses: c.beforeExpenses, benchmarkId: table.benchmark?.id });
+      // Without a benchmark id the chart follows the accounts' benchmark, chained where it changed (as the table does).
+      const chart = await chartSeries(req.db, c.accountIds, chartFrom, chartTo, { beforeExpenses: c.beforeExpenses });
       res.json({
         ...table, accounts: c.accountIds.length, default_method: await defaultMethod(req.db),
         methods: METHODS.map((value) => ({ value, label: METHOD_LABELS[value] })),
@@ -164,14 +188,23 @@ export default {
         columns: [
           { key: 'account_code', label: 'Account' }, { key: 'account_name', label: 'Name' }, money('begin_value', 'Opening value'),
           money('net_flow', 'Net capital flow'), money('expenses', 'Expenses'), money('end_value', 'Closing value'), money('gain', 'Gain'),
-          percent('return_pct', 'Return %'),
+          percent('return_pct', 'Return %'), percent('net_return_pct', 'After expenses %'), percent('gross_return_pct', 'Before expenses %'),
         ],
       });
     }));
 
+    // ?frequency=monthly (default) | quarterly | yearly (financial years) | calendar_yearly; ?since_inception=true
+    // starts at the close before the accounts' first day instead of `from`.
     router.get('/performance/history', asyncHandler(async (req, res) => {
       const c = await context(req);
-      res.json(await periodHistory(req.db, c.accountIds, c.from, c.to, { ...c, frequency: req.query.frequency || 'monthly' }));
+      const frequency = oneOf(req.query.frequency, FREQUENCIES, 'frequency', 'monthly');
+      let from = c.from;
+      if (truthy(req.query.since_inception)) {
+        const open = await inceptionOpen(req.db, c.accountIds);
+        if (open && open < c.to) from = open;
+        if (daysBetween(from, c.to) > MAX_DAYS) from = addYears(c.to, -10);
+      }
+      res.json(await periodHistory(req.db, c.accountIds, from, c.to, { ...c, frequency }));
     }));
 
     const segmentRoute = (path, fixedLevel) => router.get(path, asyncHandler(async (req, res) => {
@@ -193,9 +226,12 @@ export default {
       res.json(await attribution(req.db, c.accountIds, parseWeights(req.query.benchmark_weights), c.from, c.to, c));
     }));
 
+    // ?frequency=daily (default) | monthly; ?deviation=sample (default) | population
     router.get('/performance/risk', asyncHandler(async (req, res) => {
       const c = await context(req);
-      res.json(await riskSummary(req.db, c.accountIds, c.from, c.to, c));
+      res.json(await riskSummary(req.db, c.accountIds, c.from, c.to, {
+        beforeExpenses: c.beforeExpenses, frequency: oneOf(req.query.frequency, RISK_FREQUENCIES, 'frequency', 'daily'), deviation: oneOf(req.query.deviation, DEVIATIONS, 'deviation', 'sample'),
+      }));
     }));
 
     // Stored daily series for the scope (written by the batch); computed on the fly when nothing is stored.
@@ -242,7 +278,22 @@ export default {
       // Every member account must be inside the user's coverage, or the composite answers 404.
       await assertCompositeVisible(req.db, req.user, id);
       const to = dateOr(req.query.to, 'to') ?? dateOr(req.query.as_of, 'as_of') ?? await processingDate(req.db);
-      res.json(await compositeMonthly(req.db, id, dateOr(req.query.from, 'from'), to));
+      res.json(await compositeMonthly(req.db, id, dateOr(req.query.from, 'from'), to, { weighting: oneOf(req.query.weighting, COMPOSITE_WEIGHTINGS, 'weighting', 'asset') }));
+    }));
+
+    // Year by year: returns after and before expenses, accounts, assets, share of firm assets, dispersion and
+    // three-year risk. ?year=financial (default) | calendar; ?weighting=asset (default) | equal.
+    router.get('/performance/composites/:id/annual', asyncHandler(async (req, res) => {
+      if (!/^\d{1,15}$/.test(req.params.id) || Number(req.params.id) <= 0) throw notFound('Composite');
+      const id = Number(req.params.id);
+      await assertCompositeVisible(req.db, req.user, id);
+      const to = dateOr(req.query.to, 'to') ?? dateOr(req.query.as_of, 'as_of') ?? await processingDate(req.db);
+      // Firm assets are a firm-wide figure: not shown to a user whose access is limited to some clients.
+      const vis = await visibility(req.db, req.user);
+      res.json(await compositeAnnual(req.db, id, to, {
+        from: dateOr(req.query.from, 'from'), year: oneOf(req.query.year, COMPOSITE_YEARS, 'year', 'financial'),
+        weighting: oneOf(req.query.weighting, COMPOSITE_WEIGHTINGS, 'weighting', 'asset'), firmAssets: !vis.restricted,
+      }));
     }));
 
     // Rebuilds and stores the series of every active account of the firm: administrators and operations only, and

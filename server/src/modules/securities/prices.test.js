@@ -49,7 +49,7 @@ describe('price lookups', () => {
     const spy = vi.spyOn(pool, 'query');
     const prices = await getPrices(pool, [a.id, b.id, unpriced.id, future.id, a.id], '2025-03-31');
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0][0]).toMatch(/distinct on \(security_id\)/);
+    expect(spy.mock.calls[0][0]).toMatch(/distinct on \(p\.security_id\)/);
     spy.mockRestore();
     expect(prices).toBeInstanceOf(Map);
     expect([...prices.keys()].sort((x, y) => x - y)).toEqual([a.id, b.id]);

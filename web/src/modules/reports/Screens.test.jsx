@@ -189,6 +189,37 @@ describe('Schedules', () => {
     expect(within(screen.getByText('Monthly holdings').closest('tr')).getByRole('switch', { name: 'Run Monthly holdings on schedule' })).not.toBeChecked();
   });
 
+  it('shows a schedule that is being tried again, and what it has produced so far', async () => {
+    const retrying = { ...schedule, last_run_at: '2025-04-05T01:00:00.000Z', last_status: 'retrying', last_error: 'The report could not be produced', next_run_at: '2025-04-05T01:30:00.000Z' };
+    const fetchMock = mockFetch({
+      'GET /api/reports': catalogue,
+      'GET /api/report-packs': { rows: [pack], total: 1 },
+      'GET /api/report-schedules': { rows: [retrying], total: 1 },
+      'GET /api/report-schedules/2/runs': {
+        schedule_id: 2, attempts: 1, last_status: 'retrying', next_run_at: '2025-04-05T01:30:00.000Z', totals: { done: 1, failed: 1 },
+        rows: [
+          { id: 9, code: 'holdings', title: 'Holdings statement', status: 'failed', format: 'pdf', file_name: null, file_size: null, coverage_label: 'All clients', error: 'The report could not be produced', started_at: '2025-04-05T01:00:00.000Z' },
+          { id: 8, code: 'holdings', title: 'Holdings statement', status: 'done', format: 'pdf', file_name: 'holdings.pdf', file_size: 2048, coverage_label: 'All clients', error: null, started_at: '2025-03-05T01:00:00.000Z' },
+        ],
+      },
+    });
+    render(<Providers route="/reports/schedules" user={viewer}><Schedules /></Providers>);
+    const row = (await screen.findByText('Monthly holdings')).closest('tr');
+    expect(within(row).getByText('Trying again').closest('[title]')).toHaveAttribute('title', 'The report could not be produced');
+    // the history is open to everyone who can see the schedule; deleting is not
+    expect(within(row).queryByRole('button', { name: 'Delete Monthly holdings' })).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: 'Runs of Monthly holdings' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Runs of Monthly holdings' });
+    expect(await within(dialog).findByText('1 produced, 1 failed. The files are in Generated reports.')).toBeInTheDocument();
+    expect(within(dialog).getByText(/It will be tried again/)).toHaveTextContent('attempt 2');
+    const failed = within(dialog).getByText('Failed').closest('tr');
+    expect(within(failed).getByText('The report could not be produced')).toBeInTheDocument();
+    expect(within(within(dialog).getByText('Produced').closest('tr')).getByText('2.0 KB')).toBeInTheDocument();
+    expect(calls(fetchMock, 'GET', '/api/report-schedules/2/runs')).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
   it('creates a schedule for the current coverage', async () => {
     const fetchMock = mockFetch({
       'GET /api/reports': catalogue,
@@ -219,7 +250,8 @@ describe('Schedules', () => {
     mockFetch({ 'GET /api/reports': catalogue, 'GET /api/report-packs': { rows: [], total: 0 }, 'GET /api/report-schedules': { rows: [schedule], total: 1 } });
     render(<Providers route="/reports/schedules" user={viewer}><Schedules /></Providers>);
     const row = (await screen.findByText('Monthly holdings')).closest('tr');
-    expect(within(row).queryByRole('button')).not.toBeInTheDocument();
+    // the only action left is looking at what the schedule has produced
+    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Runs of Monthly holdings']);
     expect(within(row).queryByRole('switch')).not.toBeInTheDocument();
     expect(within(row).getByText('Active')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New report schedule' })).not.toBeInTheDocument();

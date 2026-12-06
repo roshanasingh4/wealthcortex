@@ -9,7 +9,7 @@ describe('worked example (mirrors the server rules)', () => {
   it('1% on 5 crore for 91 days', () => {
     // 5,00,000 a year x 91 / 365 = 1,24,657.534 -> 1,24,657.53; GST 18% = 22,438.3554 -> 22,438.36
     expect(workedExample({ basis: '50000000', days: 91, slabs: [slab('0', '', '1')], tax_rate_pct: '18' }))
-      .toEqual({ fee: '124657.53', top_up: '0.00', fixed: '0.00', subtotal: '124657.53', tax: '22438.36', total: '147095.89' });
+      .toEqual({ fee: '124657.53', top_up: '0.00', reduction: '0.00', fixed: '0.00', subtotal: '124657.53', tax: '22438.36', total: '147095.89' });
   });
   it('stepped against flat on 7 crore for 90 days', () => {
     // stepped: 2,00,000 + 6,00,000 + 2,00,000 = 10,00,000 x 90 / 365 = 2,46,575.34; flat: 7,00,000 x 90 / 365 = 1,72,602.74
@@ -21,7 +21,15 @@ describe('worked example (mirrors the server rules)', () => {
   it('tops up to the minimum and adds the fixed charge', () => {
     // 73 days = a fifth of a year: 20,00,000 x 1% x 0.2 = 4,000; minimum 50,000 x 0.2 = 10,000 -> top-up 6,000; fixed 3,650 x 0.2 = 730
     expect(workedExample({ basis: '2000000', days: 73, slabs: [slab('0', '', '1')], min_annual: '50000', fixed_annual: '3650', tax_rate_pct: '18' }))
-      .toEqual({ fee: '4000.00', top_up: '6000.00', fixed: '730.00', subtotal: '10730.00', tax: '1931.40', total: '12661.40' });
+      .toEqual({ fee: '4000.00', top_up: '6000.00', reduction: '0.00', fixed: '730.00', subtotal: '10730.00', tax: '1931.40', total: '12661.40' });
+  });
+  it('brings the fee down to the maximum, before the fixed charge', () => {
+    // 73 days = a fifth of a year: 5 crore x 1% x 0.2 = 1,00,000; maximum 3,00,000 x 0.2 = 60,000 -> reduction 40,000; fixed 730
+    expect(workedExample({ basis: '50000000', days: 73, slabs: [slab('0', '', '1')], max_annual: '300000', fixed_annual: '3650', tax_rate_pct: '18' }))
+      .toEqual({ fee: '100000.00', top_up: '0.00', reduction: '40000.00', fixed: '730.00', subtotal: '60730.00', tax: '10931.40', total: '71661.40' });
+    // an empty or zero maximum is no maximum
+    expect(workedExample({ basis: '50000000', days: 73, slabs: [slab('0', '', '1')], max_annual: '' }).reduction).toBe('0.00');
+    expect(workedExample({ basis: '50000000', days: 73, slabs: [slab('0', '', '1')], max_annual: '0' }).subtotal).toBe('100000.00');
   });
   it('is null without a usable value or day count, and ignores incomplete rows', () => {
     expect(workedExample({ basis: '', days: 91, slabs: [] })).toBeNull();

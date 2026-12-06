@@ -117,3 +117,19 @@ export function cashOnHolding(units, ratePerUnit, tdsPct = '0') {
   const tds = mulDivHalfUp(paise, qty(tdsPct), 100n * Q);
   return { gross: showMoney(paise * 100n), tds: showMoney(tds * 100n) };
 }
+
+/**
+ * Income on a holding and the tax deducted from it for one account. Strings with four places.
+ * Rules: an account that is not resident is taxed at `nonResidentPct` when one is given, whatever the amount
+ * (Income-tax Act s.195: no threshold for non-residents). A resident is taxed at `pct` on the whole amount once it
+ * is ABOVE `threshold`, and not at all at or below it (s.194: no deduction where the dividend paid to a resident
+ * individual in the year does not exceed the limit; the limit is applied here per payment).
+ */
+export function incomeWithTax(units, ratePerUnit, { pct = '0', nonResidentPct = null, threshold = null, resident = true } = {}) {
+  const paise = mulDivHalfUp(qty(units), qty(ratePerUnit), Q * Q / 100n);
+  let rate = qty(pct);
+  if (!resident && nonResidentPct !== null) rate = qty(nonResidentPct);
+  else if (threshold !== null && paise * 100n <= money(threshold)) rate = 0n;
+  const tds = mulDivHalfUp(paise, rate, 100n * Q);
+  return { gross: showMoney(paise * 100n), tds: showMoney(tds * 100n), net: showMoney((paise - tds) * 100n) };
+}

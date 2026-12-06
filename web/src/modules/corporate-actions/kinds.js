@@ -31,23 +31,23 @@ const RATIO = ['ratio_new', 'ratio_old'];
 
 /** Fields shown for a kind, in form order. `security_id`, `kind` and `notes` are always shown. */
 export const FIELDS_BY_KIND = {
-  dividend: ['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate', 'taxable'],
+  dividend: ['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate', 'tds_threshold', 'tds_rate_non_resident', 'taxable'],
   bonus: ['ex_date', 'record_date', 'effective_date', ...RATIO, ...FRACTIONS],
   split: ['ex_date', 'record_date', 'effective_date', 'ratio_old', 'ratio_new', ...FRACTIONS],
   merger: ['new_security_id', 'ex_date', 'record_date', 'effective_date', 'ratio_old', 'ratio_new', ...FRACTIONS],
   demerger: ['new_security_id', 'ex_date', 'record_date', 'effective_date', ...RATIO, 'cost_split_pct', ...FRACTIONS],
   rights: ['ex_date', 'record_date', ...RATIO],
   name_change: ['effective_date', 'new_name', 'new_code', 'new_isin'],
-  fund_dividend: ['ex_date', 'record_date', 'payment_date', 'rate', 'payout_option', 'reinvest_price', 'tds_rate', 'taxable'],
+  fund_dividend: ['ex_date', 'record_date', 'payment_date', 'rate', 'payout_option', 'reinvest_price', 'tds_rate', 'tds_threshold', 'tds_rate_non_resident', 'taxable'],
   capital_reduction: ['ex_date', 'record_date', 'effective_date', 'payment_date', 'rate', 'rate_is_percent'],
   cost_reduction: ['ex_date', 'record_date', 'effective_date', 'payment_date', 'rate', 'rate_is_percent'],
   redemption: ['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'redemption_pct', 'include_accrued'],
-  coupon: ['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate'],
+  coupon: ['ex_date', 'record_date', 'payment_date', 'rate', 'rate_is_percent', 'tds_rate', 'tds_threshold', 'tds_rate_non_resident'],
 };
 
 /** Every column the form can send; those not shown for the chosen kind are sent as null so a change of kind leaves nothing behind. */
 export const SERVER_FIELDS = ['ex_date', 'record_date', 'effective_date', 'payment_date', 'ratio_old', 'ratio_new', 'rate', 'rate_is_percent', 'new_security_id',
-  'cost_split_pct', 'taxable', 'tds_rate', 'fraction_handling', 'fraction_rate', 'payout_option', 'reinvest_price', 'redemption_pct', 'include_accrued'];
+  'cost_split_pct', 'taxable', 'tds_rate', 'tds_threshold', 'tds_rate_non_resident', 'fraction_handling', 'fraction_rate', 'payout_option', 'reinvest_price', 'redemption_pct', 'include_accrued'];
 
 const RATIO_LABELS = {
   bonus: { ratio_new: 'Bonus shares', ratio_old: 'For every shares held' },
@@ -83,6 +83,8 @@ const BASE = {
   cost_split_pct: { label: 'Cost moved to the new security, percent', type: 'decimal', help: 'The share of each lot\'s cost that moves to the new shares.' },
   taxable: { label: 'Taxable in the holder\'s hands', type: 'boolean' },
   tds_rate: { label: 'Tax deducted at source, percent', type: 'decimal', help: 'Leave empty when no tax is deducted.' },
+  tds_threshold: { label: 'No tax up to this amount per account', type: 'decimal', help: 'A resident account whose amount is at or below this is paid in full. Above it, tax is deducted on the whole amount.' },
+  tds_rate_non_resident: { label: 'Tax for non-resident accounts, percent', type: 'decimal', help: 'Applies whatever the amount. Leave empty to treat every account alike.' },
   fraction_handling: { label: 'Fractions of a share', type: 'select', options: [{ value: 'drop', label: 'Dropped' }, { value: 'cash', label: 'Paid in cash' }] },
   fraction_rate: { label: 'Cash per whole share for fractions', type: 'decimal', when: (v) => v.fraction_handling === 'cash', required: true },
   payout_option: { label: 'Paid out or reinvested', type: 'select', placeholder: 'As the fund is set up',
@@ -127,7 +129,13 @@ function fractions(v) {
 }
 
 function tax(v) {
-  return has(v.tds_rate) && plainNumber(v.tds_rate) !== '0' ? ` Tax of ${plainNumber(v.tds_rate)}% is deducted and posted as a separate transaction.` : '';
+  const parts = [];
+  if (has(v.tds_rate) && plainNumber(v.tds_rate) !== '0') {
+    const spared = has(v.tds_threshold) && plainNumber(v.tds_threshold) !== '0' ? ` from accounts receiving more than ${plainNumber(v.tds_threshold)}` : '';
+    parts.push(` Tax of ${plainNumber(v.tds_rate)}% is deducted${spared} and posted as a separate transaction.`);
+  }
+  if (has(v.tds_rate_non_resident)) parts.push(` Non-resident accounts are taxed at ${plainNumber(v.tds_rate_non_resident)}%.`);
+  return parts.join('');
 }
 
 function perUnit(v, unit) {

@@ -202,9 +202,15 @@ export function refAddMonths(date, n) {
  *   fee          = slabs(excess % over the base) x base, when the value is above the threshold, where
  *                  base = threshold, or with catch_up the larger of the mark value and the opening value
  * The value charged on is the closing value less the pending deduction (not when before_expenses).
- * hwm_reset 'never': fees already charged against the mark are taken off the period-end fee.
- * Crystallization: the same fee on the money withdrawn, at the unit value and hurdle of that day.
- * @returns { lines: [amount], subtotal, hwm_after: { value_per_unit: Q, fees_charged: Q, moved } | null }
+ * hwm_reset 'never': the mark stays, so every charge is the fee on the whole gain above it less what the
+ *   same holding has already paid. "Already paid" is carried per unit (hwm.fees_charged_per_unit), so in
+ *   money it is that figure x the units in question: units that came in by a deposit count as paid up to
+ *   the level already billed, units that left took their payment with them. Afterwards the per-unit
+ *   figure is the larger of the old one and the period-end fee per unit (only when something was billed
+ *   at the period end). hwm.fees_charged is a running total in money, for display only.
+ * Crystallization: the same fee on the money withdrawn, at the unit value and hurdle of that day, less
+ *   what those units had already paid.
+ * @returns { lines: [amount], subtotal, hwm_after: { value_per_unit: Q, fees_charged: Q, fees_charged_per_unit: Q, moved } | null }
  */
 export function refPerformanceFee(input) {
   const { terms } = input;
@@ -223,7 +229,11 @@ export function refPerformanceFee(input) {
   const endValue = closing.sub(pending);
   const useMark = !!terms.high_water_mark;
   const mark = useMark ? q(input.hwm?.value_per_unit ?? 100) : null;
-  const already = useMark && terms.hwm_reset === 'never' ? q(input.hwm?.fees_charged ?? 0) : ZERO;
+  const never = useMark && terms.hwm_reset === 'never';
+  const paidTotal = never ? q(input.hwm?.fees_charged ?? 0) : ZERO;
+  const paidPerUnit = never ? Q.max(0, q(input.hwm?.fees_charged_per_unit ?? 0)) : ZERO;
+  /** What is still to pay of a fee `owed` on `n` units, given what those units have paid already. */
+  const stillToPay = (owed, n) => owed.sub(Q.min(owed, paidPerUnit.mul(n)));
   const first = input.inception_date && input.inception_date > input.period_from ? input.inception_date : input.period_from;
 
   const hurdleGrowth = (date) => {
@@ -254,23 +264,26 @@ export function refPerformanceFee(input) {
   if (terms.partial_withdrawal === 'crystallize_proportionally') {
     for (const w of input.withdrawals ?? []) {
       if (w.date < first || w.date > input.period_to || q(w.amount).lte(0) || q(w.unit_value).lte(0)) continue;
-      const fee = feeOn(w.date, q(w.amount), q(w.amount).div(w.unit_value)).round(2);
+      const leaving = q(w.amount).div(w.unit_value);
+      const fee = stillToPay(feeOn(w.date, q(w.amount), leaving), leaving).round(2);
       if (fee.gt(0)) lines.push(fee.toFixed(2));
     }
   }
   const gross = endValue.gt(0) ? feeOn(input.period_to, endValue, units) : ZERO;
-  const amount = gross.sub(Q.min(gross, Q.max(0, already))).round(2);
+  const amount = stillToPay(gross, endValue.gt(0) ? units : ZERO).round(2);
   if (amount.gt(0)) lines.push(amount.toFixed(2));
   const subtotal = Q.sum(lines.map((l) => q(l)));
 
   let after = null;
   if (useMark) {
-    if (terms.hwm_reset === 'never') after = { value_per_unit: mark, fees_charged: already.add(subtotal), moved: false };
+    if (never) {
+      after = { value_per_unit: mark, fees_charged: paidTotal.add(subtotal), fees_charged_per_unit: amount.gt(0) ? Q.max(paidPerUnit, gross.div(units)) : paidPerUnit, moved: false };
+    }
     else if (amount.gt(0)) {
       // the unit value once the fee and its tax have been paid out of the account
       const leaving = terms.before_expenses ? ZERO : amount.add(amount.mul(input.tax_rate_pct ?? 0).div(100).round(2));
-      after = { value_per_unit: Q.max(mark, endValue.sub(leaving).div(units)), fees_charged: ZERO, moved: true };
-    } else after = { value_per_unit: mark, fees_charged: ZERO, moved: false };
+      after = { value_per_unit: Q.max(mark, endValue.sub(leaving).div(units)), fees_charged: ZERO, fees_charged_per_unit: ZERO, moved: true };
+    } else after = { value_per_unit: mark, fees_charged: ZERO, fees_charged_per_unit: ZERO, moved: false };
   }
   return { lines, subtotal: subtotal.toFixed(2), hwm_after: after };
 }

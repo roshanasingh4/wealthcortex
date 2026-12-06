@@ -17,7 +17,7 @@ export const FAMILIES = [
 export const familyLabel = (family) => FAMILIES.find((f) => f.value === family)?.label || family || '';
 
 /** Fields every security has, in form order. */
-export const COMMON_FIELDS = ['code', 'name', 'isin', 'issuer_id', 'registrar_id', 'exchange_id', 'currency', 'face_value', 'lot_size', 'sector', 'market_cap_bucket', 'active'];
+export const COMMON_FIELDS = ['code', 'name', 'isin', 'issuer_id', 'registrar_id', 'exchange_id', 'currency', 'face_value', 'lot_size', 'sector', 'market_cap_bucket', 'active', 'listing_status', 'listing_status_date', 'settlement_days'];
 
 /** Term groups: shown only for the families listed. `required` is checked before sending. */
 export const TERM_GROUPS = [

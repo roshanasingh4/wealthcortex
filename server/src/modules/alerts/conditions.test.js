@@ -210,21 +210,28 @@ describe('account conditions', () => {
     expect(run({ type: 'no_activity_days', days: 89 }, { ...quiet, status: 'suspended' })).toEqual([]);
   });
 
-  it('lots_turning_long_term_within_days: a lot turns on day threshold + 1', () => {
+  it('lots_turning_long_term_within_days: a lot turns on the first long-term date of the shared holding-period rule', () => {
     const a = account({ lots: [
       // Equity (365 days): acquired 20 May 2024 -> held 365 days on 20 May 2025 -> long term from 21 May 2025 (6 days away).
       { security_id: 11, security_name: 'Alpha Industries', acquired_date: '2024-05-20', quantity: '100', long_term_days: 365 },
       { security_id: 11, security_name: 'Alpha Industries', acquired_date: '2024-05-27', quantity: '50.5', long_term_days: 365 }, // 28 May, 13 days
       { security_id: 11, security_name: 'Alpha Industries', acquired_date: '2024-07-01', quantity: '70', long_term_days: 365 }, // too far
       { security_id: 11, security_name: 'Alpha Industries', acquired_date: '2023-01-01', quantity: '500', long_term_days: 365 }, // already long term
-      // Debt (1095 days): acquired 17 May 2022 -> 1095 days on 16 May 2025 -> long term from 17 May 2025 (2 days).
-      { security_id: 21, security_name: 'Bond A', acquired_date: '2022-05-17', quantity: '10', long_term_days: 1095 },
+      // The date itself, as evaluate.js gives it (longTermOn). 24 months: acquired 17 May 2023, long term from 18 May 2025 (3 days).
+      { security_id: 21, security_name: 'Bond A', acquired_date: '2023-05-17', quantity: '10', long_term_on: '2025-05-18' },
+      // A security that is never long term (an unlisted bond, a debt fund unit) has no date and never fires.
+      { security_id: 22, security_name: 'Debt Fund B', acquired_date: '2020-05-17', quantity: '10', long_term_on: null },
+      // A plain threshold is still accepted and goes through the same helper: 36 calendar months, not 1,096 days
+      // (17 May 2022 + 36 months = 17 May 2025, long term from 18 May 2025, although that is day 1,097).
+      { security_id: 23, security_name: 'Bond C', acquired_date: '2022-05-17', quantity: '4', long_term_days: 1095 },
     ] });
     const hits = run({ type: 'lots_turning_long_term_within_days', days: 14 }, a);
-    expect(hits.map((h) => [h.security_id, h.value])).toEqual([[11, '150.500000'], [21, '10.000000']]);
+    expect(hits.map((h) => [h.security_id, h.value])).toEqual([[11, '150.500000'], [21, '10.000000'], [23, '4.000000']]);
     expect(hits[0].message).toBe('Sample Account (AC1): 150.5 of Alpha Industries turns long term between 21 May 2025 and 28 May 2025.');
-    expect(hits[1].message).toBe('Sample Account (AC1): 10 of Bond A turns long term on 17 May 2025.');
-    expect(run({ type: 'lots_turning_long_term_within_days', days: 5 }, a).map((h) => h.security_id)).toEqual([21]);
+    expect(hits[1].message).toBe('Sample Account (AC1): 10 of Bond A turns long term on 18 May 2025.');
+    expect(hits[2].message).toBe('Sample Account (AC1): 4 of Bond C turns long term on 18 May 2025.');
+    expect(run({ type: 'lots_turning_long_term_within_days', days: 5 }, a).map((h) => h.security_id)).toEqual([21, 23]);
+    expect(run({ type: 'lots_turning_long_term_within_days', days: 2 }, a)).toEqual([]);
     expect(run({ type: 'lots_turning_long_term_within_days', days: 1 }, a)).toEqual([]);
   });
 });

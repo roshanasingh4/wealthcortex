@@ -12,7 +12,6 @@ import { getParam } from '../../lib/params.js';
 import { safeFileName, safeRows } from '../../lib/safeCell.js';
 import { createBatch, postBatch, requiresApproval, submitBatch } from '../imports/service.js';
 import { getTemplate } from '../imports/templates/registry.js';
-import { bulkSetPrices } from '../securities/index.js';
 import { SECURITY_HEADINGS, evaluate, exchangeCodes, securityLine } from './evaluate.js';
 import { applyProfile } from './profiles.js';
 import { allConnectors, getConnector, isStrict, publicConnector } from './registry.js';
@@ -354,7 +353,7 @@ export async function commitRun(id, options = {}, user) {
         ? 'Nothing was chosen to add. Select the securities to add, or choose to update the ones that changed.'
         : 'This file has no rows that can be loaded: nothing in it matches the security master or the accounts here.');
     }
-    if (!result.template_code) return { run: await commitPrices(tx, locked, result, options, user), batch: null, needsApproval: false };
+    if (!result.template_code) throw rule('This feed has no import template to load its rows with.');
     const template = getTemplate(result.template_code);
     const needs = await requiresApproval(tx, template);
     let created = await createBatch(tx, { template_code: result.template_code, file_name: `feed-${locked.id}-${(locked.file_name || 'file').replace(/\.[A-Za-z0-9]+$/, '')}.csv`, buffer: toCsv(result) }, user);
@@ -386,38 +385,13 @@ export async function commitRun(id, options = {}, user) {
   return getRun(pool, run.id);
 }
 
-/**
- * Derivative prices carry a settlement price, which no import template has a column for: they are saved with the
- * securities module's bulk price service (an upsert per security, date and source, audited there) instead of
- * becoming an import batch. There is therefore no batch to approve or to undo for these.
- */
-async function commitPrices(tx, run, result, options, user) {
-  const at = Object.fromEntries(result.headings.map((h, i) => [h, i]));
-  const saved = await bulkSetPrices(tx, result.lines.map((line) => ({
-    security_code: line[at['Security code']], date: line[at.Date], close: line[at.Close], settle: line[at['Settlement price']] || undefined, source: line[at.Source],
-  })), user);
-  const failed = (saved.errors || []).slice(0, 20).map((e) => ({ line: Number(result.lines[e.index]?.[at.Line]) || null, messages: [e.message] }));
-  const stored = await saveResult(tx, run, result, { valid_rows: saved.inserted + saved.updated, error_rows: saved.failed, first_errors: failed }, user);
-  const summary = { ...stored.summary, posted: { inserted: saved.inserted, updated: saved.updated, failed: saved.failed } };
-  const updated = await one(
-    tx,
-    "update feed_run set status = 'committed', committed_by = $2, committed_at = now(), content = null, summary = $3::jsonb, updated_at = now(), updated_by = $2 where id = $1 returning *",
-    [run.id, user?.id ?? null, JSON.stringify(summary)],
-  );
-  await audit(tx, user, 'feed_run', run.id, 'commit', null, {
-    saved_to: 'price', inserted: saved.inserted, updated: saved.updated, failed: saved.failed, unmatched_rows: result.counts.unmatched, ignored_rows: result.counts.ignored,
-    skipped_rows: result.counts.skipped, error_rows: result.counts.error, accept_errors: options.accept_errors === true,
-  });
-  return updated;
-}
-
 /** Throw a preview away. The file can be uploaded again. */
 export async function discardRun(db, id, user) {
   const run = await lockRun(db, id);
   if (run.status === 'committed') {
     throw rule(run.batch_id
       ? `This file was loaded as import batch ${run.batch_id}. To undo it, delete that batch in Import history.`
-      : 'This file has been loaded. Its prices were saved directly; correct a price on the price screen or load a corrected file.');
+      : 'This file has been loaded. Its prices were saved directly (before feed runs for these prices had an import batch); correct a price on the price screen or load a corrected file.');
   }
   if (run.status !== 'preview') throw rule('This run has already been discarded.');
   await db.query("update feed_run set status = 'discarded', content = null, discarded_by = $2, discarded_at = now(), updated_at = now(), updated_by = $2 where id = $1", [run.id, user?.id ?? null]);

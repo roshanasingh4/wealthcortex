@@ -293,8 +293,8 @@ export const nseDerivatives = {
   name: 'NSE futures and options bhavcopy',
   group: 'Prices',
   kind: 'derivative_price',
-  // No import template has a settlement price column, so these go to the securities module's bulk price service.
-  template: null,
+  // The prices template has a settlement price column, so these become an import batch like any other price file.
+  template: 'prices',
   priceSource: 'nse',
   accept: '.csv,.zip',
   description: 'Closing and settlement prices of NSE futures and options contracts for a day. Only contracts that are in the security master are loaded.',

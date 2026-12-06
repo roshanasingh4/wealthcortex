@@ -5,9 +5,10 @@ import { withTx } from '../../db.js';
 import { asyncHandler, badRequest, notFound } from '../../http.js';
 import { visibility } from '../../lib/access.js';
 import { accountsFromRequest } from '../../lib/coverage.js';
+import { today } from '../../lib/dates.js';
 import {
-  INPUT_FIELDS, REASON_MAX, amendTransaction, getTransaction, listTransactions, listTxnTypes, postTransaction, postTransactions, previewTransaction,
-  reverseTransaction,
+  INPUT_FIELDS, REASON_MAX, TRANSFER_PREFIX, amendTransaction, booksLockedThrough, getTransaction, listTransactions, listTxnTypes, postTransaction,
+  postTransactions, previewTransaction, reverseTransaction, reverseTransfer, settlementDate, transferLegs, transferSecurities, unsettledTrades,
 } from './service.js';
 
 export * from './service.js';
@@ -69,6 +70,48 @@ export default {
       const q = Object.fromEntries(Object.entries(req.query).map(([k, v]) => [k, Array.isArray(v) ? v[v.length - 1] : v]));
       const accountIds = await accountsFromRequest(req.db, req, q);
       res.json(await listTransactions(req.db, accountIds, q));
+    }));
+
+    // ---- settlement, closed periods and transfers (registered before /transactions/:id) ----
+    const one = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+    const optionalId = (v, path) => {
+      if (v === undefined || v === null || v === '') return null;
+      if (!/^\d{1,15}$/.test(String(v)) || Number(v) <= 0) throw badRequest('Some fields are not valid', [{ path, message: 'Must be a record id' }]);
+      return Number(v);
+    };
+
+    router.get('/transactions/settlement-date', asyncHandler(async (req, res) => {
+      res.json(await settlementDate(req.db, {
+        trade_date: one(req.query.trade_date), security_id: optionalId(one(req.query.security_id), 'security_id'), exchange_id: optionalId(one(req.query.exchange_id), 'exchange_id'),
+      }));
+    }));
+
+    router.get('/transactions/books-lock', asyncHandler(async (req, res) => res.json({ locked_through: await booksLockedThrough(req.db) })));
+
+    router.get('/transactions/unsettled', asyncHandler(async (req, res) => {
+      const q = Object.fromEntries(Object.entries(req.query).map(([k, v]) => [k, one(v)]));
+      const accountIds = await accountsFromRequest(req.db, req, q);
+      res.json(await unsettledTrades(req.db, accountIds, q.as_of || today()));
+    }));
+
+    router.post('/transactions/transfer', requireRole(...WRITE_ROLES), asyncHandler(async (req, res) => {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const input = Object.fromEntries(['from_account_id', 'to_account_id', 'security_id', 'trade_date', 'quantity', 'price', 'narration']
+        .filter((f) => Object.prototype.hasOwnProperty.call(body, f)).map((f) => [f, body[f]]));
+      // Both accounts must be the user's to see: a transfer writes to each of them.
+      await assertAccountInScope(req.db, req.user, input.from_account_id);
+      await assertAccountInScope(req.db, req.user, input.to_account_id);
+      res.status(201).json(await withTx((tx) => transferSecurities(tx, input, req.user)));
+    }));
+
+    router.post('/transactions/transfer/reverse', requireRole(...WRITE_ROLES), asyncHandler(async (req, res) => {
+      const reason = reasonOf(req.body);
+      const ref = typeof req.body.transfer_ref === 'string' ? req.body.transfer_ref : '';
+      const legs = await transferLegs(req.db, ref.startsWith(TRANSFER_PREFIX) ? ref : `${TRANSFER_PREFIX}${ref}`);
+      if (!legs.length) throw notFound('Transfer');
+      const vis = await visibility(req.db, req.user);
+      if (vis.restricted && legs.some((l) => !vis.accountSet.has(l.account_id))) throw notFound('Transfer');
+      res.json(await withTx((tx) => reverseTransfer(tx, legs[0].source_ref, req.user, reason)));
     }));
 
     router.post('/transactions/preview', requireRole(...WRITE_ROLES), asyncHandler(async (req, res) => {

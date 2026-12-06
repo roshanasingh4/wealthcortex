@@ -15,7 +15,7 @@ All follow the standard list / get / create / update / delete conventions in
 |---|---|---|
 | `asset-classes` | `asset_class` | seeded reference data |
 | `security-types` | `security_type` | `family` drives the rules below |
-| `security-subtypes` | `security_subtype` | |
+| `security-subtypes` | `security_subtype` | `holding_period_class` says when a gain on these securities is long term (see `transactions/README.md`, "Holding period"); empty falls back to `equity_oriented`. A security with an `exchange_id` counts as listed for that rule |
 | `issuers`, `registrars` | `issuer`, `registrar` | |
 | `securities` | `security` | maker-checker (`/approve`, `/reject`) |
 | `debt-schedules` | `debt_schedule` | coupon / call / put / principal dates |
@@ -128,3 +128,35 @@ keeps, so tests that add rows to them must use fresh codes and delete what they 
 - `GET /securities/search`, `/securities/price-grid`: the search text is one value of at most 200
   characters, matched with `%`, `_` and `\` taken literally (in the ranking as well); `limit` is 1 to 200,
   `pageSize` is capped at 200, at most 20 families. Nothing from the request reaches SQL text.
+
+## Listing status, former identifiers, price sources and price checks (migrations 103, 104)
+
+- **ISIN.** Must be twelve characters: two letters, nine letters or digits, a final digit (`ISIN_SHAPE`).
+  The check digit is not verified, and two securities may share an ISIN (the bulk price route already asks
+  for the code in that case).
+- **`listing_status`** (`listed`, `unlisted`, `suspended`, `delisted`) and `listing_status_date`. Changing the
+  status without a date dates it today. A suspended or delisted security cannot be bought (transactions
+  module); a delisted one is left out of `findStalePrices`.
+- **`settlement_days`** on `security_type` (business days from trade to settlement) and, as an override, on
+  `security`. Used by `settlementDate` in the transactions module.
+- **Former identifiers** (`security_identifier_history`: `kind` `code` | `isin` | `name`, `value`,
+  `valid_until`, `note`; CRUD resource `security-identifier-history`). Editing a security's code, ISIN or name
+  records the old value (valid until yesterday); a name-change corporate action records it valid until the
+  day before it took effect and removes it again on reversal. `recordIdentifierChange(db, securityId,
+  previous, changes, { user, validUntil, note })` is the function behind both. The search, the price grid
+  and `POST /prices/bulk` find a security by a whole former code or ISIN when nothing carries it today (a
+  former code that two securities used is refused, not guessed). `GET /securities/:id/full` returns
+  `former_identifiers`.
+- **Price source priority.** The parameter `price_source_priority` (Prices; sources separated by commas)
+  decides which of a day's prices is "the" price: the first source listed wins, sources not listed come
+  after, then the row entered last. Empty (the default) = the row entered last, as before. The latest date
+  always wins over an earlier date from a preferred source. `getPrice`, `getPrices`, the search, the price
+  grid and `priceChanges` all use it (`latestPriceSql`, `sourceRank` in `prices.js`); the latest date is
+  found on the index first, so the cost does not grow with the length of the history.
+- **Price change check.** `priceChanges(db, [{ security_id, date, close }])` compares each price with the
+  one before it and flags a move of more than the parameter `price_change_alert_pct` (Prices, default 20;
+  0 switches it off; exactly the limit is not flagged). `POST /prices/bulk` returns the flagged rows in
+  `warnings: [{ index, security_id, security_code, date, close, previous_date, previous_close, change_pct, held }]`.
+  They are saved unless the body is `{ rows, hold_outliers: true }`, in which case they are kept back and
+  counted in `held`. The price before is read once before saving, so rows of one upload are not compared
+  with each other.

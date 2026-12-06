@@ -21,6 +21,9 @@ export function isChanged(row, draft, date) {
 }
 
 /** Enter the day's prices for many securities at once, and see which are missing. */
+/** '+25.00% (100.00 on 2 May 2025)' for a price flagged by the server. */
+export const movedText = (w) => `${String(w.change_pct).startsWith('-') ? '' : '+'}${w.change_pct}% (${formatQty(w.previous_close, { minDecimals: 2 })} on ${formatDate(w.previous_date)})`;
+
 export function PriceEntry() {
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get('tab') === 'missing' ? 'missing' : 'all';
@@ -84,7 +87,9 @@ export function PriceEntry() {
       setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => errors[id])));
       setRowErrors(errors);
       const saved = (result.inserted || 0) + (result.updated || 0);
-      setSummary({ saved, failed: result.failed || 0, date });
+      // Prices that moved more than the alert percentage are saved, and pointed out so that a slip is caught the same day.
+      const moved = (result.warnings || []).map((w) => ({ ...w, code: sent[w.index]?.code || w.security_code }));
+      setSummary({ saved, failed: result.failed || 0, date, moved });
       if (result.failed) toast.error(`${result.failed} of ${result.received} prices were not saved. The rows are marked.`);
       else toast.success(saved === 1 ? '1 price saved' : `${saved} prices saved`);
       queryClient.invalidateQueries({ queryKey: ['securities'] });
@@ -177,6 +182,12 @@ export function PriceEntry() {
       {summary ? (
         <Banner tone={summary.failed ? 'warning' : 'success'} role="status" className="securities-banner" onDismiss={() => setSummary(null)}>
           {summary.saved} saved for {formatDate(summary.date)}.{summary.failed ? ` ${summary.failed} not saved; correct the marked rows and save again.` : ''}
+        </Banner>
+      ) : null}
+      {summary?.moved?.length ? (
+        <Banner tone="warning" role="status" className="securities-banner" title={summary.moved.length === 1 ? 'One price moved a lot. Check it' : `${summary.moved.length} prices moved a lot. Check them`}>
+          {summary.moved.slice(0, 8).map((w) => `${w.code} ${movedText(w)}`).join('; ')}
+          {summary.moved.length > 8 ? `; and ${summary.moved.length - 8} more` : ''}. They were saved as entered; enter the price again to correct one.
         </Banner>
       ) : null}
       <DataTable

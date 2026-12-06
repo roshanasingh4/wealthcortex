@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { query, withTx } from '../../db.js';
 import {
-  api, ledgerOf, loginAs, makeAccount, makeBond, makeFuture, makeSecurity, postTxn, resetDb, seedBasics,
+  api, ledgerOf, loginAs, makeAccount, makeBond, makeExchange, makeFuture, makeSecurity, postTxn, resetDb, seedBasics,
 } from '../../../test/helpers.js';
-import { computeAmounts, selectLots } from './engine.js';
+import { computeAmounts, holdingRule, longTermOn, selectLots, termOf } from './engine.js';
 import { D } from '../../lib/money.js';
 import {
   amendTransaction, getTransaction, listTransactions, postTransaction, postTransactions, previewTransaction, rebuildLots, reverseTransaction, reverseTransactions,
@@ -199,14 +199,94 @@ describe('short and long term classification', () => {
     expect(pick(dayAfter.closures, 'holding_days', 'term')).toEqual([{ holding_days: 366, term: 'long' }]);
   });
 
-  it('other securities: 1095 days held is short term, 1096 is long term', async () => {
-    const bond = await makeBond();
-    const b = await book({}, bond);
+  // The classes below follow the Income-tax Act, 2025 s.2(101) and s.76 (migration 100): 12 months for listed
+  // securities, 24 months for other assets, and some debt instruments always short term.
+  const terms = (...results) => results.map((r) => r.closures[0].term);
+  const withParam = async (key, value, fn) => {
+    const { rows: [before] } = await query('select value from parameter where key = $1', [key]);
+    await query('update parameter set value = $2 where key = $1', [key, value]);
+    try { return await fn(); } finally { await query('update parameter set value = $2 where key = $1', [key, before.value]); }
+  };
+
+  it('a listed bond: long term after 12 months, like any listed security', async () => {
+    const b = await book({}, await makeBond({ exchange_id: (await makeExchange()).id }));
     await b.post('BUY', '2024-04-01', { quantity: '10', price: '1000' });
-    const onBoundary = await b.post('SELL', '2027-04-01', { quantity: '5', price: '1000' });
-    const dayAfter = await b.post('SELL', '2027-04-02', { quantity: '5', price: '1000' });
-    expect(pick(onBoundary.closures, 'holding_days', 'term')).toEqual([{ holding_days: 1095, term: 'short' }]);
-    expect(pick(dayAfter.closures, 'holding_days', 'term')).toEqual([{ holding_days: 1096, term: 'long' }]);
+    const onBoundary = await b.post('SELL', '2025-04-01', { quantity: '5', price: '1000' });
+    const dayAfter = await b.post('SELL', '2025-04-02', { quantity: '5', price: '1000' });
+    expect(pick(onBoundary.closures, 'holding_days', 'term')).toEqual([{ holding_days: 365, term: 'short' }]);
+    expect(pick(dayAfter.closures, 'holding_days', 'term')).toEqual([{ holding_days: 366, term: 'long' }]);
+  });
+
+  it('an unlisted bond is always short term, however long it was held', async () => {
+    const b = await book({ inception_date: '2020-04-01' }, await makeBond());
+    await b.post('BUY', '2020-04-01', { quantity: '10', price: '1000' });
+    expect(terms(await b.post('SELL', '2027-04-02', { quantity: '5', price: '1000' }))).toEqual(['short']);
+    // a firm that does not apply that rule gets the period for other assets (24 months)
+    await withParam('unlisted_debt_always_short_term', 'false', async () => {
+      expect(terms(await b.post('SELL', '2027-04-03', { quantity: '5', price: '1000' }))).toEqual(['long']);
+    });
+  });
+
+  it('unlisted shares: 24 months held is short term, a day more is long term', async () => {
+    const b = await book({}, await makeSecurity({ subtype: 'EQ_UNLISTED', name: 'Sample Private Company' }));
+    await b.post('BUY', '2024-04-01', { quantity: '10', price: '100' });
+    const onBoundary = await b.post('SELL', '2026-04-01', { quantity: '5', price: '110' });
+    const dayAfter = await b.post('SELL', '2026-04-02', { quantity: '5', price: '110' });
+    expect(pick(onBoundary.closures, 'holding_days', 'term')).toEqual([{ holding_days: 730, term: 'short' }]);
+    expect(pick(dayAfter.closures, 'holding_days', 'term')).toEqual([{ holding_days: 731, term: 'long' }]);
+  });
+
+  it('debt fund units: always short term when bought on or after 1 April 2023, 24 months when bought before', async () => {
+    const b = await book({ inception_date: '2023-03-01' }, await makeSecurity({ subtype: 'MF_DEBT_OPEN', name: 'Sample Debt Fund' }));
+    await b.post('BUY', '2023-03-31', { quantity: '10', price: '10' });
+    await b.post('BUY', '2023-04-01', { quantity: '10', price: '10' });
+    // first in, first out: the lot of 31 Mar 2023, exactly 24 months on 31 Mar 2025 and a day more on 1 Apr 2025
+    const old = terms(await b.post('SELL', '2025-03-31', { quantity: '5', price: '12' }), await b.post('SELL', '2025-04-01', { quantity: '5', price: '12' }));
+    expect(old).toEqual(['short', 'long']);
+    expect(terms(await b.post('SELL', '2030-04-01', { quantity: '5', price: '12' }))).toEqual(['short']);
+    // with the date cleared the units are treated like any other unlisted asset
+    await withParam('specified_fund_short_term_from', '', async () => {
+      expect(terms(await b.post('SELL', '2030-04-02', { quantity: '5', price: '12' }))).toEqual(['long']);
+    });
+  });
+
+  it('a market linked debenture is always short term, listed or not', async () => {
+    const mld = await book({ inception_date: '2020-04-01' }, await makeSecurity({ subtype: 'MLD_STD', name: 'Sample MLD', face_value: '1000', exchange_id: (await makeExchange()).id }));
+    await mld.post('BUY', '2020-04-01', { quantity: '10', price: '1000' });
+    expect(terms(await mld.post('SELL', '2027-04-02', { quantity: '5', price: '1000' }))).toEqual(['short']);
+
+  });
+
+  it('the thresholds are parameters: a firm can set its own', async () => {
+    await withParam('listed_long_term_days', '1095', async () => {
+      const b = await book({}, await makeBond({ exchange_id: (await makeExchange()).id }));
+      await b.post('BUY', '2024-04-01', { quantity: '10', price: '1000' });
+      expect(terms(await b.post('SELL', '2027-04-01', { quantity: '5', price: '1000' }), await b.post('SELL', '2027-04-02', { quantity: '5', price: '1000' }))).toEqual(['short', 'long']);
+    });
+  });
+
+  it('holdingRule and longTermOn (pure): every class, listed and unlisted', () => {
+    const t = { equity: 365, listed: 365, other: 730, specifiedFundFrom: '2023-04-01', unlistedDebtAlwaysShort: true };
+    const on = (security, acquired = '2024-01-15') => longTermOn(acquired, holdingRule(security, t));
+    expect(on({ holding_period_class: 'equity' })).toBe('2025-01-16'); // 12 months with a 29 February in them
+    expect(on({ holding_period_class: 'by_listing', listed: true })).toBe('2025-01-16');
+    expect(on({ holding_period_class: 'by_listing', listed: false })).toBe('2026-01-16');
+    expect(on({ holding_period_class: 'debt', listed: true })).toBe('2025-01-16');
+    expect(on({ holding_period_class: 'debt', listed: false })).toBeNull();
+    expect(on({ holding_period_class: 'specified_fund' })).toBeNull();
+    expect(on({ holding_period_class: 'specified_fund' }, '2023-03-31')).toBe('2025-04-01');
+    expect(on({ holding_period_class: 'specified_fund', listed: true }, '2023-03-31')).toBe('2024-04-01');
+    expect(on({ holding_period_class: 'always_short', listed: true })).toBeNull();
+    expect(on({ holding_period_class: 'other', listed: true })).toBe('2026-01-16');
+    expect(on({ holding_period_class: null, equity_oriented: true })).toBe('2025-01-16');
+    expect(on({ holding_period_class: null, equity_oriented: false })).toBe('2026-01-16');
+    expect(on({ holding_period_class: 'not a class', equity_oriented: false })).toBe('2026-01-16');
+    expect(longTermOn('2024-01-15', holdingRule({ holding_period_class: 'debt', listed: false }, { ...t, unlistedDebtAlwaysShort: false }))).toBe('2026-01-16');
+    expect(termOf('2024-01-15', '2025-01-15', holdingRule({ holding_period_class: 'equity' }, t))).toBe('short');
+    expect(termOf('2024-01-15', '2025-01-16', holdingRule({ holding_period_class: 'equity' }, t))).toBe('long');
+    expect(termOf('2024-01-15', '2099-01-01', holdingRule({ holding_period_class: 'always_short' }, t))).toBe('short');
+    // defaults when no thresholds are given: 12 and 24 months
+    expect(holdingRule({ holding_period_class: 'by_listing', listed: false })).toEqual({ days: 730, shortIfAcquiredFrom: null });
   });
 });
 

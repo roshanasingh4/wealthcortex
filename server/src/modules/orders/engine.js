@@ -48,7 +48,9 @@ export function allocate(orders, deal, { whole = true, basis = 'quantity' } = {}
 
   const got = ranked.filter((o) => o.units.gt(0));
   const out = new Map(got.map((o) => [o.id, { trade_order_id: o.id, account_id: o.account_id, quantity: o.units.times(step), price: D(deal.price) }]));
-  for (const key of ['brokerage', 'taxes', 'other_charges']) {
+  // Accrued interest on a bond deal is shared the same way as a charge; it appears only when the deal carries the field.
+  const shared = ['brokerage', 'taxes', 'other_charges', ...(deal.accrued_interest === undefined || deal.accrued_interest === null ? [] : ['accrued_interest'])];
+  for (const key of shared) {
     const charge = D(deal[key]);
     let used = ZERO;
     for (const o of got) {
@@ -60,6 +62,7 @@ export function allocate(orders, deal, { whole = true, basis = 'quantity' } = {}
   }
   return [...out.values()].sort((a, b) => a.trade_order_id - b.trade_order_id).map((a) => ({
     ...a, quantity: a.quantity.toFixed(6), price: a.price.toFixed(6), brokerage: a.brokerage.toFixed(4), taxes: a.taxes.toFixed(4), other_charges: a.other_charges.toFixed(4),
+    ...(a.accrued_interest === undefined ? {} : { accrued_interest: a.accrued_interest.toFixed(4) }),
   }));
 }
 

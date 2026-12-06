@@ -191,6 +191,9 @@ export function refLink(returns) {
  * Daily time-weighted return as ONE fraction: product of (close + add-back) over product of
  * (previous close + flow), taken over the days that have capital at the start of the day.
  * A day with previous close + flow <= 0 is left out of both products and reported as flagged.
+ * One exception, taken first: the day an account is emptied (previous close > 0, a net withdrawal,
+ * closing value exactly 0) the withdrawal counts at the END of the day, so that day multiplies the top
+ * by (add-back + amount withdrawn) and the bottom by the previous close, and is never flagged.
  * @param days [{ date, value, flow, addBack? }], days[0] is the opening valuation
  * @returns { ret: Q, flagged: [date], empty: [date] } (empty = flagged days whose capital and close are both zero)
  */
@@ -201,7 +204,10 @@ export function refTwr(days) {
   const empty = [];
   for (let i = 1; i < days.length; i += 1) {
     const capital = q(days[i - 1].value).add(days[i].flow);
-    if (capital.lte(0)) {
+    if (q(days[i - 1].value).gt(0) && q(days[i].flow).lt(0) && q(days[i].value).isZero()) {
+      top = top.mul(q(days[i].addBack ?? 0).sub(days[i].flow));
+      bottom = bottom.mul(days[i - 1].value);
+    } else if (capital.lte(0)) {
       flagged.push(days[i].date);
       if (capital.isZero() && q(days[i].value).isZero()) empty.push(days[i].date);
     } else {
@@ -210,6 +216,21 @@ export function refTwr(days) {
     }
   }
   return { ret: top.div(bottom).sub(1), flagged, empty };
+}
+
+/**
+ * The dates between which there was something to measure, found by listing every day that is NOT dead
+ * (a day is dead when the previous close, the flow, the close and the add-back are all zero).
+ * @returns { from, to } dates (from = the opening valuation date of the active part), or null when every day is dead
+ */
+export function refActiveDates(days) {
+  const alive = [];
+  for (let i = 1; i < days.length; i += 1) {
+    const amounts = [days[i - 1].value, days[i].flow, days[i].value, days[i].addBack ?? 0];
+    if (amounts.some((v) => !q(v).isZero())) alive.push(i);
+  }
+  if (!alive.length) return null;
+  return { from: days[alive[0] - 1].date, to: days[alive[alive.length - 1]].date };
 }
 
 // ---- XIRR by brute force ----
@@ -309,18 +330,77 @@ const avg = (xs) => {
   return s / xs.length;
 };
 
-/** Sample standard deviation (n - 1), two passes. */
-export function refStdev(returns) {
+/** Standard deviation, two passes: sample (n - 1) by default, population (n) on request. */
+export function refStdev(returns, { population = false } = {}) {
   const xs = returns.map(num);
   if (xs.length < 2) return null;
   const m = avg(xs);
   let ss = 0;
   for (const x of xs) ss += (x - m) * (x - m);
-  return Math.sqrt(ss / (xs.length - 1));
+  return Math.sqrt(ss / (population ? xs.length : xs.length - 1));
 }
 
-export function refVolatility(returns, periodsPerYear = 252) {
-  const sd = refStdev(returns);
+/**
+ * Weighted standard deviation by repetition: with whole-number weights, every value is written out
+ * `weight` times and the plain population standard deviation of that long list is taken.
+ */
+export function refWeightedStdev(values, wholeWeights) {
+  const long = [];
+  values.map(num).forEach((x, i) => { for (let k = 0; k < wholeWeights[i]; k += 1) long.push(x); });
+  if (values.length < 2 || !long.length) return null;
+  const m = avg(long);
+  let ss = 0;
+  for (const x of long) ss += (x - m) * (x - m);
+  return Math.sqrt(ss / long.length);
+}
+
+/** Downside deviation per period over ALL observations: sqrt(sum of squared shortfalls below the target / n). */
+export function refDownsideDeviation(returns, target = 0) {
+  const xs = returns.map(num);
+  if (!xs.length) return null;
+  let ss = 0;
+  for (const x of xs) if (x < num(target)) ss += (num(target) - x) ** 2;
+  return Math.sqrt(ss / xs.length);
+}
+
+/** Capture ratio through logarithms: exp(mean of log(1 + r)) - 1 for both sides over the benchmark's up (or down) periods. */
+export function refCapture(returns, benchmark, side = 'up') {
+  const p = returns.map(num);
+  const b = benchmark.map(num);
+  const picked = b.map((x, i) => i).filter((i) => (side === 'down' ? b[i] < 0 : b[i] > 0));
+  if (!picked.length) return null;
+  if (picked.some((i) => 1 + p[i] <= 0 || 1 + b[i] <= 0)) return null;
+  const geo = (xs) => Math.expm1(picked.reduce((acc, i) => acc + Math.log1p(xs[i]), 0) / picked.length);
+  return geo(b) === 0 ? null : geo(p) / geo(b);
+}
+
+/** Jensen's alpha as the intercept of the least-squares line of portfolio excess on benchmark excess, x periods a year. */
+export function refJensenAlpha(returns, benchmark, rf = 0, periodsPerYear = 252) {
+  const rfp = num(rf) / periodsPerYear;
+  const y = returns.map((r) => num(r) - rfp);
+  const x = benchmark.map((r) => num(r) - rfp);
+  if (y.length < 2) return null;
+  const mx = avg(x);
+  const my = avg(y);
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < x.length; i += 1) {
+    sxy += (x[i] - mx) * (y[i] - my);
+    sxx += (x[i] - mx) * (x[i] - mx);
+  }
+  if (sxx === 0) return null;
+  return (my - (sxy / sxx) * mx) * periodsPerYear;
+}
+
+/** Treynor: annualised mean excess return over beta. */
+export function refTreynor(returns, benchmark, rf = 0, periodsPerYear = 252) {
+  const bt = refBeta(returns, benchmark);
+  if (bt === null || bt === 0) return null;
+  return ((avg(returns.map(num)) - num(rf) / periodsPerYear) * periodsPerYear) / bt;
+}
+
+export function refVolatility(returns, periodsPerYear = 252, opts = {}) {
+  const sd = refStdev(returns, opts);
   return sd === null ? null : sd * Math.sqrt(periodsPerYear);
 }
 

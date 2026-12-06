@@ -6,11 +6,42 @@ A rule watches a coverage for one condition. Evaluating the rules on a business 
 
 Files: `conditions.js` (condition definitions, validation and the pure evaluators),
 `calendar.js` (business days and frequency), `evaluate.js` (gathers figures, stores events),
-`index.js` (routes and the report; re-exports the other three).
+`visibility.js` (per-client isolation of rules and events), `delivery.js` (the e-mail queue,
+escalation and the transport interface), `index.js` (routes and the report; re-exports the others).
+Migration 110 adds snooze, escalation, quiet period, delivery and the `alert_outbox` table.
 
-**E-mail is not sent.** There is no mail dependency. A rule stores `notify_email`; each event it
-raises stores that address with the `email_subject` and `email_body` that would have gone out,
-ready for a delivery job to pick up later.
+## E-mail: a queue, and a transport that is off unless one is registered
+
+There is no mail dependency and this module opens no network connection. What would be mailed is
+a row in `alert_outbox`; `deliverOutbox` hands queued rows to a transport, an object
+`{ name, async send({ to, subject, text }) }` registered with `setMailTransport(transport)` by
+the deployment (an SMTP relay client is not shipped yet). Without one, `POST /api/alerts/outbox/deliver`
+answers `configured: false` and the queue just fills. Tests use `recordingTransport()`.
+
+- A rule's `delivery` is `none` (default: nothing is queued; `notify_email` is only stored on the
+  events as before), `immediate` (one message per new alert) or `digest` (one message per person
+  per evaluation with that day's new alerts of all their summary rules, never the same alert twice).
+- **Recipients are users.** With delivery on, `notify_email` must be the address of an active
+  user (400 otherwise), and escalation mail goes to the active users holding the rule's role.
+- **Content follows the recipient's coverage.** An alert is put in a message only if that user
+  may see it (the same rule as the Alerts page). What is left out is counted in `mail_withheld`.
+  Just before sending, the recipient is checked again: still active with the same address and
+  still allowed to see every alert in the message, otherwise the message is `cancelled`.
+- A message that fails stays `queued` and becomes `failed` after 5 tries. Subjects are one line
+  (control characters removed); addresses must be one plain mailbox (`isMailAddress`).
+
+## Snooze, quiet period, escalation
+
+- **Snooze** (`POST /api/alerts/:id/snooze { until, note? }`, `/unsnooze`): an open alert is put
+  aside until a date after today and within a year. It stays open, is left out of the open count
+  (`summary.snoozed` counts it), and is not escalated; on the date it is back by itself.
+- **Quiet period** (`cooldown_days` on the rule, 0 to 365): after an event, the same account and
+  security is not raised again by that rule for that many days, whatever became of the first
+  event. Held-back repeats are counted in `events_suppressed`.
+- **Escalation** (`escalate_after_days` 1 to 365 with `escalate_to_role`): at the end of every
+  evaluation, an open, unacknowledged, unsnoozed event raised at least that many days before the
+  business date is marked (`escalated_at`, `escalated_on`, `escalated_to_role`), once, audited as
+  `escalate`, and the role's users are mailed as above. Acknowledging in time prevents it.
 
 ## Calling it from daily processing
 
@@ -19,7 +50,8 @@ import { evaluateAlerts } from '../alerts/evaluate.js';
 
 evaluateAlerts(db, date, user = null, { ruleIds = null, force = false } = {})
 // -> { job_run_id, date, rules_evaluated, rules_skipped, rules_failed, events_created, events_existing,
-//      rules: [{ id, name, due, fired, created, existing, error? }] }
+//      events_suppressed, escalated, mail_queued, mail_withheld,
+//      rules: [{ id, name, due, fired, created, existing, suppressed, error? }] }
 ```
 
 - `db` is the pool or a transaction client. `date` is the business date (`'YYYY-MM-DD'`); null
@@ -69,7 +101,7 @@ own) or `coverage` (the coverage as one portfolio).
 | | `inception_anniversary_within_days` | `days` | the next anniversary of the inception date is within `days` days (29 February counts as the 28th) |
 | | `kyc_status_is` | `status` pending / verified / expired | the account's KYC status equals it |
 | | `no_activity_days` | `days` | an active account's last posted transaction (or its inception, if none) is more than `days` days ago |
-| | `lots_turning_long_term_within_days` | `days` | open long lots reach `acquired_date` + long-term threshold + 1 within `days` days; one event per security |
+| | `lots_turning_long_term_within_days` | `days` | open long lots reach their first long-term date within `days` days; one event per security. The date is `longTermOn` of the shared holding-period rule (`transactions/README.md`, "Holding period"), so it agrees with the books; lots of a security that is never long term (an unlisted bond, a debt fund unit bought from April 2023) never fire |
 
 Every evaluator returns a plain-language `message`, for example
 `Account B (ACB): Beta Mills is 21.05% of the portfolio, above 10.00%.`
@@ -88,14 +120,17 @@ Writers are every role except `viewer`. See "Security" at the end for what a use
 | `GET /api/alert-rules?q=&kind=&active=` | any | `{ rows, total }`; each row has `scope_label`, `open_events`. `lookup=1` gives `[{ id, label }]` |
 | `GET /api/alert-rules/condition-types` | any | `[{ type, kind, fields: [{ name, required, default }] }]` |
 | `GET /api/alert-rules/:id` | any | the rule |
-| `POST /api/alert-rules` | writers | 201. Body: `name`, `kind`, `scope_kind`, `scope_id`, `condition`, `frequency`, `active`, `notify_email`, `keep_open`. Condition errors come back as `details` with paths like `condition.amount` |
+| `POST /api/alert-rules` | writers | 201. Body: `name`, `kind`, `scope_kind`, `scope_id`, `condition`, `frequency`, `active`, `notify_email`, `keep_open`, `delivery`, `cooldown_days`, `escalate_after_days`, `escalate_to_role`. Condition errors come back as `details` with paths like `condition.amount` |
 | `PUT /api/alert-rules/:id` | writers | partial update |
 | `DELETE /api/alert-rules/:id` | writers | 204; the rule's events go with it |
 | `POST /api/alert-rules/:id/test` `{ date? }` | any | `{ rule_id, date, count, would_fire: [{ account_id, security_id, value, threshold, message }] }`. Nothing is stored. Limited to what the caller may see |
 | `POST /api/alert-rules/test` | writers | the same for an unsaved rule (a create body plus optional `date`) |
 | `POST /api/alerts/evaluate` `{ date?, rule_ids?, force? }` | admin, operations; never a user limited to some clients (403) | the `evaluateAlerts` result. At most 1,000 rule ids. Writes an audit row (`job_run`, `alerts_evaluate`) |
-| `GET /api/alerts?status=&kind=&rule_id=&account_id=&security_id=&from=&to=&page=&pageSize=` | any | `{ rows, total, page, pageSize }`, newest first. `status` may be a comma list. Rows carry `rule_name`, `rule_kind`, `account_code/name`, `security_code/name`, `acknowledged_by_name`, `closed_by_name` |
-| `GET /api/alerts/summary` | any | `{ open, by_kind: { portfolio, market, account }, acknowledged }` (open counts by rule kind) |
+| `GET /api/alerts?status=&kind=&rule_id=&account_id=&security_id=&from=&to=&snoozed=1\|0&escalated=1&page=&pageSize=` | any | `{ rows, total, page, pageSize }`, newest first. `status` may be a comma list. Rows carry `rule_name`, `rule_kind`, `account_code/name`, `security_code/name`, `acknowledged_by_name`, `closed_by_name` |
+| `GET /api/alerts/summary` | any | `{ open, by_kind: { portfolio, market, account }, acknowledged, snoozed, escalated }` (open counts by rule kind; snoozed alerts are counted apart) |
+| `POST /api/alerts/:id/snooze` `{ until, note? }`, `/unsnooze` | writers | the event; 422 unless it is open (or not snoozed) |
+| `GET /api/alerts/outbox?status=&page=&pageSize=` | operations, compliance, admin; never a user limited to some clients | `{ rows, total, page, pageSize, configured }`; rows have no message text |
+| `POST /api/alerts/outbox/deliver` | operations, admin; never a user limited to some clients | `{ configured, sent, failed, cancelled, waiting }`; audited |
 | `POST /api/alerts/:id/acknowledge` `{ note? }` | writers | the event; 422 unless it is open |
 | `POST /api/alerts/:id/close` `{ note? }` | writers | the event; 422 if already closed |
 | `POST /api/alerts/acknowledge` `{ ids, note? }` | writers | `{ rows, acknowledged }`; all or nothing |
@@ -123,6 +158,16 @@ isBusinessDay(date, holidays), previousBusinessDay(date, holidays)
 firstBusinessDayOfWeek(date, holidays), firstBusinessDayOfMonth(date, holidays)
 isDue(frequency, date, holidays)       // holidays: Set of 'YYYY-MM-DD'
 loadHolidays(db, from, to)             // Set
+
+// delivery.js
+setMailTransport(transport | null)  getMailTransport()  recordingTransport({ failFor })
+queueImmediate(db, rule, events, date)  queueDigests(db, date)      // -> { queued, withheld }
+escalateAlerts(db, date, actor)                                    // -> { escalated, queued }
+deliverOutbox(db, { transport, limit })                            // -> { configured, sent, failed, cancelled, waiting }
+recipientFor(db, email)  isMailAddress(value)  headerText(value, max)
+
+// visibility.js
+ruleAccess(db, user, rule)  visibleRuleIds(db, user)  eventVisibility(db, user, params)  canSeeEvent(db, user, event, rule)
 
 // index.js
 listAlertEvents(db, filters, { page, pageSize })  // { rows, total, page, pageSize }
@@ -167,6 +212,11 @@ stored event always fits its columns. `evaluateCondition` calls one of the funct
 `EVALUATORS` table and nothing else; there is no expression language and no property path. Stored
 rules are normalized again on every evaluation, so a row that could not have been created through
 the API is reported as failed and the run carries on.
+
+**E-mail.** See "E-mail" above: recipients are active users only, each message is cut down to what its
+recipient may see and checked again before it is sent, the queue is listed without message text and only to
+operations and compliance users who see every client, and nothing is sent without a registered transport.
+Snooze follows the same visibility as acknowledge (404 outside coverage) and is audited (`snooze`, `unsnooze`).
 
 **Other limits.** Rule name 200 characters, e-mail 254, note 2,000; a bulk acknowledge takes at
 most 500 ids; `page` and `pageSize` are clamped; list filters (`kind`, `status`, ids, dates) are

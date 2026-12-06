@@ -468,3 +468,101 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Before the close: one line per check. */
+
+.processing-checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.processing-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 220px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  padding: var(--space-2) var(--card-pad);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-13);
+}
+
+.processing-check__icon {
+  display: inline-flex;
+  color: var(--text-tertiary);
+}
+
+.processing-check--ok .processing-check__icon {
+  color: var(--positive);
+}
+
+.processing-check--warning .processing-check__icon {
+  color: var(--warning);
+}
+
+.processing-check--blocked .processing-check__icon {
+  color: var(--negative);
+}
+
+.processing-check__title {
+  font-weight: 500;
+}
+
+.processing-check__text {
+  color: var(--text-secondary);
+}
+
+.processing-check__text a {
+  color: var(--accent);
+}
+
+.processing-check--blocked .processing-check__text {
+  color: var(--negative);
+}
+
+/* Run history and the dialogs around a close. */
+
+.processing-run {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.processing-run__note,
+.processing-run__error {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.processing-run__error {
+  color: var(--negative);
+}
+
+.processing-quiet {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.processing-quiet--foot {
+  padding: var(--space-3) var(--card-pad);
+  border-top: 1px solid var(--border);
+}
+
+.processing-reopen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .processing-check {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+
+  .processing-check__text {
+    grid-column: 2 / -1;
+  }
+}

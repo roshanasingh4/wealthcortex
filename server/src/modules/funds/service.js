@@ -7,7 +7,7 @@ import { badRequest, conflict, forbidden, notFound, rule } from '../../http.js';
 import { accountsVisible, assertAccountVisible, visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate } from '../../lib/dates.js';
-import { D, ZERO } from '../../lib/money.js';
+import { D, formatInr, ZERO } from '../../lib/money.js';
 import { getParam, mayDecideOn } from '../../lib/params.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { valuationAsOf } from '../valuation/service.js';
@@ -50,11 +50,34 @@ function optionalPct(value, name) {
   return v;
 }
 
+// A time of day as 'HH:MM' or 'HH:MM:SS' (what a time column gives back).
+const TIME = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const hhmmss = (value) => (String(value).length === 5 ? `${value}:00` : String(value));
+function optionalTime(value, name) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !TIME.test(value.trim())) throw badRequest(`${name} must be a time of day, like 14:30`, field(name, 'Use hours and minutes, like 14:30'));
+  return hhmmss(value.trim());
+}
+
+/**
+ * The first date whose NAV may deal an instruction. With a dealing cut-off on the fund, an instruction received
+ * after it (later than the cut-off time, on the instruction's own date) waits for the next day's NAV; one received
+ * at the cut-off time or before, or with no time recorded, is dealt from its own date.
+ * @returns the date, or null when it is the instruction's own date
+ */
+export function dealingDate(fund, date, receivedTime) {
+  if (!fund.dealing_cutoff_time || !receivedTime) return null;
+  return hhmmss(receivedTime) > hhmmss(fund.dealing_cutoff_time) ? addDays(date, 1) : null;
+}
+
+const positiveOrNull = (value) => (value !== null && value !== undefined && D(value).gt(0) ? D(value) : null);
+
 // ---- funds and classes ----
 
 export async function getFund(db, id) {
   const fund = await one(db, `
-    select f.*, s.code as strategy_code, s.name as strategy_name, a.code as fund_account_code, a.name as fund_account_name
+    select f.*, s.code as strategy_code, s.name as strategy_name, s.min_investment, s.min_additional, s.min_redemption,
+      a.code as fund_account_code, a.name as fund_account_name
     from fund f join strategy s on s.id = f.strategy_id join account a on a.id = f.fund_account_id where f.id = $1`, [Number(id) || 0]);
   if (!fund) throw notFound('Fund');
   return fund;
@@ -90,6 +113,10 @@ export const listClasses = (db, fundId) => many(db, 'select * from fund_class wh
 /** CRUD hook: the strategy must be unitized (kind aif) or flagged, and the fund account a fund_account. */
 export async function checkFund(db, data, { existing }) {
   const row = { ...(existing || {}), ...data };
+  if (data.dealing_cutoff_time !== undefined && data.dealing_cutoff_time !== null) data.dealing_cutoff_time = optionalTime(data.dealing_cutoff_time, 'dealing_cutoff_time');
+  if (data.min_holding !== undefined && data.min_holding !== null && (!isNumber(data.min_holding) || D(data.min_holding).lt(0))) {
+    throw badRequest('The minimum holding must be a number of zero or more', field('min_holding', 'Must be zero or more'));
+  }
   const account = await one(db, 'select id, service_type, strategy_id from account where id = $1', [row.fund_account_id]);
   if (!account) throw badRequest('The fund account does not exist', field('fund_account_id', 'Not found'));
   if (account.service_type !== 'fund_account') {
@@ -350,17 +377,30 @@ export async function subscribe(db, input, user = null) {
   const amount = needPositive(input.amount, 'amount');
   const loadGiven = optionalAmount(input.entry_load, 'entry_load');
   const loadPct = optionalPct(input.entry_load_pct, 'entry_load_pct');
+  const receivedTime = optionalTime(input.received_time, 'received_time');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
     if (fund.status !== 'active') throw rule('This fund is closed');
     if (fund.launch_date && date < fund.launch_date) throw rule(`The fund launches on ${fund.launch_date}`, field('date', 'Before the launch date'));
     const account = await investorAccount(tx, input.investor_account_id, date, user);
     const classId = await resolveClass(tx, fund, input.class ?? input.fund_class_id);
+    // The strategy's minimums. Money called against a commitment is exempt: the commitment was sized when it was made.
+    if (!input.drawdown_payment_id) {
+      const earlier = await one(tx, "select 1 from fund_unit_txn where fund_id = $1 and investor_account_id = $2 and kind in ('subscription','transfer_in') and status <> 'cancelled' limit 1", [fund.id, account.id]);
+      const least = positiveOrNull(earlier ? fund.min_additional : fund.min_investment);
+      if (least && D(amount).lt(least)) {
+        throw rule(earlier
+          ? `A further subscription to ${fund.name} must be at least ${formatInr(least)}. Increase the amount, or change the minimum on the strategy`
+          : `A first subscription to ${fund.name} must be at least ${formatInr(least)}. Increase the amount, or change the minimum on the strategy`,
+        field('amount', `At least ${formatInr(least)}`));
+      }
+    }
     const load = loadGiven !== null ? D(loadGiven).toDecimalPlaces(2) : D(amount).times(D(loadPct ?? 0)).div(100).toDecimalPlaces(2);
     if (load.gte(D(amount))) throw badRequest('The entry load must be less than the amount', field('entry_load', 'Too large'));
     const row = await insert(tx, 'fund_unit_txn', {
       fund_id: fund.id, fund_class_id: classId, investor_account_id: account.id, date, kind: 'subscription', amount: f4(amount), entry_load: f4(load),
-      drawdown_payment_id: input.drawdown_payment_id ?? null, narration: note(input.narration), status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      drawdown_payment_id: input.drawdown_payment_id ?? null, narration: note(input.narration), status: 'pending', received_time: receivedTime,
+      dealing_date: dealingDate(fund, date, receivedTime), created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
     const { txn } = await postTransaction(tx, {
       account_id: fund.fund_account_id, type: 'DEPOSIT', trade_date: date, gross_amount: f4(amount), source: 'system', source_ref: sourceRef(row.id),
@@ -386,6 +426,7 @@ export async function redeem(db, input, user = null) {
   const amount = hasAmount ? needPositive(input.amount, 'amount') : null;
   const exitLoad = optionalAmount(input.exit_load, 'exit_load');
   const exitLoadPct = optionalPct(input.exit_load_pct, 'exit_load_pct');
+  const receivedTime = optionalTime(input.received_time, 'received_time');
   return inTx(db, async (tx) => {
     const fund = await getFund(tx, input.fund_id);
     const account = await investorAccount(tx, input.investor_account_id, date, user);
@@ -397,18 +438,34 @@ export async function redeem(db, input, user = null) {
       where fund_id = $1 and investor_account_id = $2 and coalesce(fund_class_id, 0) = $3 and kind = 'redemption' and status = 'pending'`, [fund.id, account.id, classId ?? 0]);
     const free = held.minus(D(queued.units));
     let wanted = units ? D(units) : null;
-    if (!wanted) {
-      const nav = await navOn(tx, fund.id, classId, date);
-      // An amount is checked against the latest published NAV; the exact units are worked out at allotment.
-      wanted = nav ? D(unitsForAmount(amount, nav.nav_per_unit, unitOpts(fund))) : null;
-    }
+    const nav = await navOn(tx, fund.id, classId, date);
+    // An amount is checked against the latest published NAV; the exact units are worked out at allotment.
+    if (!wanted) wanted = nav ? D(unitsForAmount(amount, nav.nav_per_unit, unitOpts(fund))) : null;
     if (free.lte(0) || (wanted && wanted.gt(free))) {
       throw rule(`${account.code} holds ${free.toFixed(fund.unit_precision)} units free to redeem, fewer than this redemption needs`, field(units ? 'units' : 'amount', 'More than the units held'));
+    }
+    // Minimum redemption and minimum holding, at the latest published NAV. Taking everything out is always allowed.
+    if (nav && wanted && wanted.lt(free)) {
+      const path = units ? 'units' : 'amount';
+      const all = `redeem all ${free.toFixed(fund.unit_precision)} units`;
+      const value = amount ? D(amount) : D(holdingValue(wanted, nav.nav_per_unit));
+      const least = positiveOrNull(fund.min_redemption);
+      if (least && value.lt(least)) {
+        throw rule(`A redemption from ${fund.name} must be at least ${formatInr(least)}; this one is about ${formatInr(value)} at the NAV of ${nav.date}. Redeem more, or ${all} to take everything out`,
+          field(path, `At least ${formatInr(least)}`));
+      }
+      const keep = positiveOrNull(fund.min_holding);
+      const left = D(holdingValue(free.minus(wanted), nav.nav_per_unit));
+      if (keep && left.lt(keep)) {
+        throw rule(`This would leave ${account.code} holding about ${formatInr(left)}, less than the minimum holding of ${formatInr(keep)}. Redeem less, or ${all} instead`,
+          field(path, `Would leave less than ${formatInr(keep)}`));
+      }
     }
     const row = await insert(tx, 'fund_unit_txn', {
       fund_id: fund.id, fund_class_id: classId, investor_account_id: account.id, date, kind: 'redemption', amount: amount ? f4(amount) : null,
       requested_units: units ? D(units).toFixed(6) : null, exit_load: exitLoad ? f4(exitLoad) : '0', exit_load_pct: exitLoadPct ?? '0',
-      narration: note(input.narration), status: 'pending', created_by: user?.id ?? null, updated_by: user?.id ?? null,
+      narration: note(input.narration), status: 'pending', received_time: receivedTime, dealing_date: dealingDate(fund, date, receivedTime),
+      created_by: user?.id ?? null, updated_by: user?.id ?? null,
     });
     await audit(tx, user, 'fund_unit_txn', row.id, 'redeem', null, row);
     return getUnitTxn(tx, row.id);
@@ -416,7 +473,8 @@ export async function redeem(db, input, user = null) {
 }
 
 /**
- * Allot everything pending that is dated on or before `date`, at the NAV published for `date`.
+ * Allot everything pending that is dated on or before `date`, at the NAV published for `date`. An instruction
+ * received after the fund's dealing cut-off counts from the day after its date (fund_unit_txn.dealing_date).
  * Subscriptions first (so the units exist), then redemptions, each in entry order.
  * @returns { date, allotted: [unit txn], skipped: [{ id, reason }] }
  */
@@ -427,7 +485,7 @@ export async function allotPending(db, fundId, date, user = null) {
     await assertFundVisible(tx, user, fund);
     await lockFund(tx, fund.id);
     const pending = await many(tx, `
-      select * from fund_unit_txn where fund_id = $1 and status = 'pending' and date <= $2
+      select * from fund_unit_txn where fund_id = $1 and status = 'pending' and coalesce(dealing_date, date) <= $2
       order by case kind when 'subscription' then 0 else 1 end, date, id for update`, [fund.id, date]);
     const anyNav = await one(tx, "select 1 from fund_nav where fund_id = $1 and date = $2 and status = 'published' limit 1", [fund.id, date]);
     if (!anyNav) throw rule(`No NAV is published for ${date}. Compute and publish it first.`, field('date', 'No published NAV'));
@@ -595,8 +653,19 @@ export async function unitRegister(db, fundId, asOf) {
   rows.sort((x, y) => String(x.investor_code).localeCompare(String(y.investor_code)) || String(x.class_code ?? '').localeCompare(String(y.class_code ?? '')));
   const total = rows.reduce((s, r) => s.plus(D(r.value ?? 0)), ZERO);
   for (const r of rows) r.pct_of_fund = r.value === null ? null : pct(r.value, total);
+  // Commitments as of the same date, on the investor's first line (a holder of two classes has one commitment).
+  const commitments = await commitmentStatus(db, fund.id, asOf);
+  const byAccount = new Map(commitments.rows.map((c) => [c.account_id, c]));
+  const seen = new Set();
+  for (const r of rows) {
+    const c = seen.has(r.investor_account_id) ? null : byAccount.get(r.investor_account_id);
+    seen.add(r.investor_account_id);
+    Object.assign(r, { committed: c?.committed ?? null, called: c?.called ?? null, received: c?.received ?? null, undrawn: c?.undrawn ?? null });
+  }
+  const held_ = (k) => f2(rows.reduce((s, r) => s.plus(D(r[k] ?? 0)), ZERO));
   return {
-    fund_id: fund.id, as_of: asOf, nav_date: navDate, rows,
+    fund_id: fund.id, as_of: asOf, nav_date: navDate, rows, unit_precision: fund.unit_precision, has_commitments: commitments.rows.length > 0,
+    commitment_totals: commitments.rows.length ? { committed: held_('committed'), called: held_('called'), received: held_('received'), undrawn: held_('undrawn') } : null,
     totals: {
       units: rows.reduce((s, r) => s.plus(D(r.units)), ZERO).toFixed(fund.unit_precision), cost: f2(rows.reduce((s, r) => s.plus(D(r.cost)), ZERO)),
       value: f2(total), gain: f2(rows.reduce((s, r) => s.plus(D(r.gain ?? 0)), ZERO)), pct_of_fund: rows.length && total.gt(0) ? '100.0000' : null, investors: new Set(rows.map((r) => r.investor_account_id)).size,
@@ -720,10 +789,15 @@ export async function investorStatement(db, fundId, accountId, from, to) {
   const opening = await valueAt(before, openDate);
   const closing = await valueAt(all, to);
   const sign = (t) => (UNITS_IN.includes(t.kind) ? 1 : -1);
+  const costOf = (txns) => [...positions(txns).values()].reduce((sum, p) => sum.plus(p.cost), ZERO);
+  // Realised gain of a redemption: what was paid out (after the exit load) less the average cost of the units.
+  const gainOf = (t) => (t.kind === 'redemption' && t.proceeds !== null && t.cost !== null ? D(t.proceeds).minus(D(t.cost)) : null);
   let running = opening.units;
   const rows = during.map((t) => {
     running = running.plus(D(t.units).times(sign(t)));
+    const gain = gainOf(t);
     return {
+      cost: UNITS_IN.includes(t.kind) || t.cost === null ? null : f2(t.cost), gain: gain === null ? null : f2(gain),
       id: t.id, date: t.nav_date, request_date: t.date, kind: t.kind, class_code: t.class_code, amount: t.amount === null ? null : f2(t.amount),
       load: f2(t.kind === 'redemption' ? t.exit_load : t.entry_load), nav_per_unit: t.nav_per_unit === null ? null : D(t.nav_per_unit).toFixed(4),
       units: D(t.units).times(sign(t)).toFixed(fund.unit_precision), proceeds: t.proceeds === null ? null : f2(t.proceeds), balance_units: running.toFixed(fund.unit_precision),
@@ -752,10 +826,16 @@ export async function investorStatement(db, fundId, accountId, from, to) {
   const sumBy = (list, k) => f2(list.reduce((s, r) => s.plus(D(r[k] ?? 0)), ZERO));
   const paidIn = during.filter((t) => t.kind === 'subscription');
   const paidOut = during.filter((t) => t.kind === 'redemption');
+  const closingCost = costOf(all);
+  const commitment = (await commitmentStatus(db, fund.id, to)).rows.find((c) => c.account_id === account.id) ?? null;
   return {
     fund: { id: fund.id, name: fund.name, unit_precision: fund.unit_precision }, account, from, to, classes: classIds.length,
     opening: { date: openDate, units: opening.units.toFixed(fund.unit_precision), value: opening.value === null ? null : f2(opening.value) },
     closing: { date: to, units: closing.units.toFixed(fund.unit_precision), value: closing.value === null ? null : f2(closing.value) },
+    // Average cost of the units held at each end, and the gain not yet realised on those held at the close.
+    costs: { opening: f2(costOf(before)), closing: f2(closingCost), unrealised_gain: closing.value === null ? null : f2(closing.value.minus(closingCost)) },
+    // Committed, called, received and undrawn as of the statement's last day; null for an investor without a commitment.
+    commitment: commitment && { committed: commitment.committed, called: commitment.called, received: commitment.received, undrawn: commitment.undrawn, outstanding: commitment.outstanding, overdue: commitment.overdue, pct_drawn: commitment.pct_drawn },
     units: unitRollForward(opening.units, during, { precision: fund.unit_precision }),
     transactions: rows,
     distributions: inPeriod.map((d) => ({ ...d, amount_per_unit: D(d.amount_per_unit).toFixed(4), units: D(d.units).toFixed(fund.unit_precision), gross: f2(d.gross), tds: f2(d.tds), net: f2(d.net) })),
@@ -763,6 +843,7 @@ export async function investorStatement(db, fundId, accountId, from, to) {
     totals: {
       subscribed: sumBy(paidIn, 'amount'), redeemed: sumBy(paidOut, 'proceeds'), distributions_gross: sumBy(inPeriod, 'gross'), distributions_tds: sumBy(inPeriod, 'tds'),
       distributions_net: sumBy(inPeriod, 'net'), fees: sumBy(fees, 'amount'),
+      realised_gain: f2(paidOut.reduce((sum, t) => sum.plus(gainOf(t) ?? ZERO), ZERO)),
     },
     xirr: ret.rate, xirr_pct: ret.rate_pct,
   };
@@ -940,7 +1021,7 @@ export async function netAssetStatement(db, fundId, asOf) {
   }
   const totalAssets = D(assets.market_value).plus(D(assets.cash)).plus(D(assets.accrued)).plus(D(assets.other_assets));
   return {
-    fund: { id: fund.id, name: fund.name }, as_of: asOf, investments: lines, market_value: f2(assets.market_value), cash: f2(assets.cash), accrued: f2(assets.accrued),
+    fund: { id: fund.id, name: fund.name, unit_precision: fund.unit_precision }, as_of: asOf, investments: lines, market_value: f2(assets.market_value), cash: f2(assets.cash), accrued: f2(assets.accrued),
     other_assets: f2(assets.other_assets), total_assets: f2(totalAssets), payables: f2(assets.payables), subscriptions_awaiting_units: f2(assets.subscriptions_awaiting_units),
     total_liabilities: f2(D(assets.payables).plus(D(assets.subscriptions_awaiting_units))),
     net_assets: f2(totalAssets.minus(D(assets.payables)).minus(D(assets.subscriptions_awaiting_units))), units: unitRows,

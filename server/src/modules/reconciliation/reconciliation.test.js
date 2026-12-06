@@ -138,9 +138,9 @@ describe('holdings', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-disposition']).toContain(`reconciliation-${run.id}-breaks.csv`);
     expect(res.text.split('\n').slice(0, 3)).toEqual([
-      'Account,Account name,Security,Security name,ISIN,Reference,Date,Break,Ours,Theirs,Difference,Status,Note',
-      `RECA,Recon A,BETA,Beta Works,INE000B01018,${a.id}|${beta.id},2025-03-31,Quantity differs,50.000000,45.000000,5.000000,explained,5 units in transit to the custodian`,
-      `RECA,Recon A,GAMMA,Gamma Mills,INE000C01016,${a.id}|${gamma.id},2025-03-31,"In the books, not on the statement",10.000000,,10.000000,resolved,Custodian confirmed by email`,
+      'Account,Account name,Security,Security name,ISIN,Reference,Date,Break,Ours,Theirs,Difference,Status,Note,First seen,Reason,Assigned to',
+      `RECA,Recon A,BETA,Beta Works,INE000B01018,${a.id}|${beta.id},2025-03-31,Quantity differs,50.000000,45.000000,5.000000,explained,5 units in transit to the custodian,2025-03-31,,`,
+      `RECA,Recon A,GAMMA,Gamma Mills,INE000C01016,${a.id}|${gamma.id},2025-03-31,"In the books, not on the statement",10.000000,,10.000000,resolved,Custodian confirmed by email,2025-03-31,,`,
     ]);
   });
 

@@ -19,13 +19,14 @@ function duplicates(rows, keyOf, describe) {
 registerTemplate({
   code: 'prices',
   name: 'Prices and NAVs',
-  description: 'Closing prices or NAVs by security and date.',
+  description: 'Closing prices or NAVs by security and date, with the settlement price for derivative contracts.',
   target: 'price',
   requiresApproval: false,
   columns: [
     req('security', 'Security code or ISIN', 'code', { lookup: 'security', aliases: ['security', 'security code', 'isin', 'scrip', 'scrip code', 'symbol', 'scheme code'], example: 'ALPHAIND' }),
     req('date', 'Date', 'date', { aliases: ['price date', 'nav date', 'as of'], example: '2025-04-15' }),
     req('close', 'Close', 'number', { aliases: ['price', 'closing price', 'close price', 'nav', 'rate', 'last'], example: '251.40', positive: true }),
+    col('settle', 'Settlement price', 'number', { aliases: ['settlement price', 'settle', 'settlement', 'settle price'], positive: true, help: 'Futures and options only. Left empty, a settlement price already stored is kept' }),
     col('source', 'Source', 'text', { aliases: ['price source', 'vendor'], example: 'exchange', default: 'import' }),
   ],
   prepare(ctx, rows) {
@@ -46,17 +47,20 @@ registerTemplate({
   async postRow(ctx, row) {
     const p = row.parsed;
     const before = ctx.state.before.get(`${p.security_id}|${p.date}|${p.source}`);
-    const stored = await setPrice(ctx.db, { security_id: p.security_id, date: p.date, close: p.close, source: p.source }, ctx.user);
+    const stored = await setPrice(ctx.db, { security_id: p.security_id, date: p.date, close: p.close, settle: p.settle ?? null, source: p.source }, ctx.user);
     return {
       status: 'posted',
-      created_ref: { entity: 'price', id: stored.id, action: before ? 'updated' : 'created', ...(before ? { before: { close: before.close } } : {}) },
+      // `settle` is kept as well (null when there was none), so that deleting the batch puts both figures back.
+      created_ref: { entity: 'price', id: stored.id, action: before ? 'updated' : 'created', ...(before ? { before: { close: before.close, settle: before.settle ?? null } } : {}) },
     };
   },
   async undoRow(ctx, row) {
     const ref = row.created_ref;
     if (!ref?.id) return;
-    if (ref.action === 'updated') await ctx.db.query('update price set close = $2, updated_at = now(), updated_by = $3 where id = $1', [ref.id, ref.before.close, ctx.user?.id ?? null]);
-    else await ctx.db.query('delete from price where id = $1', [ref.id]);
+    if (ref.action !== 'updated') await ctx.db.query('delete from price where id = $1', [ref.id]);
+    // A batch posted before the settlement price was recorded has only the close to put back.
+    else if (!('settle' in ref.before)) await ctx.db.query('update price set close = $2, updated_at = now(), updated_by = $3 where id = $1', [ref.id, ref.before.close, ctx.user?.id ?? null]);
+    else await ctx.db.query('update price set close = $2, settle = $3, updated_at = now(), updated_by = $4 where id = $1', [ref.id, ref.before.close, ref.before.settle, ctx.user?.id ?? null]);
   },
 });
 

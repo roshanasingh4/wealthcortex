@@ -10,7 +10,9 @@ import { SCOPE_KINDS } from '../../lib/coverage.js';
 import { isDate } from '../../lib/dates.js';
 import { getParam } from '../../lib/params.js';
 import { pendingRequestCount, registerActionRequestRoutes } from '../../lib/secondApproval.js';
+import { registerPostureRoutes } from './posture.js';
 import { registerUserSecurityRoutes } from './userSecurity.js';
+import { registerReviewRoutes } from './reviews.js';
 
 const adminOnly = requireRole('admin');
 const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_logins, locked_until, last_login_at, created_at';
@@ -310,6 +312,12 @@ function register(router) {
 
   // A user's open sessions and two-step sign-in, for administrators (userSecurity.js).
   registerUserSecurityRoutes(router);
+
+  // Access review, dormant users, access rules in bulk, parameter changes, the audit log as a file, retention (reviews.js).
+  registerReviewRoutes(router);
+
+  // What the firm's security settings come to, for the administrator (posture.js).
+  registerPostureRoutes(router);
 }
 
 export default { name: 'admin', resources, register };

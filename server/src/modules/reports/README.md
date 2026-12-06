@@ -272,7 +272,7 @@ mergeBySecurity(rows)                 // one line per security across accounts
 | | `dividend-statement`, `interest-statement` | `from`, `to` | |
 | | `expense-statement` | `from`, `to` | With a summary by kind |
 | | `tds-summary` | `from`, `to` | Tax deducted on income plus `TDS` transactions |
-| | `lots-turning-long-term` | `as_of`, `days` (90) | Long term on acquisition date + threshold + 1 day, thresholds from `termThresholds` |
+| | `lots-turning-long-term` | `as_of`, `days` (90) | "Long term on" is `longTermOn` of the shared holding-period rule (`transactions/README.md`); lots that are never long term are left out, and a note says which periods apply |
 | Fixed income | `fixed-income-portfolio` | `as_of` | Debt, deposit and discounted holdings with yield to maturity |
 | | `maturity-ladder` | `as_of` | Buckets by maturity year |
 | | `projected-cash-flows` | `as_of` | Next 12 months, from `debt_schedule` when recorded, else from coupon terms |

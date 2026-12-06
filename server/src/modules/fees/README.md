@@ -65,6 +65,30 @@ invoice subtotal. Every rule has hand-checked tests in `calc.test.js`.
   the others/365.
 - Minimum: `min_annual` pro-rated; if the slab fee is lower a "top-up" line makes up the difference.
   Fixed: `fixed_annual` pro-rated, its own line. GST: `tax_rate_pct` on the subtotal.
+- Maximum: `max_annual` (empty or 0: none) pro-rated like the minimum and compared with the slab fee only; a
+  higher slab fee gets a negative line "Reduction to the maximum fee" (`detail.kind = 'cap'`), with the
+  distributor share reduced in the same proportion. The fixed charge is added after it. A template cannot
+  have a maximum below its minimum (400).
+- Values left out of the basis (`basisValues`): with `basis_excludes_cash` the template charges on investments
+  only: cash, margin and application money come off each day's value whatever their sign (an overdrawn balance
+  is added back). Each holding excluded for the account (`fee_basis_exclusion`, optional from/until dates) comes
+  off at its market value plus accrued income of the day, from the portfolio value and from its asset class. The
+  adjustment is made to the daily values before any valuation basis is taken, so it holds for all four bases and
+  for daily accruals. The performance fee is not affected: it still measures the whole portfolio.
+- Fee holiday (`fee_holiday`, `holidays: [{ from, to }]`): days inside one are not charged. They are left out of
+  the days, of the year fraction (each remaining day in its own year on the `actual` basis) and of an average of
+  daily values; `period_end`, `period_start` and `average_month_end` are values on fixed dates and are read as
+  without the holiday. Minimum, maximum and fixed charge are pro-rated on the days charged. The line says
+  "(fee holiday: N days not charged)" and carries `detail.holiday_days`.
+- Slabs on family assets (`aggregate_family`, portfolio rate level only; `familyManagementFees`): the accounts of
+  one family group on the same template **in the same run** are charged as one holding. B = sum of their own
+  bases (a negative basis counts as 0), A = slabs(B) for a year, stepped or flat; account i pays
+  `A x basis_i / B x its own year fraction`, rounded to 2 decimals. The rounded fees are made to add up to
+  `round(sum of the unrounded fees)`: the difference (a paisa or two) goes on the account with the largest basis,
+  the first when several are equal (`detail.family.rounding_adjustment`). Minimum, maximum and fixed charge are
+  then applied account by account. The invoice notes say how many accounts were combined and how many other
+  accounts of the family on the template were outside the run (their assets are not counted: bill a family in
+  one run).
 
 **Performance fee** `performanceFee(input)`, on a time-weighted unit value
 
@@ -92,8 +116,20 @@ hurdle-adjusted base))`. Performance slabs are over the excess return in percent
 - `hwm_reset = 'on_charge'`: when a fee is charged the mark moves to the unit value after the fee
   and its tax have left (the closing unit value with `before_expenses`). No fee, no change, so a
   drawdown has to be recovered first. The first mark is 100 (the unit value at inception).
-- `hwm_reset = 'never'`: the mark stays; each charge is the fee on the whole gain above it less
-  performance fees already charged against it (`high_water_mark.fees_charged`).
+- `hwm_reset = 'never'`: the mark stays; each charge is the fee on the whole gain above it less the
+  performance fee already charged against it. What was already charged is kept **per unit**
+  (`high_water_mark.fees_charged_per_unit`, migration 100) for the same reason the mark is: it then
+  follows deposits and withdrawals. `fee = max(0, fee per unit on the whole gain − fee per unit already
+  charged) × units`, and afterwards the per-unit figure is the larger of the two. Units added by a
+  deposit come in at the level already charged (they are not billed for a gain that was billed before
+  they arrived); units withdrawn take their share of the fees paid with them. `fees_charged` remains as
+  a running total in money, for display. A mark stored before the per-unit figure existed has it null:
+  the fee run divides `fees_charged` by the units held on the date of the mark.
+- Crystallization with `hwm_reset = 'never'`: the line is `(fee accrued per unit on the withdrawal day −
+  fee per unit already charged) × units withdrawn`; it does not change the per-unit figure of the units
+  that stay.
+- Fees pending on the same invoice that take up the whole closing value: no period-end performance
+  fee, with a note (and no `NaN` in the detail).
 - `catch_up`: once the hurdle is passed the fee is on the whole gain above the larger of the mark
   and the opening unit value.
 - `first_charge_after_months`: nothing before that many months after inception.
@@ -120,7 +156,7 @@ contributed counts as held since the first contribution.
 **Distributor share** = fee × share percent, tranche by tranche: the slab's
 `distributor_share_pct`, else `account.distributor_share_pct`, else `distributor.default_share_pct`.
 
-Also exported: `dayFraction`, `applySlabs`, `valuationBasis`, `sharePct`, `distributorShare`,
+Also exported: `basisValues`, `chargedSegments`, `familyManagementFees`, `dayFraction`, `applySlabs`, `valuationBasis`, `sharePct`, `distributorShare`,
 `taxOn`, `invoiceTotals`, `isChargeDate`, `slabFor`, `financialYear`, `numberInWords`,
 `amountInWords` (Indian numbering), `COMPONENTS`, `UNIT_BASE`.
 
@@ -161,6 +197,9 @@ listCreditNotes(db, accountIds, { from?, to?, invoice_id? })
 
 accrueFees(db, accountIds, from, to, user?)    // -> { accounts, days, rows, total }; idempotent
 // Per day: (slabs(value that day) + fixed_annual) / days in the year, 4 dp. Arrears templates only; minimums are not accrued.
+// The value is the fee basis of the day (cash and excluded holdings left out as for billing); a day in a fee holiday
+// accrues nothing (a row made earlier is cleared); the slab amount of a day is capped at max_annual; with
+// aggregate_family the slab is found on the combined value of the family's accounts in the accrual run that day.
 accruedFees(db, accountIds, asOf)              // accrued and not yet billed in a posted invoice, per account
 listAccruals(db, accountIds, from, to)         // daily rows with a `billed` flag
 
@@ -179,6 +218,12 @@ payload; back to pending), `cloneTemplate(db, id, { name?, valid_from? }, user)`
 `assignTemplate(db, { account_ids, fee_template_id, valid_from }, user)`, `removeAssignment`,
 `listAssignments`, `templatesInEffect(db, accountIds, asOf)`, `syncAccountTemplate`.
 
+`exceptions.js`: `listHolidays(db, accountIds, { account_id? })`, `addHoliday(db, { account_id, date_from, date_to, reason? }, user)`
+(422 when it overlaps another holiday of the account), `removeHoliday(db, id, user)`, `holidaysBetween(db, accountIds, from, to)`,
+`listExclusions`, `addExclusion(db, { account_id, security_id, valid_from?, valid_to?, reason? }, user)` (422 when the
+security is already excluded over overlapping dates), `removeExclusion`, `excludedValues(db, accountIds, from, to)`.
+Both change future calculations only; invoices already made keep their figures. Each change writes an `audit_log` row.
+
 `pdf.js`: `invoicePdf(db, invoiceId) → { buffer, filename }`. `example.js`: `workedExample(body)`.
 
 ## Routes (all under `/api`)
@@ -195,6 +240,10 @@ payload; back to pending), `cloneTemplate(db, id, { name?, valid_from? }, user)`
 | `GET /fees/assignments/accounts?q&strategy_id&unassigned` + coverage | any | each open account with the template it is on |
 | `POST /fees/assignments` `{ fee_template_id, valid_from, account_ids? \| strategy_id? \| scope_kind+scope_id }` | admin, operations | 201 `{ assigned, rows }`; bulk forms skip closed accounts |
 | `DELETE /fees/assignments/:id` | admin, operations | 204 |
+| `GET /fees/holidays?account_id` + coverage | any | `{ rows }` fee holidays |
+| `POST /fees/holidays` `{ account_id, date_from, date_to, reason? }`, `DELETE /fees/holidays/:id` | admin, operations | 201 the row / 204; 422 when it overlaps another |
+| `GET /fees/basis-exclusions?account_id` + coverage | any | `{ rows }` holdings left out of the fee basis |
+| `POST /fees/basis-exclusions` `{ account_id, security_id, valid_from?, valid_to?, reason? }`, `DELETE /fees/basis-exclusions/:id` | admin, operations | 201 the row / 204 |
 | `POST /fees/calculate` `{ scope_kind, scope_id, from, to, components? }` | any | `calculateFees` result |
 | `GET /fees/runs?status`, `GET /fees/runs/:id` | any | list; run with invoices and lines |
 | `POST /fees/runs` `{ scope_kind, scope_id, from, to, components? }` | admin, operations | 201 draft run |
@@ -226,6 +275,15 @@ Reports (category "Fees"): `fee-register`, `accrued-fees`, `fees-due`, `annual-b
 `invoice.detail` keeps `posting_dates`, the high-water mark before and after, and notes;
 `invoice_line.detail` keeps the working (tranches, formula) that the review screen prints.
 
+Migration 107 adds `fee_template.max_annual`, `basis_excludes_cash`, `aggregate_family` (all off by default) and the
+tables `fee_basis_exclusion` and `fee_holiday`. Template fields are sent in the template payload and go through the
+template's maker-checker; holidays and exclusions are per account, written by operations like assignments.
+
+Invoice numbers: `nextNumber` takes the next number of the series inside the run's transaction, under the row lock
+of `fee_number_sequence`, so two runs created at the same moment cannot share a number and a run that fails gives
+its numbers back. A cancelled draft keeps its numbers (the invoices stay on record as cancelled), so the series
+has no reuse; `depth.test.js` covers both.
+
 ## Known limits
 
 - One template per account per period (the one in effect on the last day); no split when the
@@ -233,8 +291,11 @@ Reports (category "Fees"): `fee-register`, `accrued-fees`, `fees-due`, `annual-b
 - Crystallized performance fees are billed in the period's invoice, not posted on the withdrawal day.
   With a benchmark hurdle, the hurdle on a withdrawal day is the period's benchmark return spread
   evenly over the days.
-- `hwm_reset = 'never'` offsets fees already charged in money, which is approximate when units
-  change a lot between charges.
+- A deposit made during a performance period is charged at the period end for the whole rise of the
+  unit value over the period, in both reset modes: the fee is on the units held at the end, and a unit
+  bought mid-period counts like one held from the start (`docs/calculation-review.md`, section 7).
+- With `hwm_reset = 'never'` and a hurdle, the fee already charged was measured against earlier
+  periods' hurdles; the difference is floored at zero, never refunded.
 - Exit load uses amounts, not units: FIFO over contributions, gains treated as the oldest money.
 - A credit note credits OTHER_INCOME rather than reducing the fee expense account, and does not
   change a high-water mark. A posted run with credit notes cannot be cancelled.
@@ -242,6 +303,12 @@ Reports (category "Fees"): `fee-register`, `accrued-fees`, `fees-due`, `annual-b
   the invoice keeps the values in `detail`).
 - Fees due are derived from the cash shortfall; there is no `fee_payment` table.
 - Minimum fees are not accrued daily; accruals are skipped for templates billed in advance.
+- The daily accrual applies the maximum to each day's annual amount, the invoice to the period's fee: with a value
+  that moves across the cap during a period the two differ slightly until the invoice settles the accruals.
+- Family slabs combine only the accounts in the run (or accrual run). Excluded holdings are per account, not per
+  template. A fee holiday does not touch the performance fee, loads, or an advance invoice already posted.
+- GST is one rate on the invoice. There is no split by place of supply (the firm and client records carry no
+  state master or tax registration by state).
 - Single currency; invoice PDFs print the currency code (the built-in PDF font has no rupee sign).
 
 ## Tests
@@ -286,6 +353,10 @@ invoice's account, or every account billed in the run, must be inside the covera
 While the admin-only parameter `second_approval_required` is `false` both routes act at once (201 with the credit
 note; the cancelled run). `issueCreditNote` and `cancelFeeRun` themselves do not ask: call `submitAction` from new
 routes or jobs, not these functions.
+
+Fee holidays and holdings left out of the fee follow the account: writes need `operations`, an account outside the
+user's coverage answers 404 (400 "Choose an account" for an id that does not exist), and lists hold the user's own
+accounts only.
 
 Request bodies: only the named fields are read (templates through a zod schema; a credit note takes `amount`,
 `reason`, `date`). Rates above 100% and numbers that do not fit the columns are a 400. Accrual runs, like every other

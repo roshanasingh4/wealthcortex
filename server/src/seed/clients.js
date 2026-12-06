@@ -93,6 +93,10 @@ export async function seedClients(S) {
       occupation: owner.kind === 'individual' ? rng.pick(['Business', 'Professional', 'Salaried', 'Retired']) : null,
       annual_income: String(rng.int(30, 400) * 100000), net_worth: String(opening * rng.int(3, 9)),
       kyc_status: pending || i % 15 === 5 ? 'pending' : i % 17 === 14 ? 'expired' : 'verified', kyc_ref: `KYC-Z${pad(i + 1, 6)}`,
+      // Verified accounts carry a validity date; a few fall due soon or have just lapsed, for the identity review list.
+      // (Every row carries both keys: the bulk insert takes its columns from the first row.)
+      kyc_verified_on: pending || i % 15 === 5 || i % 17 === 14 ? null : addYears(S.asOf, -1),
+      kyc_valid_until: pending || i % 15 === 5 || i % 17 === 14 ? null : addDays(S.asOf, i % 11 === 3 ? 12 : i % 13 === 7 ? -4 : 365 + (i % 9) * 30),
       email: owner.email, phone: owner.phone, address: { city: owner.spec.group.city, state: owner.spec.group.state },
       notes: null, ...approved, approval_status: pending ? 'pending' : 'approved', approved_by: pending ? null : checker,
     };
@@ -125,8 +129,8 @@ export async function seedClients(S) {
   const brokerRows = [];
   const benchRows = [];
   for (const a of accounts) {
-    bankRows.push({ account_id: a.id, bank_id: banks[a.i % banks.length].id, account_no: `0000${pad(700000 + a.i * 37, 8)}`, kind: a.owner.kind === 'individual' ? 'savings' : 'current', is_default: true });
-    if (a.i % 5 === 0) bankRows.push({ account_id: a.id, bank_id: banks[(a.i + 1) % banks.length].id, account_no: `0000${pad(900000 + a.i * 41, 8)}`, kind: 'savings', is_default: false });
+    bankRows.push({ account_id: a.id, bank_id: banks[a.i % banks.length].id, account_no: `0000${pad(700000 + a.i * 37, 8)}`, kind: a.owner.kind === 'individual' ? 'savings' : 'current', is_default: true, ifsc: `ZZZZ0${pad(100 + (a.i % banks.length), 6)}` });
+    if (a.i % 5 === 0) bankRows.push({ account_id: a.id, bank_id: banks[(a.i + 1) % banks.length].id, account_no: `0000${pad(900000 + a.i * 41, 8)}`, kind: 'savings', is_default: false, ifsc: `ZZZZ0${pad(100 + ((a.i + 1) % banks.length), 6)}` });
     custodyRows.push({ account_id: a.id, custodian_id: custodians[a.i % custodians.length].id, client_id: `00000000${pad(10000 + a.i * 13, 8)}`, is_default: true });
     brokerRows.push({ account_id: a.id, broker_id: brokers[a.i % brokers.length].id, client_code: `ZC${pad(a.i + 1, 5)}` });
     if (a.i % 3 === 0) brokerRows.push({ account_id: a.id, broker_id: brokers[(a.i + 2) % brokers.length].id, client_code: `ZC${pad(500 + a.i, 5)}` });

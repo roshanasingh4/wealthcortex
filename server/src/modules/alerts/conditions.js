@@ -11,10 +11,11 @@
 //   market:    { security_id, security_name, price, price_date, price_then, price_then_date }
 //   account:   { account_id, label, status, inception_date, kyc_status, last_activity_date,
 //                maturities: [{ security_id, security_name, maturity_date }],
-//                lots: [{ security_id, security_name, acquired_date, quantity, long_term_days }] }
+//                lots: [{ security_id, security_name, acquired_date, quantity, long_term_on }] }
 
 import { badRequest } from '../../http.js';
 import { addDays, addYears, daysBetween, toDate } from '../../lib/dates.js';
+import { longTermFrom } from '../transactions/engine.js';
 import { D, ZERO } from '../../lib/money.js';
 
 // ---- wording ----
@@ -267,11 +268,13 @@ const EVALUATORS = {
     return hit(gap, c.days, `${s.label}: ${what}, ${gap} days ago (more than ${c.days}).`);
   },
 
-  // A lot is long term once it has been held for more than its threshold, so it turns on day threshold + 1.
+  // long_term_on is the first long-term date of the lot from the shared holding-period rule (transactions/engine.js
+  // longTermOn); null for a security that is never long term. long_term_days (a plain threshold) is still accepted.
   lots_turning_long_term_within_days: (c, s, { date }) => {
     const by = new Map();
     for (const lot of s.lots || []) {
-      const turns = addDays(lot.acquired_date, lot.long_term_days + 1);
+      const turns = lot.long_term_on !== undefined ? lot.long_term_on : longTermFrom(lot.acquired_date, lot.long_term_days);
+      if (!turns) continue;
       const left = daysBetween(date, turns);
       if (left < 0 || left > c.days) continue;
       const g = by.get(lot.security_id) || { name: lot.security_name, quantity: ZERO, first: turns, last: turns };

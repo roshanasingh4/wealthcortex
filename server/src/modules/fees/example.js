@@ -8,7 +8,7 @@ import { invoiceTotals, managementFee } from './calc.js';
 const START = '2025-04-01'; // a 365-day span without a leap day follows this date
 
 /**
- * @param body { basis, days, slab_mode, day_basis, min_annual, fixed_annual, tax_rate_pct, slabs: [{ component?, asset_class_id?, from_value, to_value, rate_pct }] }
+ * @param body { basis, days, slab_mode, day_basis, min_annual, max_annual, fixed_annual, tax_rate_pct, slabs: [{ component?, asset_class_id?, from_value, to_value, rate_pct }] }
  * @returns { basis, days, lines, subtotal, tax, total } for a portfolio worth `basis` on every one of `days` days
  */
 export function workedExample(body) {
@@ -28,7 +28,7 @@ export function workedExample(body) {
   const to = addDays(START, days - 1);
   const template = {
     valuation_basis: 'average_daily', rate_level: 'portfolio', charge_at: 'end', slab_mode: body.slab_mode === 'flat' ? 'flat' : 'stepped',
-    min_annual: num(body.min_annual) ? body.min_annual : 0, fixed_annual: num(body.fixed_annual) ? body.fixed_annual : 0, day_basis: String(body.day_basis) === 'actual' ? 'actual' : '365',
+    min_annual: num(body.min_annual) ? body.min_annual : 0, max_annual: num(body.max_annual) ? body.max_annual : null, fixed_annual: num(body.fixed_annual) ? body.fixed_annual : 0, day_basis: String(body.day_basis) === 'actual' ? 'actual' : '365',
   };
   const res = managementFee({
     template, period_from: START, period_to: to, values: eachDay(START, to).map((date) => ({ date, value: body.basis })),

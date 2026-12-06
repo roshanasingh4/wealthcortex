@@ -129,6 +129,69 @@ async function makeCtx(db, handler, batch, user) {
 
 const invert = (mapping) => Object.fromEntries(Object.entries(mapping || {}).map(([heading, key]) => [key, heading]));
 
+// ---------------------------------------------------------------- the same row in two batches
+
+/**
+ * What a row is in business terms, as a short hash, for templates that declare `businessKey(parsed)` (an array of
+ * values: ids, dates, amounts). Null when the template has none, the row has errors, or the handler returns nothing.
+ * Text is compared without case or surrounding spaces and numbers by value, so 100 and 100.00 are the same.
+ */
+export function businessKeyOf(handler, row) {
+  if (typeof handler.businessKey !== 'function' || (row.errors || []).some((e) => !e.warning)) return null;
+  const parts = handler.businessKey(row.parsed || {});
+  if (!Array.isArray(parts) || !parts.length) return null;
+  const norm = parts.map((v) => {
+    if (isBlank(v)) return '';
+    const text = String(v).trim();
+    return /^-?\d+(\.\d+)?$/.test(text) && text.length <= 40 ? D(text).toFixed() : text.toUpperCase();
+  });
+  return crypto.createHash('sha256').update(JSON.stringify([handler.keySpace || handler.code, ...norm])).digest('hex').slice(0, 40);
+}
+
+const duplicateWarning = (message, of) => ({ path: '', message, warning: true, duplicate: true, duplicate_of: of });
+
+/**
+ * Fill row.business_key and warn about rows that say the same as a row an earlier batch already posted, or as an
+ * earlier row of this file. A warning, not an error: two identical trades on one day do happen, so a person decides.
+ * One query for the whole batch (two when a single row is checked); none for templates without a business key.
+ */
+async function flagDuplicates(ctx, rows, { single = false } = {}) {
+  const { handler, batch, db } = ctx;
+  for (const row of rows) row.business_key = businessKeyOf(handler, row);
+  const keyed = rows.filter((r) => r.business_key);
+  if (!keyed.length) return;
+  const keys = [...new Set(keyed.map((r) => r.business_key))];
+  const posted = new Map();
+  for (let i = 0; i < keys.length; i += ROW_CHUNK * 5) {
+    const found = await many(db, `
+      select distinct on (r.business_key) r.business_key, r.batch_id, r.row_no, b.file_name
+      from import_row r join import_batch b on b.id = r.batch_id
+      where r.business_key = any($1) and r.status = 'posted' and b.status = 'posted' and r.batch_id <> $2
+      order by r.business_key, r.batch_id, r.row_no`, [keys.slice(i, i + ROW_CHUNK * 5), batch.id]);
+    for (const f of found) posted.set(f.business_key, f);
+  }
+  const sameFile = new Map();
+  if (single) {
+    const others = await many(db, `
+      select business_key, min(row_no) as row_no from import_row
+      where batch_id = $1 and business_key = any($2) and status <> 'deleted' and id <> all($3) group by business_key`,
+    [batch.id, keys, rows.map((r) => r.id).filter(Boolean)]);
+    for (const o of others) sameFile.set(o.business_key, o.row_no);
+  }
+  for (const row of [...keyed].sort((a, b) => a.row_no - b.row_no)) {
+    const earlier = posted.get(row.business_key);
+    if (earlier) {
+      row.errors.push(duplicateWarning(
+        `Looks the same as row ${earlier.row_no} of batch ${earlier.batch_id}${earlier.file_name ? ` ("${earlier.file_name}")` : ''}, which is already posted. Check that this is not a second copy before posting.`,
+        { batch_id: earlier.batch_id, row_no: earlier.row_no }));
+    }
+    const first = sameFile.get(row.business_key);
+    if (first !== undefined && first !== row.row_no) {
+      row.errors.push(duplicateWarning(`Says the same as row ${Math.min(first, row.row_no)} of this file.`, { batch_id: batch.id, row_no: Math.min(first, row.row_no) }));
+    } else if (first === undefined) sameFile.set(row.business_key, row.row_no);
+  }
+}
+
 /**
  * Parse and check rows in place: fills row.parsed, row.errors and row.status.
  * `single` skips the handler's cross-row checks (used when one row is corrected).
@@ -191,6 +254,7 @@ export async function validateRows(ctx, rows, { single = false } = {}) {
     }
   }
   if (!single && handler.validateBatch) await handler.validateBatch(ctx, rows.filter((r) => !r.errors.some((e) => !e.warning)));
+  await flagDuplicates(ctx, rows, { single });
   for (const row of rows) row.status = row.errors.some((e) => !e.warning) ? 'error' : 'valid';
   return rows;
 }
@@ -199,11 +263,11 @@ async function insertRows(db, batchId, rows, user) {
   for (let i = 0; i < rows.length; i += ROW_CHUNK) {
     const chunk = rows.slice(i, i + ROW_CHUNK);
     await db.query(
-      `insert into import_row (batch_id, row_no, raw, parsed, status, errors, created_by, updated_by)
-       select $1, t.row_no, t.raw::jsonb, t.parsed::jsonb, t.status, t.errors::jsonb, $7, $7
-       from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[]) as t(row_no, raw, parsed, status, errors)`,
+      `insert into import_row (batch_id, row_no, raw, parsed, status, errors, business_key, created_by, updated_by)
+       select $1, t.row_no, t.raw::jsonb, t.parsed::jsonb, t.status, t.errors::jsonb, t.business_key, $7, $7
+       from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $8::text[]) as t(row_no, raw, parsed, status, errors, business_key)`,
       [batchId, chunk.map((r) => r.row_no), chunk.map((r) => JSON.stringify(r.raw)), chunk.map((r) => JSON.stringify(r.parsed)),
-        chunk.map((r) => r.status), chunk.map((r) => JSON.stringify(r.errors)), user?.id ?? null],
+        chunk.map((r) => r.status), chunk.map((r) => JSON.stringify(r.errors)), user?.id ?? null, chunk.map((r) => r.business_key ?? null)],
     );
   }
 }
@@ -220,6 +284,18 @@ async function updateRows(db, rows, user) {
       [chunk.map((r) => r.id), chunk.map((r) => r.status), chunk.map((r) => JSON.stringify(r.errors || [])),
         chunk.map((r) => (r.parsed === undefined ? null : JSON.stringify(r.parsed))),
         chunk.map((r) => (r.created_ref ? JSON.stringify(r.created_ref) : null)), chunk.map((r) => r.created_ref === undefined), user?.id ?? null],
+    );
+  }
+}
+
+/** Write the business keys worked out by a validation pass back to rows that are stored already. */
+async function saveKeys(db, rows) {
+  for (let i = 0; i < rows.length; i += ROW_CHUNK) {
+    const chunk = rows.slice(i, i + ROW_CHUNK);
+    await db.query(
+      `update import_row r set business_key = t.key from unnest($1::bigint[], $2::text[]) as t(id, key)
+       where r.id = t.id and r.business_key is distinct from t.key`,
+      [chunk.map((r) => r.id), chunk.map((r) => r.business_key ?? null)],
     );
   }
 }
@@ -289,14 +365,26 @@ function cleanOptions(value) {
 /** The name of an uploaded file as it is stored and shown: no path, no control characters, no quotes. */
 export const cleanFileName = (name) => (isBlank(name) ? null : safeFileName(String(name).split(/[\\/]/).pop(), 'upload'));
 
+const normalHeading = (h) => String(h).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+
 async function resolveMapping(db, handler, headers, { mapping, mapping_id }) {
   let explicit = parseJsonField(mapping, 'mapping');
-  if (!explicit && mapping_id) {
-    const saved = await one(db, 'select * from import_mapping where id = $1 and template_code = $2', [Number(mapping_id) || 0, handler.code]);
+  let saved = null;
+  if (mapping_id) {
+    saved = await one(db, 'select * from import_mapping where id = $1 and template_code = $2', [Number(mapping_id) || 0, handler.code]);
     if (!saved) throw badRequest('That saved mapping does not exist for this template', [{ path: 'mapping_id', message: 'Not found' }]);
-    explicit = saved.mapping;
+    if (!explicit) explicit = saved.mapping;
   }
-  return matchHeaders(headers, handler.columns, explicit);
+  const matched = matchHeaders(headers, handler.columns, explicit);
+  if (saved) {
+    // Which saved mapping, and which version of it, the file was loaded with. `adjusted` says the mapping that was
+    // applied differs from the saved one for a heading both of them name (somebody changed a choice on the screen).
+    const want = new Map(Object.entries(saved.mapping || {}).map(([h, k]) => [normalHeading(h), k || '']));
+    const applied = matched.mapping || {};
+    const adjusted = headers.some((h) => want.has(normalHeading(h)) && want.get(normalHeading(h)) !== (applied[h] || ''));
+    matched.saved = { id: saved.id, name: saved.name, version: saved.version, adjusted };
+  }
+  return matched;
 }
 
 async function earlierBatch(db, templateCode, hash) {
@@ -371,14 +459,16 @@ export async function createBatch(db, input, user) {
   }
 
   options.requires_approval = await requiresApproval(db, handler);
+  if (matched.saved?.adjusted) options.mapping_adjusted = true;
   let batch;
   try {
     await db.query('savepoint imp_batch');
     batch = await one(
       db,
-      `insert into import_batch (template_code, file_name, file_hash, status, forced, uploaded_by, headers, mapping, options, created_by, updated_by)
-       values ($1, $2, $3, 'uploaded', $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $5, $5) returning *`,
-      [handler.code, input.file_name || null, hash, !!(force && earlier), user?.id ?? null, JSON.stringify(headers), JSON.stringify(matched.mapping), JSON.stringify(options)],
+      `insert into import_batch (template_code, file_name, file_hash, status, forced, uploaded_by, headers, mapping, options, mapping_id, mapping_name, mapping_version, created_by, updated_by)
+       values ($1, $2, $3, 'uploaded', $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $5, $5) returning *`,
+      [handler.code, input.file_name || null, hash, !!(force && earlier), user?.id ?? null, JSON.stringify(headers), JSON.stringify(matched.mapping), JSON.stringify(options),
+        matched.saved?.id ?? null, matched.saved?.name ?? null, matched.saved?.version ?? null],
     );
     await db.query('release savepoint imp_batch');
   } catch (err) {
@@ -392,7 +482,8 @@ export async function createBatch(db, input, user) {
   await insertRows(db, batch.id, rows, user);
   await db.query("update import_batch set status = 'validated' where id = $1", [batch.id]);
   batch = await refreshCounts(db, batch.id);
-  await audit(db, user, 'import_batch', batch.id, 'upload', null, { template_code: batch.template_code, file_name: batch.file_name, total_rows: batch.total_rows, error_rows: batch.error_rows });
+  await audit(db, user, 'import_batch', batch.id, 'upload', null, { template_code: batch.template_code, file_name: batch.file_name, total_rows: batch.total_rows, error_rows: batch.error_rows,
+    ...(batch.mapping_id ? { mapping_id: batch.mapping_id, mapping_version: batch.mapping_version } : {}) });
   return batch;
 }
 
@@ -415,6 +506,7 @@ export async function revalidateBatch(db, id, user) {
   const ctx = await makeCtx(db, handler, batch, user);
   await validateRows(ctx, rows);
   await updateRows(db, rows.map((r) => ({ ...r, created_ref: null })), user);
+  if (handler.businessKey) await saveKeys(db, rows);
   await db.query("update import_batch set status = 'validated' where id = $1", [batch.id]);
   const updated = await refreshCounts(db, batch.id);
   await audit(db, user, 'import_batch', batch.id, 'revalidate', { valid_rows: batch.valid_rows, error_rows: batch.error_rows }, { valid_rows: updated.valid_rows, error_rows: updated.error_rows });
@@ -463,6 +555,7 @@ export async function updateRow(db, rowId, values, user) {
   await validateRows(ctx, [row], { single: true });
   await db.query('update import_row set raw = $2::jsonb where id = $1', [row.id, JSON.stringify(row.raw)]);
   await updateRows(db, [{ ...row, created_ref: null }], user);
+  if (handler.businessKey) await saveKeys(db, [row]);
   batch = await refreshCounts(db, batch.id);
   // Whoever corrects a row becomes one of the batch's makers (see makersOf): the correction is on record.
   await audit(db, user, 'import_batch', batch.id, 'update_row', { row_no: row.row_no, ...before }, { row_no: row.row_no, ...after });
@@ -712,14 +805,18 @@ export async function listBatches(db, filters = {}) {
   return { rows: rows.map(shapeBatch), total, page, pageSize };
 }
 
-/** One batch with names, its template's columns and the first rows that have errors. */
+// Rows flagged by flagDuplicates carry a warning with `duplicate: true`.
+const DUPLICATE = '[{"duplicate": true}]';
+
+/** One batch with names, its template's columns, the first rows that have errors and how many rows look like duplicates. */
 export async function getBatch(db, id, user = null) {
   const batch = await one(db, `${BATCH_SELECT} where b.id = $1`, [Number(id) || 0]);
   if (!batch) throw notFound('Import batch');
   const handler = getTemplate(batch.template_code);
   const first_errors = await many(db, "select id, row_no, errors from import_row where batch_id = $1 and status = 'error' order by row_no limit 20", [batch.id]);
   const hide = hiddenColumns(handler, user);
-  return { ...shapeBatch(batch), columns: handler ? handler.columns.map(publicColumn) : [], first_errors: first_errors.map((r) => maskRow(batch, hide, r)) };
+  const dup = await one(db, `select count(*)::int as n from import_row where batch_id = $1 and status <> 'deleted' and errors @> '${DUPLICATE}'::jsonb`, [batch.id]);
+  return { ...shapeBatch(batch), columns: handler ? handler.columns.map(publicColumn) : [], first_errors: first_errors.map((r) => maskRow(batch, hide, r)), duplicate_rows: dup.n };
 }
 
 // Template columns that hold personal or financial identifiers. Uploaded rows keep them as they were in the file
@@ -751,13 +848,15 @@ function maskRow(batch, keys, row) {
   return out;
 }
 
-export async function listRows(db, batchId, { status, page: p, pageSize: ps } = {}, user = null) {
+export async function listRows(db, batchId, { status, duplicates, page: p, pageSize: ps } = {}, user = null) {
   const params = [Number(batchId) || 0];
   let w = 'where batch_id = $1';
   if (status) {
     params.push(String(status).split(','));
     w += ' and status = any($2::text[])';
   }
+  // Only the rows that look like a row of an earlier batch, or of this file.
+  if (duplicates === '1' || duplicates === 'true' || duplicates === true) w += ` and errors @> '${DUPLICATE}'::jsonb`;
   const page = Math.max(1, Number(p) || 1);
   const pageSize = Math.min(500, Math.max(1, Number(ps) || 50));
   const total = (await one(db, `select count(*)::int as n from import_row ${w}`, params)).n;
@@ -812,34 +911,69 @@ function cleanMapping(handler, mapping) {
   return out;
 }
 
-/** Save a mapping under a name. Saving under a name that exists replaces it. */
+const sameMapping = (a, b) => JSON.stringify(Object.entries(a || {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) === JSON.stringify(Object.entries(b || {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+
+/** Keep a copy of a saved mapping as it stands (one row per version). */
+const keepVersion = (db, saved, user) => db.query(
+  `insert into import_mapping_version (mapping_id, template_code, name, version, mapping, created_by, updated_by) values ($1, $2, $3, $4, $5::jsonb, $6, $6)
+   on conflict (mapping_id, version) do nothing`,
+  [saved.id, saved.template_code, saved.name, saved.version, JSON.stringify(saved.mapping), user?.id ?? null],
+);
+
+/**
+ * Save a mapping under a name. Saving under a name that exists replaces it: when the mapping itself changed, that is
+ * a new version (the earlier ones are kept and batches loaded with them still say which one they used).
+ */
 export async function saveMapping(db, { template_code, name, mapping }, user) {
   const handler = handlerFor(template_code);
   if (isBlank(name) || typeof name === 'object' || !String(name).trim()) throw badRequest('Give the mapping a name', [{ path: 'name', message: 'Required' }]);
   if (String(name).trim().length > 120) throw badRequest('The name is too long', [{ path: 'name', message: 'At most 120 characters' }]);
+  const clean = cleanMapping(handler, mapping);
+  const existing = await one(db, 'select * from import_mapping where template_code = $1 and lower(name) = lower($2) for update', [handler.code, String(name).trim()]);
+  if (existing && sameMapping(existing.mapping, clean)) return existing;
   const saved = await one(
     db,
-    `insert into import_mapping (template_code, name, mapping, created_by, updated_by) values ($1, $2, $3::jsonb, $4, $4)
-     on conflict (template_code, lower(name)) do update set mapping = excluded.mapping, name = excluded.name, updated_at = now(), updated_by = excluded.updated_by
+    `insert into import_mapping (template_code, name, mapping, version, created_by, updated_by) values ($1, $2, $3::jsonb, 1, $4, $4)
+     on conflict (template_code, lower(name)) do update set mapping = excluded.mapping, name = excluded.name, version = import_mapping.version + 1,
+       updated_at = now(), updated_by = excluded.updated_by
      returning *`,
-    [handler.code, String(name).trim(), JSON.stringify(cleanMapping(handler, mapping)), user?.id ?? null],
+    [handler.code, String(name).trim(), JSON.stringify(clean), user?.id ?? null],
   );
-  await audit(db, user, 'import_mapping', saved.id, 'save', null, { template_code: saved.template_code, name: saved.name, mapping: saved.mapping });
+  await keepVersion(db, saved, user);
+  await audit(db, user, 'import_mapping', saved.id, 'save', existing ? { version: existing.version, mapping: existing.mapping } : null,
+    { template_code: saved.template_code, name: saved.name, version: saved.version, mapping: saved.mapping });
   return saved;
 }
 
 export async function updateMapping(db, id, { name, mapping }, user) {
-  const existing = await one(db, 'select * from import_mapping where id = $1', [Number(id) || 0]);
+  const existing = await one(db, 'select * from import_mapping where id = $1 for update', [Number(id) || 0]);
   if (!existing) throw notFound('Saved mapping');
   const handler = handlerFor(existing.template_code);
   if (!isBlank(name) && (typeof name === 'object' || String(name).trim().length > 120)) throw badRequest('The name is not valid', [{ path: 'name', message: 'At most 120 characters of text' }]);
+  const next = mapping === undefined ? existing.mapping : cleanMapping(handler, mapping);
+  const changed = !sameMapping(existing.mapping, next);
   const updated = await one(
     db,
-    'update import_mapping set name = $2, mapping = $3::jsonb, updated_at = now(), updated_by = $4 where id = $1 returning *',
-    [existing.id, isBlank(name) ? existing.name : String(name).trim(), JSON.stringify(mapping === undefined ? existing.mapping : cleanMapping(handler, mapping)), user?.id ?? null],
+    'update import_mapping set name = $2, mapping = $3::jsonb, version = version + $5, updated_at = now(), updated_by = $4 where id = $1 returning *',
+    [existing.id, isBlank(name) ? existing.name : String(name).trim(), JSON.stringify(next), user?.id ?? null, changed ? 1 : 0],
   );
-  await audit(db, user, 'import_mapping', existing.id, 'update', { name: existing.name, mapping: existing.mapping }, { name: updated.name, mapping: updated.mapping });
+  if (changed) await keepVersion(db, updated, user);
+  await audit(db, user, 'import_mapping', existing.id, 'update', { name: existing.name, version: existing.version, mapping: existing.mapping }, { name: updated.name, version: updated.version, mapping: updated.mapping });
   return updated;
+}
+
+/** Every version a saved mapping has had, newest first, with who saved it. 404 for an unknown mapping. */
+export async function listMappingVersions(db, id) {
+  const existing = await one(db, 'select id, template_code, name, version from import_mapping where id = $1', [Number(id) || 0]);
+  if (!existing) throw notFound('Saved mapping');
+  const versions = await many(
+    db,
+    `select v.version, v.name, v.mapping, v.created_at as saved_at, u.name as saved_by,
+            (select count(*)::int from import_batch b where b.mapping_id = v.mapping_id and b.mapping_version = v.version) as batches
+     from import_mapping_version v left join app_user u on u.id = v.created_by where v.mapping_id = $1 order by v.version desc limit 200`,
+    [existing.id],
+  );
+  return { ...existing, versions };
 }
 
 export async function deleteMapping(db, id, user = null) {

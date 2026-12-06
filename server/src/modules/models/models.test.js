@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { query, withTx } from '../../db.js';
 import { api, loginAs, makeAccount, makeOwner, resetDb, seedBasics } from '../../../test/helpers.js';
 import { getReport } from '../../lib/reports.js';
@@ -22,8 +22,12 @@ async function standardAccount(o = {}) {
 }
 
 // X is priced at 100, Y at 200, Z at 50. Estimated charges are 0.25% of trade value.
+afterAll(() => query("update parameter set value = '7' where key = 'order_stale_price_days'"));
+
 beforeAll(async () => {
   await resetDb();
+  // These tests check orders today against prices dated 2025; the stale-price warning has its own test.
+  await query("update parameter set value = '0' where key = 'order_stale_price_days'");
   base = await seedBasics();
   x = base.equity;
   await query("insert into price (security_id, date, close, source) values ($1, '2025-01-01', 100, 'manual')", [x.id]);

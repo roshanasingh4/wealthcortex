@@ -2,19 +2,9 @@
 // formatted by kind, and the labels used for statuses and lot-matching methods.
 import { hasRole } from '../../lib/auth.jsx';
 import { formatMoney, formatPct, formatQty } from '../../lib/format.js';
-import { ACTIONS } from '../../lib/permissions.js';
 
-/** Who may open the pages (the server's READ roles; a workspace is outside every client's coverage rules). */
-export const READ_RULE = { roles: ['operations', 'checker', 'compliance'], firmWide: true };
-
-/**
- * The name the nav link and the routes use for that rule. It is added to the shared table here, when
- * the module is loaded, so that the sidebar, the command menu and the route guard all find it.
- * It belongs in ACTIONS in lib/permissions.js with the other modules' entries; move it there and
- * delete this registration.
- */
+/** The rule the nav link and the routes use to open the pages: `parallelRun.read` in lib/permissions.js. */
 export const READ = 'parallelRun.read';
-if (!ACTIONS[READ]) ACTIONS[READ] = READ_RULE;
 
 /** Loading files, changing settings and running the comparison. */
 export const canWrite = (user) => hasRole(user, 'admin', 'operations');

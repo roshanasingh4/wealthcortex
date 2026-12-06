@@ -9,7 +9,9 @@ Files: `parse.js` (pure value and heading parsing), `files.js` (CSV and XLSX rea
 batch register report; re-exports everything below), `testkit.js` (helpers for tests that drive
 the routes).
 
-Tables (migration 030): `import_template`, `import_mapping`, `import_batch`, `import_row`.
+Tables (migration 030): `import_template`, `import_mapping`, `import_batch`, `import_row`. Migration 111 adds
+`import_mapping.version`, `import_mapping_version`, `import_batch.mapping_id / mapping_name / mapping_version`
+and `import_row.business_key`.
 
 ## Lifecycle
 
@@ -37,7 +39,8 @@ upload ──► validated ──► pending_approval ──► approved ──�
   row and is all or nothing: if any row cannot be undone, nothing is changed and the 422 lists
   those rows in `details` (`{ path: 'row 12', message, row_no }`).
   - transaction templates: `reverseTransaction` for each, latest trade date first;
-  - prices and benchmark values: created rows are deleted, replaced ones get their old value back;
+  - prices and benchmark values: created rows are deleted, replaced ones get their old value back
+    (for a price both the close and the settlement price as they were);
   - masters: created records are deleted (refused when something refers to them), updated
     ones get the changed fields back;
   - corporate actions: drafts are deleted; refused once a draft has moved on.
@@ -45,6 +48,23 @@ upload ──► validated ──► pending_approval ──► approved ──�
   are not `deleted`, `rejected` or `failed`. A second upload is a 409 naming the earlier batch.
   An `admin` can send `options.force = true`; the batch is then stored with `forced = true`.
 - Rows can be corrected only while the batch is `uploaded` or `validated`.
+- **The same row twice** (`flagDuplicates` in `service.js`): a template may declare `businessKey(parsed)`, an
+  array of the values that make a row what it is, and optionally a `keySpace` shared with other templates.
+  Validation hashes it into `import_row.business_key` (text without case, numbers by value) and adds a
+  **warning** to a row whose key was already posted by another batch ("Looks the same as row 3 of batch
+  12 ...") or appears earlier in the same file. The entry is `{ path: '', message, warning: true,
+  duplicate: true, duplicate_of: { batch_id, row_no } }`; the row stays valid and is posted like any other
+  unless somebody corrects or the batch is discarded: two identical trades on one day do happen, so a person
+  decides. `GET /batches/:id` counts them as `duplicate_rows` and `GET /batches/:id/rows?duplicates=1` lists
+  them. Rows with errors have no key. The five transaction templates share the key space `transaction`
+  (account, type, security, trade date, quantity, price, gross and net amount) and leave out rows that carry
+  an external reference, which is how those are recognised (the same reference again is skipped at posting).
+  One query per validated batch; none for templates without a key.
+- **Saved mappings have versions.** Saving a changed mapping under an existing name, or changing it with
+  `PUT`, adds 1 to `import_mapping.version` and keeps a copy of every version in `import_mapping_version`
+  (a rename or an unchanged save is not a new version; deleting a mapping keeps its versions). A batch
+  uploaded with `mapping_id` records `mapping_id`, `mapping_name` and `mapping_version`; when a `mapping`
+  sent with it differs from the saved one for a heading both name, `options.mapping_adjusted` is true.
 
 Row statuses: `valid`, `error`, `posted`, `skipped` (reason in `errors`), `deleted`.
 `import_row.errors` is `[{ path, message, warning? }]`; `path` is a template column key, or
@@ -81,11 +101,12 @@ row an error (used for "this reference is already in the books; the row will be 
 
 | Code | Target | Posts as |
 |---|---|---|
-| `prices` | price | `setPrice`, source `import` unless the file gives one |
+| `prices` | price | `setPrice`, source `import` unless the file gives one. Optional `settle` column (settlement price of a futures or options contract; left empty, a stored settlement price is kept). The feeds module loads the derivatives bhavcopy through it |
 | `benchmark_values` | benchmark_value | upsert on (benchmark, date) |
 | `transactions` | transaction | `postTransaction`, `source: 'import'`, `batch_id`; rows sorted by trade date then row number |
 | `opening_holdings` | transaction | `SEC_IN` with `cost_override` = total cost and `acquired_date` |
 | `opening_cash` | transaction | `DEPOSIT` (a negative amount: `WITHDRAWAL`) |
+| `transactions` (levies) | transaction | Optional columns `stt`, `stamp_duty` and `gst` are parts of `taxes`: with no total on the row the taxes are their sum, with one it must cover them (the rest is other levies). A heading "Stamp duty" maps to `stamp_duty`, no longer to other charges |
 | `dividends_interest` | transaction | `DIVIDEND` / `INTEREST`; amount is gross, `tds` goes to `taxes` |
 | `capital_flows` | transaction | `DEPOSIT` for amount in, `WITHDRAWAL` for amount out |
 | `corporate_actions` | corporate_action | draft rows in `corporate_action`, only if that table exists |
@@ -139,11 +160,12 @@ unless noted.
 | `GET /mappings?template_code=` | saved mappings |
 | `POST /mappings` `{ template_code, name, mapping }` | 201; the same name again replaces it |
 | `PUT /mappings/:id` `{ name?, mapping? }`, `DELETE /mappings/:id` | |
+| `GET /mappings/:id/versions` | `{ id, template_code, name, version, versions: [{ version, name, mapping, saved_at, saved_by, batches }] }`, newest first |
 | `POST /inspect` (multipart: `file`, `template_code`, `mapping?`, `mapping_id?`, `options?`) | `{ headers, row_count, sample (5 rows), columns, mapping, missing_required, unmapped_headers, duplicate_of, unavailable_reason }`; stores nothing |
 | `POST /batches` (multipart, same fields; 10 MB) | 201 with the batch as `GET /batches/:id` returns it. `options`: `{ sheet, delimiter, dry_run, force }` |
 | `GET /batches?template_code=&target=&status=&uploaded_by=&from=&to=&q=&page=&pageSize=` | `{ rows, total, page, pageSize }`, newest first; deleted batches only with `status=deleted` or `include_deleted=1` |
 | `GET /batches/:id` | the batch with names (`uploaded_by_name`, ...), `template_name`, `template_target`, `requires_approval`, `postable`, `columns`, `first_errors` (20 rows) |
-| `GET /batches/:id/rows?status=&page=&pageSize=` | `{ rows, total, page, pageSize }`; `status` may be a comma-separated list |
+| `GET /batches/:id/rows?status=&duplicates=&page=&pageSize=` | `{ rows, total, page, pageSize }`; `status` may be a comma-separated list; `duplicates=1` keeps the rows flagged as a possible second copy |
 | `PUT /rows/:id` `{ values: { column key: text } }` | `{ row, batch }` after validating that row again |
 | `POST /batches/:id/validate` | validates every row again |
 | `POST /batches/:id/submit` | `validated → pending_approval` |
@@ -180,6 +202,8 @@ errorsCsv(db, batchId, user?)               // (pool ok) -> CSV text, formula-sa
 listTemplates(db)                           // (pool ok)
 requiresApproval(db, handler)               // (pool ok) -> boolean
 sampleCsv(code)                             // -> CSV text
+businessKeyOf(handler, row)                 // -> 40 hex characters, or null (no key declared, a reference, or errors)
+listMappingVersions(db, mappingId)          // (pool ok) -> the mapping with every version it has had; 404
 listMappings(db, templateCode?)  saveMapping(db, { template_code, name, mapping }, user)
 updateMapping(db, id, { name?, mapping? }, user)  deleteMapping(db, id, user)       // (pool ok)
 validateRows(ctx, rows, { single })         // the validation pass, in place
@@ -207,7 +231,7 @@ Roles (admin always passes; the guard runs before anything is read from the requ
 | Route | Roles |
 |---|---|
 | `GET /imports/templates`, `GET /imports/templates/:code/sample.csv` | any signed-in user |
-| `GET /imports/mappings`, `GET /imports/batches`, `/batches/:id`, `/batches/:id/rows`, `/batches/:id/errors.csv` | any role, but only users who see every client |
+| `GET /imports/mappings`, `GET /imports/mappings/:id/versions`, `GET /imports/batches`, `/batches/:id`, `/batches/:id/rows`, `/batches/:id/errors.csv` | any role, but only users who see every client |
 | `POST /imports/inspect`, `POST /imports/batches`, `PUT /imports/rows/:id`, `POST/PUT/DELETE /imports/mappings`, `POST /batches/:id/validate`, `submit`, `post`, `delete` | operations |
 | `POST /batches/:id/approve`, `reject` | checker |
 
@@ -308,6 +332,9 @@ account's lots for the security.
   account under a new owner): load the parents first.
 - A blank cell never clears a stored value.
 - Undoing a master batch restores the fields it changed but not the approval status.
+- A possible second copy is a warning only; there is no setting that refuses such rows, and master,
+  benchmark and corporate-action templates declare no business key (masters are upserts by code).
+- A file is read into memory whole (10 MB at most): there is no streamed or chunked reading.
 - Templates for systematic plans, orders, models, constraints, fees and mutual fund statements
   are not here; pooled trades are loaded per account.
 - There is no column for a bank or custody account on transactions; the posting service's

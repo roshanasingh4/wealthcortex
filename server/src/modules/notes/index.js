@@ -15,9 +15,16 @@ import { insert, many, one, update, withTx } from '../../db.js';
 import { asyncHandler, badRequest, forbidden, notFound, validate } from '../../http.js';
 import { visibility } from '../../lib/access.js';
 import { audit } from '../../lib/audit.js';
-import { isDate } from '../../lib/dates.js';
+import { isDate, today } from '../../lib/dates.js';
+import { canSeeEvent } from '../alerts/visibility.js';
+import { RECURRENCES, nextDueDate } from './recurrence.js';
 
 export const ENTITY_KINDS = ['account', 'owner', 'family_group', 'security', 'none'];
+export const PRIORITIES = ['low', 'normal', 'high'];
+/** What a task can be about, beside the client record it belongs to: a reconciliation break or an alert. */
+export const LINK_KINDS = ['recon_break', 'alert_event'];
+export const MAX_BULK_TASKS = 500;
+export { RECURRENCES, nextDueDate } from './recurrence.js';
 
 // Everyone but a read-only viewer may write notes and tasks.
 const canWrite = requireRole('operations', 'checker', 'fund_manager', 'dealer', 'relationship_manager', 'compliance');
@@ -37,12 +44,16 @@ const taskSchema = z.object({
   due_date: dateField.nullish().or(z.literal('')),
   assigned_to: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullish(),
   status: z.enum(['open', 'done']).optional(),
+  priority: z.enum(PRIORITIES).default('normal'),
+  recurrence: z.enum(RECURRENCES).default('none'),
+  link_kind: z.enum(LINK_KINDS).nullish().or(z.literal('')),
+  link_id: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullish().or(z.literal('')),
 });
 
 /** The fields of a stored row that a request may change (what an update starts from). */
 const pick = (row, keys) => Object.fromEntries(keys.filter((k) => Object.prototype.hasOwnProperty.call(row, k)).map((k) => [k, row[k]]));
 const NOTE_FIELDS = ['entity_kind', 'entity_id', 'body', 'pinned'];
-const TASK_FIELDS = ['entity_kind', 'entity_id', 'title', 'detail', 'due_date', 'assigned_to', 'status'];
+const TASK_FIELDS = ['entity_kind', 'entity_id', 'title', 'detail', 'due_date', 'assigned_to', 'status', 'priority', 'recurrence', 'link_kind', 'link_id'];
 /** A request body as a plain object (a list or a bare value counts as empty). */
 const bodyOf = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
@@ -151,9 +162,17 @@ function assertTaskOwner(user, task) {
   }
 }
 
+const HISTORY_FIELDS = ['title', 'detail', 'due_date', 'assigned_to', 'status', 'priority', 'recurrence'];
 const NOTE_SELECT = `select t.*, u.name as created_by_name, ${ENTITY_LABEL} as entity_label from note t left join app_user u on u.id = t.created_by`;
+// A linked break is named by its account and security, a linked alert by its rule. `link_run_id` is the run the
+// break is in now (its chain moves from run to run), so the screen can open it.
+const LINK_BREAK = "from recon_break k where coalesce(k.lineage_id, k.id) = t.link_id order by k.id desc limit 1";
 const TASK_SELECT = `select t.*, u.name as assigned_to_name, c.name as created_by_name, ${ENTITY_LABEL} as entity_label,
-    (t.status = 'open' and t.due_date < current_date) as overdue
+    (t.status = 'open' and t.due_date < current_date) as overdue,
+    case t.link_kind
+      when 'recon_break' then (select concat_ws(' ', 'Break on', (select code from account where id = k.account_id), (select code from security where id = k.security_id)) ${LINK_BREAK})
+      when 'alert_event' then (select 'Alert: ' || r.name from alert_event e join alert_rule r on r.id = e.alert_rule_id where e.id = t.link_id) end as link_label,
+    case when t.link_kind = 'recon_break' then (select k.recon_run_id ${LINK_BREAK}) end as link_run_id
   from task t left join app_user u on u.id = t.assigned_to left join app_user c on c.id = t.created_by`;
 
 function register(router) {
@@ -237,11 +256,21 @@ function register(router) {
     if (req.query.due_before) add('t.due_date <= ?', req.query.due_before);
     if (req.query.due_after) add('t.due_date >= ?', req.query.due_after);
     if (req.query.q) add('t.title ilike ?', likePattern(req.query.q));
+    if (req.query.priority) {
+      if (!PRIORITIES.includes(req.query.priority)) throw badRequest('priority must be low, normal or high', [{ path: 'priority', message: 'Unknown priority' }]);
+      add('t.priority = ?', req.query.priority);
+    }
+    if (['1', 'true'].includes(String(req.query.overdue))) where.push("(t.status = 'open' and t.due_date < current_date)");
+    if (req.query.link_kind) {
+      if (!LINK_KINDS.includes(req.query.link_kind)) throw badRequest('Unknown link_kind', [{ path: 'link_kind', message: `One of ${LINK_KINDS.join(', ')}` }]);
+      add('t.link_kind = ?', req.query.link_kind);
+      if (req.query.link_id) add('t.link_id = ?', /^\d{1,15}$/.test(String(req.query.link_id)) ? Number(req.query.link_id) : 0);
+    }
     limitToVisible(await visibleClients(req.db, req.user), where, params, 'task');
     const w = where.length ? `where ${where.join(' and ')}` : '';
     const p = paging(req.query);
     const total = (await one(req.db, `select count(*)::int as n from task t ${w}`, params)).n;
-    const rows = await many(req.db, `${TASK_SELECT} ${w} order by (t.status = 'done'), t.due_date nulls last, t.id ${p.sql}`, params);
+    const rows = await many(req.db, `${TASK_SELECT} ${w} order by (t.status = 'done'), t.due_date nulls last, (case t.priority when 'high' then 0 when 'normal' then 1 else 2 end), t.id ${p.sql}`, params);
     res.json({ rows, total, page: p.page, pageSize: p.pageSize });
   }));
 
@@ -250,14 +279,75 @@ function register(router) {
     res.json(await one(req.db, `${TASK_SELECT} where t.id = $1`, [idOf(req)]));
   }));
 
-  const taskColumns = async (db, user, data) => {
+  /**
+   * Check what a task is about. The break or alert must be one the user may see and must belong to one account;
+   * the task then belongs to that account (its entity), so it is visible exactly to the people who may see the
+   * break or alert itself. Returns { link_kind, link_id, account_id }; a break is stored by its chain, so the
+   * task follows it from run to run. An unchanged link of an existing task is kept without looking it up again.
+   */
+  const cleanLink = async (db, user, data, existing) => {
+    if (!data.link_kind && !data.link_id) return { link_kind: null, link_id: null, account_id: null };
+    if (!data.link_kind || !data.link_id) throw badRequest('Say what the task is about', [{ path: data.link_kind ? 'link_id' : 'link_kind', message: 'Required' }]);
+    if (existing && existing.link_kind === data.link_kind && Number(existing.link_id) === Number(data.link_id)) {
+      return { link_kind: existing.link_kind, link_id: existing.link_id, account_id: existing.entity_kind === 'account' ? existing.entity_id : null };
+    }
+    const vis = await visibility(db, user);
+    let accountId = null;
+    let linkId = data.link_id;
+    if (data.link_kind === 'recon_break') {
+      const k = await one(db, 'select id, lineage_id, account_id from recon_break where id = $1 or lineage_id = $1 order by id desc limit 1', [data.link_id]);
+      if (!k || (vis.restricted && (k.account_id === null || !vis.accountSet.has(Number(k.account_id))))) throw notFound('Reconciliation break');
+      accountId = k.account_id;
+      linkId = k.lineage_id ?? k.id;
+    } else {
+      const e = await one(db, 'select e.id, e.account_id, r.kind, r.scope_kind, r.scope_id from alert_event e join alert_rule r on r.id = e.alert_rule_id where e.id = $1', [data.link_id]);
+      if (!e || !(await canSeeEvent(db, user, e, e))) throw notFound('Alert');
+      accountId = e.account_id;
+    }
+    if (accountId === null) throw badRequest('Only a break or an alert about one account can have a task', [{ path: 'link_id', message: 'Not about one account' }]);
+    return { link_kind: data.link_kind, link_id: Number(linkId), account_id: Number(accountId) };
+  };
+
+  const taskColumns = async (db, user, data, existing = null) => {
     if (data.assigned_to && !(await one(db, 'select id from app_user where id = $1 and active', [data.assigned_to]))) {
       throw badRequest('That person cannot be given tasks', [{ path: 'assigned_to', message: 'Not an active user' }]);
     }
+    const { account_id: linkedAccount, ...link } = await cleanLink(db, user, data, existing);
+    // A task about a break or an alert belongs to that account and to no other record.
+    const entity = linkedAccount ? { entity_kind: 'account', entity_id: linkedAccount } : await cleanEntity(db, user, data);
     return {
-      ...(await cleanEntity(db, user, data)),
+      ...entity, ...link,
       title: data.title, detail: data.detail || null, due_date: data.due_date || null, assigned_to: data.assigned_to ?? user.id,
+      priority: data.priority, recurrence: data.recurrence,
     };
+  };
+
+  /**
+   * A repeating task that has just been completed is followed by an open copy due on its next date (see
+   * nextDueDate), once: reopening it and completing it again adds nothing. Returns the new task or null.
+   */
+  const spawnNext = async (db, user, task) => {
+    if (!task.recurrence || task.recurrence === 'none') return null;
+    if (await one(db, 'select id from task where recurs_from_id = $1', [task.id])) return null;
+    const due = nextDueDate(task.due_date, task.recurrence, today());
+    if (!due) return null;
+    const next = await insert(db, 'task', {
+      ...pick(task, ['entity_kind', 'entity_id', 'title', 'detail', 'assigned_to', 'priority', 'recurrence', 'link_kind', 'link_id']),
+      due_date: due, recurs_from_id: task.id, created_by: task.created_by, updated_by: user.id,
+    });
+    await audit(db, user, 'task', next.id, 'create', null, { ...next, repeats_task: task.id });
+    return next;
+  };
+
+  /** Complete one visible task inside a transaction (nothing happens when it is already done). */
+  const completeTask = async (tx, user, id) => {
+    const existing = await visibleRow(tx, user, 'task', id, { lock: true });
+    if (existing.status !== 'done') {
+      await update(tx, 'task', existing.id, { ...statusColumns('done', user), updated_by: user.id });
+      await audit(tx, user, 'task', existing.id, 'complete', { status: existing.status }, { status: 'done' });
+      await spawnNext(tx, user, existing);
+    }
+    return existing.id;
   };
 
   const statusColumns = (status, user) => (status === 'done'
@@ -279,28 +369,62 @@ function register(router) {
     const id = await withTx(async (tx) => {
       const existing = await visibleRow(tx, req.user, 'task', idOf(req), { lock: true });
       const data = validate(taskSchema, { ...pick(existing, TASK_FIELDS), ...bodyOf(req) });
-      const cols = await taskColumns(tx, req.user, data);
+      const cols = await taskColumns(tx, req.user, data, existing);
       const status = data.status && data.status !== existing.status ? statusColumns(data.status, req.user) : {};
       const updated = await update(tx, 'task', existing.id, { ...cols, ...status, updated_by: req.user.id });
       await audit(tx, req.user, 'task', existing.id, 'update', existing, updated);
+      if (status.status === 'done') await spawnNext(tx, req.user, updated);
       return existing.id;
     });
     res.json(await one(req.db, `${TASK_SELECT} where t.id = $1`, [id]));
   }));
 
-  for (const [action, status] of [['complete', 'done'], ['reopen', 'open']]) {
-    router.post(`/tasks/:id/${action}`, canWrite, asyncHandler(async (req, res) => {
-      const id = await withTx(async (tx) => {
-        const existing = await visibleRow(tx, req.user, 'task', idOf(req), { lock: true });
-        if (existing.status !== status) {
-          await update(tx, 'task', existing.id, { ...statusColumns(status, req.user), updated_by: req.user.id });
-          await audit(tx, req.user, 'task', existing.id, action, { status: existing.status }, { status });
-        }
-        return existing.id;
-      });
-      res.json(await one(req.db, `${TASK_SELECT} where t.id = $1`, [id]));
-    }));
-  }
+  // Several tasks at once: { ids }. All or nothing: one task the user may not see and none is completed.
+  router.post('/tasks/complete', canWrite, asyncHandler(async (req, res) => {
+    const body = validate(z.object({
+      ids: z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1, 'Choose at least one task').max(MAX_BULK_TASKS, `Complete at most ${MAX_BULK_TASKS} tasks at a time`),
+    }), bodyOf(req));
+    const ids = [...new Set(body.ids)].sort((x, y) => x - y);
+    await withTx(async (tx) => {
+      for (const id of ids) await completeTask(tx, req.user, id);
+    });
+    const rows = await many(req.db, `${TASK_SELECT} where t.id = any($1::bigint[]) order by t.id`, [ids]);
+    res.json({ rows, completed: rows.length });
+  }));
+
+  router.post('/tasks/:id/complete', canWrite, asyncHandler(async (req, res) => {
+    const id = await withTx((tx) => completeTask(tx, req.user, idOf(req)));
+    res.json(await one(req.db, `${TASK_SELECT} where t.id = $1`, [id]));
+  }));
+
+  router.post('/tasks/:id/reopen', canWrite, asyncHandler(async (req, res) => {
+    const id = await withTx(async (tx) => {
+      const existing = await visibleRow(tx, req.user, 'task', idOf(req), { lock: true });
+      if (existing.status !== 'open') {
+        await update(tx, 'task', existing.id, { ...statusColumns('open', req.user), updated_by: req.user.id });
+        await audit(tx, req.user, 'task', existing.id, 'reopen', { status: existing.status }, { status: 'open' });
+      }
+      return existing.id;
+    });
+    res.json(await one(req.db, `${TASK_SELECT} where t.id = $1`, [id]));
+  }));
+
+  // What happened to a task: who created it, changed it, gave it to somebody else, completed or reopened it.
+  router.get('/tasks/:id/history', asyncHandler(async (req, res) => {
+    const task = await visibleRow(req.db, req.user, 'task', idOf(req));
+    const rows = await many(req.db, `
+      select l.id, l.at, l.action, l.before, l.after, u.name as user_name from audit_log l left join app_user u on u.id = l.user_id
+      where l.entity = 'task' and l.entity_id = $1 order by l.id limit 500`, [task.id]);
+    const people = [...new Set(rows.flatMap((r) => [r.before?.assigned_to, r.after?.assigned_to]).filter((v) => v !== null && v !== undefined).map(Number))];
+    const names = new Map((people.length ? await many(req.db, 'select id, name from app_user where id = any($1::bigint[])', [people]) : []).map((u) => [Number(u.id), u.name]));
+    const shown = (field, v) => (v === null || v === undefined || v === '' ? null : field === 'assigned_to' ? names.get(Number(v)) ?? null : String(v));
+    res.json(rows.map((r) => ({
+      id: r.id, at: r.at, action: r.action, user_name: r.user_name,
+      // The text of the detail is not repeated here: only that it changed.
+      changes: r.action === 'create' ? [] : HISTORY_FIELDS.filter((f) => (r.before?.[f] ?? null) !== (r.after?.[f] ?? null) && (r.before && f in r.before || r.after && f in r.after))
+        .map((f) => (f === 'detail' ? { field: f } : { field: f, from: shown(f, r.before?.[f]), to: shown(f, r.after?.[f]) })),
+    })));
+  }));
 
   router.delete('/tasks/:id', canWrite, asyncHandler(async (req, res) => {
     await withTx(async (tx) => {

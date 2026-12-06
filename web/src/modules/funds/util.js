@@ -5,7 +5,15 @@ export const NAV_COMPUTE_ROLES = ['admin', 'operations', 'fund_manager'];
 export const NAV_PUBLISH_ROLES = ['admin', 'checker', 'fund_manager'];
 
 export const formatNav = (v) => formatQty(v, { minDecimals: 4, maxDecimals: 4 });
-export const formatUnits = (v) => formatQty(v, { minDecimals: 4, maxDecimals: 4 });
+/** Units to the fund's own number of decimals (4 unless the fund says otherwise). */
+export const formatUnits = (v, decimals = 4) => formatQty(v, { minDecimals: decimals, maxDecimals: decimals });
+
+/** '15:00:00' -> '15:00'. */
+export const shortTime = (v) => (v ? String(v).slice(0, 5) : '');
+/** True for a time of day typed as hours and minutes, like 14:30. */
+export const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v ?? '').trim());
+/** Whether an instruction received at `time` ('HH:MM') misses the fund's dealing cut-off (at the cut-off is in time). */
+export const afterCutoff = (fund, time) => Boolean(fund?.dealing_cutoff_time) && isTime(time) && `${String(time).trim()}:00` > String(fund.dealing_cutoff_time).padEnd(8, ':00').slice(0, 8);
 
 export const KIND_LABELS = {
   subscription: 'Subscription', redemption: 'Redemption', transfer_in: 'Transfer in', transfer_out: 'Transfer out', distribution_reinvest: 'Distribution reinvested',

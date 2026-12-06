@@ -11,9 +11,15 @@ import { ALERT_ROLES, kindIcon } from './Alerts.jsx';
 import { FREQUENCIES, KINDS, blankCondition, conditionDef, conditionsFor, describeCondition, describeSchedule, missingFields } from './sentence.js';
 import './alerts.css';
 
+const DELIVERY = [{ value: 'none', label: 'Do not e-mail' }, { value: 'immediate', label: 'Each alert at once' }, { value: 'digest', label: 'One summary a day' }];
+const ESCALATION_ROLES = [
+  { value: 'operations', label: 'Operations' }, { value: 'checker', label: 'Checker' }, { value: 'compliance', label: 'Compliance' }, { value: 'fund_manager', label: 'Fund manager' },
+  { value: 'relationship_manager', label: 'Relationship manager' }, { value: 'dealer', label: 'Dealer' }, { value: 'admin', label: 'Administrator' },
+];
+
 const NEW_RULE = {
   name: '', kind: 'portfolio', scope_kind: 'firm', scope_id: null, scope_label: FIRM_LABEL,
-  condition: blankCondition('position_weight_above'), frequency: 'daily', active: true, notify_email: '', keep_open: false,
+  condition: blankCondition('position_weight_above'), frequency: 'daily', active: true, notify_email: '', keep_open: false, delivery: 'none', cooldown_days: 0, escalate_after_days: '', escalate_to_role: '',
 };
 
 function ConditionField({ field, condition, onChange, error, securityLabel, onSecurityLabel }) {
@@ -63,7 +69,7 @@ export function AlertRuleForm() {
 
   const existing = useQuery({ queryKey: ['alerts', 'rule', id], queryFn: () => api.get(`/alert-rules/${id}`), enabled: !isNew });
   useEffect(() => {
-    if (existing.data) setV({ ...NEW_RULE, ...existing.data, notify_email: existing.data.notify_email || '' });
+    if (existing.data) setV({ ...NEW_RULE, ...existing.data, notify_email: existing.data.notify_email || '', delivery: existing.data.delivery || 'none', cooldown_days: existing.data.cooldown_days ?? 0, escalate_after_days: existing.data.escalate_after_days ?? '', escalate_to_role: existing.data.escalate_to_role || '' });
   }, [existing.data]);
 
   // A security chosen in an earlier session: fetch its name for the sentence.
@@ -74,6 +80,7 @@ export function AlertRuleForm() {
   const body = () => ({
     name: v.name.trim(), kind: v.kind, scope_kind: v.scope_kind, scope_id: v.scope_kind === 'firm' ? null : v.scope_id,
     condition: v.condition, frequency: v.frequency, active: v.active, notify_email: v.notify_email.trim() || null, keep_open: v.keep_open,
+    delivery: v.delivery, cooldown_days: Number(v.cooldown_days) || 0, escalate_after_days: v.escalate_to_role ? Number(v.escalate_after_days) || null : null, escalate_to_role: v.escalate_to_role || null,
   });
   const onError = (error) => {
     setErrors(fieldErrors(error));
@@ -208,7 +215,10 @@ export function AlertRuleForm() {
           <Field label="Check" error={errors.frequency}>
             <Select value={v.frequency} onChange={(frequency) => change({ frequency: frequency || 'daily' })} options={FREQUENCIES} />
           </Field>
-          <Field label="Email address" optional help="Stored with each alert. This system does not send email itself." error={errors.notify_email} span="full" className="alerts-form__email">
+          <Field label="Email" error={errors.delivery} help="Alerts are only ever e-mailed to a user of this system, and only those that user may see.">
+            <Select value={v.delivery} onChange={(delivery) => change({ delivery: delivery || 'none' })} options={DELIVERY} />
+          </Field>
+          <Field label="Email address" optional={v.delivery === 'none'} required={v.delivery !== 'none'} help={v.delivery === 'none' ? 'Stored with each alert. Nothing is sent.' : 'The address of an active user. Mail leaves only when a mail server is set up.'} error={errors.notify_email} span={2} className="alerts-form__email">
             <TextInput type="email" value={v.notify_email} onChange={(notify_email) => change({ notify_email })} />
           </Field>
           <Field span="full" className="alerts-form__flush">
@@ -217,6 +227,20 @@ export function AlertRuleForm() {
           <Field span="full" className="alerts-form__flush">
             <Checkbox checked={v.active} onChange={(active) => change({ active })} label="Active" description="An inactive rule is kept but never checked." />
           </Field>
+        </FormSection>
+
+        <FormSection title="Repeats and escalation" description="How often the same thing may be raised again, and who is told when nobody acknowledges an alert." columns={3}>
+          <Field label="Quiet period" help="Days before the same account or security is raised again. 0 raises it every time." error={errors.cooldown_days}>
+            <NumberInput value={String(v.cooldown_days ?? 0)} onChange={(cooldown_days) => change({ cooldown_days })} allowNegative={false} integer />
+          </Field>
+          <Field label="Escalate to" optional help="The role that is told when an alert stays unacknowledged." error={errors.escalate_to_role}>
+            <Select value={v.escalate_to_role} onChange={(escalate_to_role) => change({ escalate_to_role: escalate_to_role || '', escalate_after_days: escalate_to_role ? v.escalate_after_days || 2 : '' })} placeholder="Nobody" options={ESCALATION_ROLES} />
+          </Field>
+          {v.escalate_to_role ? (
+            <Field label="Escalate after" required help="Days an alert may wait without being acknowledged." error={errors.escalate_after_days}>
+              <NumberInput value={String(v.escalate_after_days ?? '')} onChange={(escalate_after_days) => change({ escalate_after_days })} allowNegative={false} integer />
+            </Field>
+          ) : null}
         </FormSection>
 
         {result ? (

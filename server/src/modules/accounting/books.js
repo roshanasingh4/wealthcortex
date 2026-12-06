@@ -5,8 +5,8 @@
 import { many } from '../../db.js';
 import { addDays, daysBetween } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
-import { isLongTerm } from '../transactions/engine.js';
-import { termThresholds } from '../transactions/service.js';
+import { holdingRule, termOf } from '../transactions/engine.js';
+import { HOLDING_COLS, termThresholds } from '../transactions/service.js';
 import { holdingsAsOf, valuePosition } from '../valuation/service.js';
 
 const f4 = (v) => D(v).toFixed(4);
@@ -190,10 +190,12 @@ export async function openLots(db, accountIds, asOf, { securityId = null } = {})
       where l.account_id = any($1) and l.open_date <= $2 and l.quantity_open - coalesce(c.quantity, 0) > 0
         and ($3::bigint is null or l.security_id = $3)
     ), px as (
-      select distinct on (p.security_id) p.security_id, p.close, p.date from price p
-      where p.date <= $2 and p.security_id in (select security_id from lot) order by p.security_id, p.date desc, p.id desc
+      -- Latest price per security held: one index probe each (price_lookup_idx), not a pass over the price table.
+      select h.security_id, p.close, p.date from (select distinct security_id from lot) h
+      cross join lateral (
+        select p.close, p.date from price p where p.security_id = h.security_id and p.date <= $2 order by p.date desc, p.id desc limit 1) p
     )
-    select lot.*, ${ACCOUNT_COLS}, ${SECURITY_COLS}, s.multiplier, st.family, coalesce(ss.equity_oriented, false) as equity_oriented,
+    select lot.*, ${ACCOUNT_COLS}, ${SECURITY_COLS}, s.multiplier, st.family, ${HOLDING_COLS},
       px.close as price, px.date as price_date
     from lot
     join account a on a.id = lot.account_id
@@ -204,11 +206,11 @@ export async function openLots(db, accountIds, asOf, { securityId = null } = {})
     order by lot.account_id, s.name, lot.security_id, lot.acquired_date, lot.open_date, lot.lot_id`, [accountIds, asOf, securityId]);
   const thresholds = await termThresholds(db);
   const totals = { cost: ZERO, market_value: ZERO, unrealized_gain: ZERO, short_term_gain: ZERO, long_term_gain: ZERO };
-  const rows = lots.map(({ multiplier, family, equity_oriented: equity, ...l }) => {
+  const rows = lots.map(({ multiplier, family, equity_oriented: equity, holding_period_class: holdingClass, listed, ...l }) => {
     const mult = ['future', 'option'].includes(family) && D(multiplier).gt(0) ? D(multiplier) : 1;
     const { market_value: mv, unrealized_gain: ug } = valuePosition(l.quantity, l.cost, l.price, mult);
     const holdingDays = daysBetween(l.acquired_date, asOf);
-    const term = isLongTerm(l.acquired_date, asOf, equity ? thresholds.equity : thresholds.other) ? 'long' : 'short';
+    const term = termOf(l.acquired_date, asOf, holdingRule({ equity_oriented: equity, holding_period_class: holdingClass, listed }, thresholds));
     totals.cost = totals.cost.plus(D(l.cost));
     totals.market_value = totals.market_value.plus(mv);
     totals.unrealized_gain = totals.unrealized_gain.plus(ug);
@@ -386,5 +388,91 @@ export async function expenses(db, accountIds, from, to) {
       col('taxes', 'Taxes', 'money'), col('total', 'Total', 'money'), col('narration', 'Narration')],
     rows,
     totals: { amount: f4(sumOf(rows, 'amount')), taxes: f4(sumOf(rows, 'taxes')), total: f4(sumOf(rows, 'total')), by_kind: byKind },
+  };
+}
+
+/**
+ * Trial balance with movements: for every ledger account its balance at the close of the day before `from`, the
+ * debits and credits posted in the period, and the balance at the close of `to`. Opening and closing balances are
+ * shown on the side they fall (debit or credit). Each of the three pairs of columns totals the same on both sides.
+ * @returns { columns, rows: [{ code, name, kind, opening_debit, opening_credit, debit, credit, closing_debit, closing_credit }], totals }
+ */
+export async function trialBalanceMovement(db, accountIds, from, to) {
+  const sums = await many(db, `
+    select la.code, la.name, la.kind,
+      coalesce(sum(le.debit - le.credit) filter (where le.date < $2), 0) as opening,
+      coalesce(sum(le.debit) filter (where le.date >= $2), 0) as debit,
+      coalesce(sum(le.credit) filter (where le.date >= $2), 0) as credit
+    from ledger_account la
+    left join ledger_entry le on le.ledger_account_id = la.id and le.account_id = any($1) and le.date <= $3
+    group by la.id, la.code, la.name, la.kind order by la.id`, [accountIds, from, to]);
+  const side = (net) => [f4(net.gt(0) ? net : 0), f4(net.lt(0) ? net.neg() : 0)];
+  const rows = sums.map((r) => {
+    const opening = D(r.opening);
+    const closing = opening.plus(D(r.debit)).minus(D(r.credit));
+    const [openingDebit, openingCredit] = side(opening);
+    const [closingDebit, closingCredit] = side(closing);
+    return { code: r.code, name: r.name, kind: r.kind, opening_debit: openingDebit, opening_credit: openingCredit, debit: f4(r.debit), credit: f4(r.credit), closing_debit: closingDebit, closing_credit: closingCredit };
+  }).filter((r) => ['opening_debit', 'opening_credit', 'debit', 'credit', 'closing_debit', 'closing_credit'].some((k) => !D(r[k]).isZero()));
+  const keys = ['opening_debit', 'opening_credit', 'debit', 'credit', 'closing_debit', 'closing_credit'];
+  const totals = Object.fromEntries(keys.map((k) => [k, f4(sumOf(rows, k))]));
+  totals.difference = f4(D(totals.closing_debit).minus(D(totals.closing_credit)));
+  return {
+    columns: [col('code', 'Code'), col('name', 'Ledger account'), col('opening_debit', 'Opening debit', 'money'), col('opening_credit', 'Opening credit', 'money'),
+      col('debit', 'Debits', 'money'), col('credit', 'Credits', 'money'), col('closing_debit', 'Closing debit', 'money'), col('closing_credit', 'Closing credit', 'money')],
+    rows,
+    totals,
+  };
+}
+
+/** Ledger accounts that can be asked for by code: [{ code, name, kind }]. */
+export const ledgerAccounts = (db) => many(db, 'select code, name, kind from ledger_account order by id');
+
+/**
+ * General ledger: every entry of the period per ledger account, with the balance after it.
+ * The balance runs in the account's natural direction (assets and expenses are debit balances, the rest credit),
+ * so a negative balance is one on the unusual side. Entries of a reversed transaction and of its reversal both
+ * appear, as they do in the ledger, and cancel.
+ * @param ledgerCode one ledger account code (BANK, INVESTMENTS, ...) or null for all of them
+ * @returns { columns, rows, groups, totals }
+ *   rows   { entry_id, txn_id, ledger_code, ledger_name, date, account_code, account_name, type_name, security_name, narration, debit, credit, balance }
+ *   groups one per ledger account with entries or a balance: { code, name, kind, opening, debit, credit, closing }
+ *   totals { debit, credit }
+ */
+export async function generalLedger(db, accountIds, ledgerCode, from, to) {
+  const heads = await many(db, `
+    select la.id, la.code, la.name, la.kind, coalesce(sum(le.debit - le.credit), 0) as opening
+    from ledger_account la
+    left join ledger_entry le on le.ledger_account_id = la.id and le.account_id = any($1) and le.date < $2
+    where ($3::text is null or la.code = $3)
+    group by la.id, la.code, la.name, la.kind order by la.id`, [accountIds, from, ledgerCode ?? null]);
+  const entries = await many(db, `
+    select le.id as entry_id, le.txn_id, la.code as ledger_code, la.name as ledger_name, le.date, le.account_id, ${ACCOUNT_COLS},
+      tt.name as type_name, s.name as security_name, coalesce(le.narration, t.narration) as narration, le.debit, le.credit
+    from ledger_entry le
+    join ledger_account la on la.id = le.ledger_account_id
+    join account a on a.id = le.account_id
+    left join txn t on t.id = le.txn_id
+    left join txn_type tt on tt.id = t.txn_type_id
+    left join security s on s.id = coalesce(le.security_id, t.security_id)
+    where le.account_id = any($1) and le.date between $2 and $3 and ($4::text is null or la.code = $4)
+    order by la.id, le.date, le.id`, [accountIds, from, to, ledgerCode ?? null]);
+  const sign = (kind) => (DEBIT_KINDS.includes(kind) ? 1 : -1);
+  const groups = new Map(heads.map((h) => [h.code, { code: h.code, name: h.name, kind: h.kind, opening: D(h.opening).times(sign(h.kind)), debit: ZERO, credit: ZERO, closing: D(h.opening).times(sign(h.kind)) }]));
+  const rows = entries.map((e) => {
+    const g = groups.get(e.ledger_code);
+    g.debit = g.debit.plus(D(e.debit));
+    g.credit = g.credit.plus(D(e.credit));
+    g.closing = g.closing.plus(D(e.debit).minus(D(e.credit)).times(sign(g.kind)));
+    return { ...e, debit: f4(e.debit), credit: f4(e.credit), balance: f4(g.closing) };
+  });
+  const list = [...groups.values()].filter((g) => !g.opening.isZero() || !g.debit.isZero() || !g.credit.isZero())
+    .map((g) => ({ ...g, opening: f4(g.opening), debit: f4(g.debit), credit: f4(g.credit), closing: f4(g.closing) }));
+  return {
+    columns: [col('date', 'Date', 'date'), col('account_code', 'Account'), col('type_name', 'Type'), col('security_name', 'Security'), col('narration', 'Narration'),
+      col('debit', 'Debit', 'money'), col('credit', 'Credit', 'money'), col('balance', 'Balance', 'money')],
+    rows,
+    groups: list,
+    totals: { debit: f4(sumOf(rows, 'debit')), credit: f4(sumOf(rows, 'credit')) },
   };
 }

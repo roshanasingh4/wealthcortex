@@ -10,6 +10,8 @@ import { settleAccruals } from '../processing/accruals.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
 import { lotsAsOf, securityInfo } from './lots.js';
 import { getParam } from '../../lib/params.js';
+import { addDays } from '../../lib/dates.js';
+import { recordIdentifierChange } from '../securities/resources.js';
 import { holdingDate, KIND_LABELS, planCorporateAction, postingDate } from './plan.js';
 
 const RATIO_KINDS = ['bonus', 'split', 'merger', 'demerger', 'rights'];
@@ -17,6 +19,8 @@ const RATE_KINDS = ['dividend', 'fund_dividend', 'capital_reduction', 'cost_redu
 const FRACTION_KINDS = ['bonus', 'split', 'merger', 'demerger'];
 const DIVIDEND_KINDS = ['dividend', 'fund_dividend'];
 const INTEREST_KINDS = ['coupon', 'redemption'];
+/** Kinds that pay income from which tax can be deducted. */
+const TDS_KINDS = ['dividend', 'fund_dividend', 'coupon'];
 const FAMILIES = {
   dividend: ['equity', 'fund', 'other'],
   fund_dividend: ['fund'],
@@ -115,6 +119,12 @@ export async function validateCorporateAction(db, data, { existing = null } = {}
   }
   if (FRACTION_KINDS.includes(v.kind) && v.fraction_handling === 'cash') needPositive('fraction_rate');
   if (has(v.tds_rate) && (D(v.tds_rate).lt(0) || D(v.tds_rate).gt(100))) errors.push({ path: 'tds_rate', message: 'Must be between 0 and 100' });
+  if (has(v.tds_rate_non_resident) && (D(v.tds_rate_non_resident).lt(0) || D(v.tds_rate_non_resident).gt(100))) errors.push({ path: 'tds_rate_non_resident', message: 'Must be between 0 and 100' });
+  if (has(v.tds_threshold) && D(v.tds_threshold).lt(0)) errors.push({ path: 'tds_threshold', message: 'Cannot be negative' });
+  for (const field of ['tds_rate_non_resident', 'tds_threshold']) {
+    if (has(v[field]) && !TDS_KINDS.includes(v.kind)) errors.push({ path: field, message: `Does not apply to a ${String(KIND_LABELS[v.kind] ?? 'corporate action').toLowerCase()}` });
+  }
+  if (has(v.tds_threshold) && D(v.tds_threshold).gt(0) && !positive(v.tds_rate)) errors.push({ path: 'tds_rate', message: 'Give the rate that applies above the threshold' });
   if (v.kind === 'fund_dividend' && (v.payout_option ?? security?.fund_option) === 'reinvest') needPositive('reinvest_price');
   if (v.kind === 'redemption' && has(v.redemption_pct) && (!D(v.redemption_pct).gt(0) || D(v.redemption_pct).gt(100))) {
     errors.push({ path: 'redemption_pct', message: 'Must be more than 0 and at most 100' });
@@ -153,7 +163,7 @@ export async function entitlements(db, caId, { accountIds = null } = {}) {
     const ctx = await context(db, ca);
     const lots = await lotsAsOf(db, ca.security_id, out.holding_date, accountIds);
     const ids = [...lots.keys()];
-    const accounts = new Map((await many(db, 'select id, code, name, status from account where id = any($1)', [ids])).map((a) => [a.id, a]));
+    const accounts = new Map((await many(db, 'select id, code, name, status, residency from account where id = any($1)', [ids])).map((a) => [a.id, a]));
     const applications = new Map((await many(db, 'select * from corporate_action_application where corporate_action_id = $1', [ca.id])).map((a) => [a.account_id, a]));
     const accrued = await accruedByAccount(db, ca, ids);
     for (const [accountId, accountLots] of lots) {
@@ -166,7 +176,7 @@ export async function entitlements(db, caId, { accountIds = null } = {}) {
         application_status: app?.status ?? null, error: app?.status === 'failed' ? app.error : null,
       };
       try {
-        const plan = planCorporateAction(ca, accountLots, { ...ctx, accrued: accrued.get(accountId) ?? '0' });
+        const plan = planCorporateAction(ca, accountLots, { ...ctx, account, accrued: accrued.get(accountId) ?? '0' });
         Object.assign(row, {
           entitled_quantity: plan.entitled_quantity, cash: plan.cash, tds: plan.tds, net_cash: plan.net_cash, fraction: plan.fraction,
           fraction_cash: plan.fraction_cash, transactions: plan.steps.length,
@@ -215,6 +225,9 @@ async function applyNameChange(ca, user) {
     await tx.query(`update security set ${keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')}, updated_at = now(), updated_by = $${keys.length + 2} where id = $1`,
       [security.id, ...keys.map((k) => changes[k]), user?.id ?? null]);
     await audit(tx, user, 'security', security.id, 'corporate_action_name_change', previous, changes);
+    // The old code, ISIN and name stay findable; they were last in use the day before the change took effect.
+    const effective = postingDate(locked);
+    await recordIdentifierChange(tx, security.id, previous, changes, { user, note: `corporate action ${ca.id}`, ...(effective ? { validUntil: addDays(effective, -1) } : {}) });
     await audit(tx, user, 'corporate_action', ca.id, 'apply', { status: 'approved' }, { status: 'applied', changes });
     return one(tx, `update corporate_action set status = 'applied', applied_at = now(), applied_by = $2, result = $3, updated_at = now() where id = $1 returning *`,
       [ca.id, user?.id ?? null, JSON.stringify({ previous, changes })]);
@@ -235,7 +248,8 @@ async function applyOne(tx, caId, accountId, user) {
   const lots = (await lotsAsOf(tx, ca.security_id, holdingDate(ca), [accountId])).get(accountId) ?? [];
   const ctx = await context(tx, ca);
   const accrued = (await accruedByAccount(tx, ca, [accountId])).get(accountId) ?? '0';
-  const plan = planCorporateAction(ca, lots, { ...ctx, accrued });
+  const account = await one(tx, 'select id, residency from account where id = $1', [accountId]);
+  const plan = planCorporateAction(ca, lots, { ...ctx, account, accrued });
   const txns = [];
   for (const { role, ...input } of plan.steps) {
     const { txn } = await postTransaction(tx, { ...input, account_id: accountId }, user);
@@ -345,6 +359,7 @@ export async function reverseCorporateAction(db, caId, user, reason) {
         await tx.query(`update security set ${keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')}, updated_at = now(), updated_by = $${keys.length + 2} where id = $1`,
           [ca.security_id, ...keys.map((k) => previous[k]), user?.id ?? null]);
         await audit(tx, user, 'security', ca.security_id, 'corporate_action_name_change_reversed', locked.result?.changes ?? null, previous);
+        await tx.query('delete from security_identifier_history where security_id = $1 and note = $2', [ca.security_id, `corporate action ${ca.id}`]);
       }
       await tx.query("update corporate_action set status = 'reversed', reversed_at = now(), reversed_by = $2, reversal_reason = $3, updated_at = now() where id = $1", [ca.id, user?.id ?? null, reason.trim()]);
       await audit(tx, user, 'corporate_action', ca.id, 'reverse', { status: 'applied' }, { status: 'reversed', reason: reason.trim() });

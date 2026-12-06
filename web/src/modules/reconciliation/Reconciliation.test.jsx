@@ -105,6 +105,27 @@ describe('Reconciliation', () => {
     expect(within(screen.getByText('bank.csv').closest('tr')).getByText('None open')).toBeInTheDocument();
   });
 
+  it('shows open breaks by age above the runs, and nothing when none is open', async () => {
+    mockFetch({
+      'GET /api/recon/runs': { rows: [run({ signed_off_at: '2025-04-02T10:00:00Z', open_count: 0 })], total: 1, page: 1, pageSize: 50 },
+      'GET /api/recon/ageing': {
+        buckets: [{ key: 'd0_1', label: '0 to 1 days' }, { key: 'd2_3', label: '2 to 3 days' }, { key: 'd4_7', label: '4 to 7 days' }, { key: 'd8_30', label: '8 to 30 days' }, { key: 'd31', label: 'Over 30 days' }],
+        rows: [{ kind: 'holdings', total: 3, oldest_days: 12, unassigned: 1, d0_1: 1, d2_3: 0, d4_7: 0, d8_30: 2, d31: 0 }], total: 3,
+      },
+    });
+    const view = show('/reconciliation');
+    const ageing = await screen.findByRole('table', { name: 'Open breaks by age' });
+    const line = within(ageing).getByText('Holdings against custodian').closest('tr');
+    expect(Array.from(line.querySelectorAll('td')).map((td) => td.textContent)).toEqual(['Holdings against custodian', '1', '—', '—', '2', '—', '3', '1', '12 days']);
+    expect(screen.getByText(/^3 open breaks, counted from the day each was first seen/)).toBeInTheDocument();
+    expect(within(screen.getByRole('table', { name: 'Reconciliation runs' })).getByText('Signed off')).toBeInTheDocument();
+    view.unmount();
+    mockFetch({ 'GET /api/recon/runs': { rows: [], total: 0, page: 1, pageSize: 50 }, 'GET /api/recon/ageing': { buckets: [], rows: [], total: 0 } });
+    show('/reconciliation');
+    expect(await screen.findByText('No reconciliations have been run yet')).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Open breaks by age' })).not.toBeInTheDocument();
+  });
+
   it('lets a viewer read the runs but not start one', async () => {
     mockFetch({ 'GET /api/recon/runs': { rows: [run()], total: 1, page: 1, pageSize: 50 } });
     show('/reconciliation', viewer);
@@ -165,12 +186,14 @@ describe('ReconRun', () => {
     expect(within(dialog).getByRole('heading', { name: 'Mark 2 breaks resolved' })).toBeInTheDocument();
     expect(dialog).toHaveTextContent('Resolved means the difference has been corrected');
     const confirm = within(dialog).getByRole('button', { name: 'Mark resolved' });
-    expect(confirm).toBeDisabled(); // a note is required
+    expect(confirm).toBeDisabled(); // a note and a reason are required
     await userEvent.type(within(dialog).getByLabelText(/Note/), 'Custodian confirmed by email');
+    expect(confirm).toBeDisabled();
+    await userEvent.selectOptions(within(dialog).getByLabelText(/^Reason/), 'timing');
     await userEvent.click(confirm);
 
     expect(await screen.findByText('2 breaks marked resolved')).toBeInTheDocument();
-    expect(posted).toEqual([{ ids: [51, 52], status: 'resolved', note: 'Custodian confirmed by email' }]);
+    expect(posted).toEqual([{ ids: [51, 52], status: 'resolved', note: 'Custodian confirmed by email', reason_code: 'timing' }]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await vi.waitFor(() => expect(within(list).getAllByText('Resolved')).toHaveLength(2));
     expect(within(list).getAllByText('Custodian confirmed by email')).toHaveLength(2);
@@ -192,6 +215,7 @@ describe('ReconRun', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'Mark 1 break explained' })).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/Note/), 'In transit');
+    await userEvent.selectOptions(within(dialog).getByLabelText(/^Reason/), 'timing');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark explained' }));
     expect(await within(dialog).findByText('Reconciliation break not found')).toBeInTheDocument();
   });
@@ -209,14 +233,15 @@ describe('ReconRun', () => {
     const list = await screen.findByRole('table', { name: 'Reconciliation breaks' });
     await within(list).findByText('GAMMA');
     await userEvent.click(within(list).getByRole('button', { name: 'Actions for break on RECA GAMMA' }));
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Mark explained', 'Mark resolved']); // it is open already
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Comments', 'Assign', 'Create task', 'Mark explained', 'Mark resolved']); // it is open already, so no Reopen
     await userEvent.click(screen.getByRole('menuitem', { name: 'Mark explained' }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'Mark 1 break explained' })).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/Note/), 'Trade settles tomorrow');
+    await userEvent.selectOptions(within(dialog).getByLabelText(/^Reason/), 'timing');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark explained' }));
     expect(await screen.findByText('1 break marked explained')).toBeInTheDocument();
-    expect(posted).toEqual([{ ids: [52], status: 'explained', note: 'Trade settles tomorrow' }]);
+    expect(posted).toEqual([{ ids: [52], status: 'explained', note: 'Trade settles tomorrow', reason_code: 'timing' }]);
   });
 
   it('gives a viewer the breaks and the export, but no way to mark or rerun', async () => {
@@ -224,8 +249,115 @@ describe('ReconRun', () => {
     show('/reconciliation/5', viewer);
     expect(await screen.findByText('GAMMA')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Export breaks' })).toBeEnabled();
-    for (const name of ['Mark explained', 'Mark resolved', 'Reopen', 'Run again', /^Actions for break/]) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    for (const name of ['Mark explained', 'Mark resolved', 'Reopen', 'Run again', 'Sign off', 'Assign']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Select row 1')).not.toBeInTheDocument();
+    // The row menu is there for the comments, and offers nothing else.
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for break on RECA GAMMA' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Comments']);
+  });
+
+  it('shows the age, the assignee and the reason of each break, and filters to the breaks assigned to me', async () => {
+    const aged = [
+      brk(51, { age_days: 12, first_seen_on: '2025-03-20', assigned_to: 9, assigned_to_name: 'Second operator', comment_count: 2 }),
+      brk(52, { security_code: 'GAMMA', age_days: 0, first_seen_on: '2025-03-31', status: 'explained', note: 'Settles tomorrow', reason_code: 'timing' }),
+    ];
+    const fetchMock = mockFetch({ 'GET /api/recon/runs/5': run(), 'GET /api/recon/breaks': page(aged) });
+    show('/reconciliation/5');
+    const list = await screen.findByRole('table', { name: 'Reconciliation breaks' });
+    const first = (await within(list).findByText('BETA')).closest('tr');
+    expect(within(first).getByText('12 days')).toBeInTheDocument();
+    expect(within(first).getByText('Second operator')).toBeInTheDocument();
+    expect(within(first).getByRole('button', { name: '2 comments' })).toBeInTheDocument();
+    const second = within(list).getByText('GAMMA').closest('tr');
+    expect(within(second).getByText('Today')).toBeInTheDocument();
+    expect(within(second).getByText('Timing: clears on settlement. Settles tomorrow')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by assignee' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'To me' }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('mine=1'))).toBe(true));
+  });
+
+  it('reads and adds to the comment thread of a break', async () => {
+    let thread = [{ id: 1, body: 'Asked the custodian about 5 units.', created_by_name: 'Second operator', created_at: '2025-04-01T09:00:00Z' }];
+    const posted = [];
+    mockFetch({
+      'GET /api/recon/runs/5': run(), 'GET /api/recon/breaks': page([brk(51, { comment_count: 1, first_seen_on: '2025-03-31' })]),
+      'GET /api/recon/breaks/51/comments': () => thread,
+      'POST /api/recon/breaks/51/comments': (url, init) => {
+        const body = JSON.parse(init.body);
+        posted.push(body);
+        thread = [...thread, { id: 2, body: body.body, created_by_name: 'Test operator', created_at: '2025-04-02T09:00:00Z' }];
+        return [201, thread[1]];
+      },
+    });
+    show('/reconciliation/5');
+    await userEvent.click(await screen.findByRole('button', { name: '1 comment' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Comments on RECA BETA' })).toBeInTheDocument();
+    expect(await within(dialog).findByText('Asked the custodian about 5 units.')).toBeInTheDocument();
+    const add = within(dialog).getByRole('button', { name: 'Add comment' });
+    expect(add).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText('New comment'), 'They will correct it tomorrow.');
+    await userEvent.click(add);
+    expect(await within(dialog).findByText('They will correct it tomorrow.')).toBeInTheDocument();
+    expect(posted).toEqual([{ body: 'They will correct it tomorrow.' }]);
+    expect(within(dialog).getByLabelText('New comment')).toHaveValue('');
+  });
+
+  it('signs a run off only when nothing is open and somebody else ran it, then locks it until the sign-off is taken back', async () => {
+    let current = run({ open_count: 2, created_by: 3, last_run_by: 3 });
+    const posted = [];
+    mockFetch({
+      'GET /api/recon/runs/5': () => current,
+      'GET /api/recon/breaks': page([brk(51, { status: 'explained', note: 'Settles tomorrow' })]),
+      'POST /api/recon/runs/5/sign-off': (url, init) => {
+        posted.push(['sign-off', JSON.parse(init.body)]);
+        current = run({ open_count: 0, created_by: 3, last_run_by: 3, signed_off_at: '2025-04-02T10:00:00Z', signed_off_by: 7, signed_off_by_name: 'Test operator', sign_off_note: 'Day closed' });
+        return current;
+      },
+      'POST /api/recon/runs/5/reopen': (url, init) => {
+        posted.push(['reopen', JSON.parse(init.body)]);
+        current = run({ open_count: 0, created_by: 3, last_run_by: 3 });
+        return current;
+      },
+    });
+    const view = show('/reconciliation/5');
+    const blocked = await screen.findByRole('button', { name: 'Sign off' });
+    expect(blocked).toHaveAttribute('aria-disabled', 'true');
+    expect(blocked).toHaveAttribute('aria-description', 'Explain or resolve every open break first.');
+    view.unmount();
+
+    // The person who ran it cannot sign it off (test operator is user 7).
+    current = run({ open_count: 0, created_by: 7, last_run_by: 7 });
+    const own = show('/reconciliation/5');
+    expect(await screen.findByRole('button', { name: 'Sign off' })).toHaveAttribute('aria-description', 'Someone other than the person who ran it signs it off.');
+    own.unmount();
+
+    current = run({ open_count: 0, created_by: 3, last_run_by: 3 });
+    show('/reconciliation/5');
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign off' }));
+    let dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Signing off confirms that every break has been explained or resolved.');
+    await userEvent.type(within(dialog).getByLabelText(/^Note/), 'Day closed');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Sign off' }));
+    expect(await screen.findByText('Reconciliation signed off')).toBeInTheDocument();
+    expect(await screen.findByText(/^Signed off by Test operator on/)).toBeInTheDocument();
+    expect(posted[0]).toEqual(['sign-off', { note: 'Day closed' }]);
+    // Locked: no rerun, no selection, and the row menu no longer changes the status.
+    expect(screen.queryByRole('button', { name: 'Run again' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Select row 1')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for break on RECA BETA' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Comments', 'Assign', 'Create task']);
+    await userEvent.keyboard('{Escape}');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Take back sign-off' }));
+    dialog = screen.getByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Take back sign-off' });
+    expect(confirm).toBeDisabled(); // a reason is required
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'Corrected file received');
+    await userEvent.click(confirm);
+    expect(await screen.findByText('Sign-off taken back')).toBeInTheDocument();
+    expect(posted[1]).toEqual(['reopen', { reason: 'Corrected file received' }]);
+    expect(await screen.findByRole('button', { name: 'Run again' })).toBeInTheDocument();
   });
 
   it('shows money for a cash run and no security column', async () => {

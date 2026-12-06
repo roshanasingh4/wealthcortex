@@ -56,7 +56,8 @@ function bothPerformance(input, msg = 'performance fee') {
   if (ref.hwm_after === null) expect(prod.hwm_after, `${msg}: mark afterwards`).toBeNull();
   else {
     expect(prod.hwm_after, `${msg}: mark afterwards`).toEqual({
-      value_per_unit: ref.hwm_after.value_per_unit.toFixed(10), fees_charged: ref.hwm_after.fees_charged.toFixed(4), moved: ref.hwm_after.moved,
+      value_per_unit: ref.hwm_after.value_per_unit.toFixed(10), fees_charged: ref.hwm_after.fees_charged.toFixed(4),
+      fees_charged_per_unit: ref.hwm_after.fees_charged_per_unit.toFixed(10), moved: ref.hwm_after.moved,
     });
   }
   return prod;
@@ -187,13 +188,13 @@ describe('worked examples: performance fee (standard hurdle / high-water-mark co
     const res = bothPerformance(base());
     expect(res.subtotal).toBe('40000.00');
     // fee 40,000 + 18% tax 7,200 leaves the account: (1,200,000 - 47,200) / 10,000 units = 115.28
-    expect(res.hwm_after).toEqual({ value_per_unit: '115.2800000000', fees_charged: '0.0000', moved: true });
+    expect(res.hwm_after).toEqual({ value_per_unit: '115.2800000000', fees_charged: '0.0000', fees_charged_per_unit: '0.0000000000', moved: true });
   });
 
   it('below the mark nothing is charged and the mark stays (a drawdown has to be recovered first)', () => {
     const res = bothPerformance(base({ opening_unit_value: 105, closing_unit_value: 114, closing_value: 1140000, hwm: { value_per_unit: '115.28', fees_charged: 0 } }));
     expect(res.subtotal).toBe('0.00');
-    expect(res.hwm_after).toEqual({ value_per_unit: '115.2800000000', fees_charged: '0.0000', moved: false });
+    expect(res.hwm_after).toEqual({ value_per_unit: '115.2800000000', fees_charged: '0.0000', fees_charged_per_unit: '0.0000000000', moved: false });
     // back above it: 20% x (120 - 115.28) x 10,000 = 9,440
     expect(bothPerformance(base({ opening_unit_value: 114, hwm: { value_per_unit: '115.28', fees_charged: 0 } })).subtotal).toBe('9440.00');
   });
@@ -220,11 +221,67 @@ describe('worked examples: performance fee (standard hurdle / high-water-mark co
     expect(bothPerformance(base({ terms: terms({ hurdle_type: 'benchmark' }), benchmark_return: '0.12' })).subtotal).toBe('16000.00');
   });
 
-  it("mark that never resets: the fee on the whole gain less what was already charged against the mark", () => {
-    // 40,000 on the whole gain, 30,000 already charged -> 10,000; the running total becomes 40,000 and the mark stays 100.
-    const res = bothPerformance(base({ terms: terms({ hwm_reset: 'never' }), hwm: { value_per_unit: 100, fees_charged: 30000 } }));
+  it("mark that never resets: the fee on the whole gain less what was already charged against the mark, per unit", () => {
+    // 4 a unit on the whole gain (20% x 20), 3 a unit already charged -> 1 x 10,000 units = 10,000;
+    // the running total becomes 40,000, 4 a unit is now charged and the mark stays 100.
+    const res = bothPerformance(base({ terms: terms({ hwm_reset: 'never' }), hwm: { value_per_unit: 100, fees_charged: 30000, fees_charged_per_unit: 3 } }));
     expect(res.subtotal).toBe('10000.00');
-    expect(res.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '40000.0000', moved: false });
+    expect(res.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '40000.0000', fees_charged_per_unit: '4.0000000000', moved: false });
+  });
+
+  describe('mark that never resets, with deposits and withdrawals (regressions)', () => {
+    // Year 1: 10,000 units, 100 -> 120, fee 20% x 20 x 10,000 = 40,000, that is 4 a unit charged against the mark of 100.
+    const never = (o = {}) => base({ terms: terms({ hwm_reset: 'never' }), hwm: { value_per_unit: 100, fees_charged: 40000, fees_charged_per_unit: 4 }, opening_unit_value: 120, ...o });
+
+    it('a deposit does not make the fee already charged fall due again', () => {
+      // A deposit at 120 doubles the units to 20,000 (value 2,400,000). No gain since.
+      // Fee on the whole gain 4 a unit, 4 a unit already charged -> nothing.
+      // (Tracked as an amount this charged 20% x 20 x 20,000 - 40,000 = 40,000 a second time.)
+      const flat = bothPerformance(never({ closing_unit_value: 120, closing_value: 2400000 }));
+      expect(flat.subtotal).toBe('0.00');
+      expect(flat.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '40000.0000', fees_charged_per_unit: '4.0000000000', moved: false });
+      // Then 120 -> 126 on the 20,000 units: 20% x 26 = 5.2 a unit, less 4 = 1.2 x 20,000 = 24,000 (20% of the 120,000 gained).
+      const up = bothPerformance(never({ closing_unit_value: 126, closing_value: 2520000 }));
+      expect(up.subtotal).toBe('24000.00');
+      expect(up.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '64000.0000', fees_charged_per_unit: '5.2000000000', moved: false });
+    });
+
+    it('a withdrawal takes its share of the fees paid with it', () => {
+      // Half the units were withdrawn after the charge: 5,000 left. 120 -> 126: (5.2 - 4) x 5,000 = 6,000, 20% of the 30,000 gained.
+      // (Tracked as an amount: 5.2 x 5,000 = 26,000 less 40,000 -> nothing, and nothing until 140.)
+      expect(bothPerformance(never({ closing_unit_value: 126, closing_value: 630000 })).subtotal).toBe('6000.00');
+    });
+
+    it('a crystallized fee is only the part not charged before, and is not carried to the units that stay', () => {
+      // 240,000 withdrawn at 120 = 2,000 units: 4 a unit accrued, 4 already charged -> no line (it was 8,000 again).
+      // 250,000 withdrawn at 125 = 2,000 units: (20% x 25 - 4) x 2,000 = 2,000.
+      // Period end, 8,000 units at 126: (5.2 - 4) x 8,000 = 9,600. Total 11,600.
+      const res = bothPerformance(never({
+        closing_unit_value: 126, closing_value: 1008000,
+        withdrawals: [{ date: '2025-06-30', amount: 240000, unit_value: 120 }, { date: '2025-09-30', amount: 250000, unit_value: 125 }],
+      }));
+      expect(res.lines.map((l) => l.amount)).toEqual(['2000.00', '9600.00']);
+      expect(res.lines[0].detail.already_charged_against_mark).toBe('8000.00');
+      // The units that stay have 5.2 a unit charged; the 2,000 crystallized belong to units that left.
+      expect(res.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '51600.0000', fees_charged_per_unit: '5.2000000000', moved: false });
+    });
+
+    it('a mark that moves is not affected: the per-unit figure is not used', () => {
+      const res = bothPerformance(base({ hwm: { value_per_unit: 100, fees_charged: 40000, fees_charged_per_unit: 4 } }));
+      expect(res.subtotal).toBe('40000.00');
+    });
+  });
+
+  it('fees pending on the same invoice that take up the whole closing value: no fee and no broken figures', () => {
+    for (const pending of [1200000, 1500000]) {
+      const res = bothPerformance(base({ pending_deduction: pending }));
+      expect(res.subtotal).toBe('0.00');
+      expect(res.lines).toEqual([]);
+      expect(JSON.stringify(res)).not.toMatch(/NaN|Infinity/);
+      expect(res.detail).toMatchObject({ units: '0.000000', value_charged_on: (1200000 - pending).toFixed(4), excess_value: '0.0000' });
+      expect(res.notes.join(' ')).toMatch(/take up the whole closing value/);
+      expect(res.hwm_after).toEqual({ value_per_unit: '100.0000000000', fees_charged: '0.0000', fees_charged_per_unit: '0.0000000000', moved: false });
+    }
   });
 
   it('crystallization on a withdrawal, hurdle pro-rated to that day', () => {
@@ -527,7 +584,7 @@ function randomPerformance(r) {
   for (let i = r.int(0, 3); i > 0; i -= 1) {
     withdrawals.push({ date: shiftDate(from, r.int(-5, 370)), amount: r.decimal(1000, 3000000, 2), unit_value: q(openUnit).mul(r.decimal(0.9, 1.5, 4)).toFixed(6) });
   }
-  return {
+  const input = {
     terms: terms({
       hurdle_type: r.pick(['none', 'fixed', 'benchmark']), hurdle_rate_pct: r.decimal(0, 15, 2), high_water_mark: hwmOn, hwm_reset: r.pick(['on_charge', 'never']),
       catch_up: r.chance(0.4), before_expenses: r.chance(0.3), partial_withdrawal: r.pick(['crystallize_proportionally', 'none']),
@@ -537,10 +594,13 @@ function randomPerformance(r) {
     slab_mode: r.pick(['stepped', 'flat']), day_basis: r.pick(['365', 'actual']), tax_rate_pct: r.pick(['18', '0', '12.5']),
     period_from: from, period_to: to, inception_date: inception,
     opening_unit_value: openUnit, closing_unit_value: closeUnit, closing_value: r.chance(0.03) ? '0' : r.decimal(10000, 90000000, 2),
-    hwm: hwmOn && r.chance(0.1) ? null : { value_per_unit: r.chance(0.3) ? '100' : q(openUnit).mul(r.decimal(0.85, 1.3, 4)).toFixed(10), fees_charged: r.chance(0.5) ? '0' : r.decimal(0, 400000, 4) },
+    hwm: hwmOn && r.chance(0.1) ? null : { value_per_unit: r.chance(0.3) ? '100' : q(openUnit).mul(r.decimal(0.85, 1.3, 4)).toFixed(10), fees_charged: r.chance(0.5) ? '0' : r.decimal(0, 400000, 4), fees_charged_per_unit: r.chance(0.4) ? '0' : r.decimal(0, 12, 6) },
     benchmark_return: r.chance(0.1) ? null : r.decimal(-0.2, 0.35, 6),
-    withdrawals, pending_deduction: r.chance(0.5) ? '0' : r.decimal(0, 60000, 2),
+    withdrawals, pending_deduction: r.chance(0.5) ? '0' : (r.chance(0.04) ? 'all' : r.decimal(0, 60000, 2)),
   };
+  // now and then the other fees of the invoice take up the whole closing value
+  if (input.pending_deduction === 'all') input.pending_deduction = input.closing_value;
+  return input;
 }
 
 describe(`differential: performance fee (${N} scenarios each, identical amounts and marks)`, () => {

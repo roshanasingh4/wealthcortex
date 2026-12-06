@@ -67,6 +67,8 @@ export function fieldsFor(type, { familyId, securityFamily } = {}) {
     grossIsAmount: movesCash && !movesQty,
     brokerage: trade,
     taxes: movesCash,
+    // Transaction tax, stamp duty and GST exist only on purchases and sales.
+    tax_parts: trade,
     other_charges: movesCash,
     accrued_interest: trade && ['BUY', 'SELL'].includes(type.code) && debtContext,
     broker: trade || type.family === 'derivative',

@@ -17,10 +17,16 @@ export function workingOf(line) {
     const basis = { average_daily: 'Average daily value', period_end: 'Value at the period end', period_start: 'Value at the period start', average_month_end: 'Average month-end value' }[d.valuation_basis] || 'Value';
     out.push(`${basis}: ${formatMoney(line.basis_amount)}`);
     for (const t of d.tranches ?? []) out.push(`${d.slab_mode === 'flat' ? 'Whole value in slab' : 'Slab'} ${range(t)}: ${formatMoney(t.portion)} at ${trimNumber(t.rate_pct)}% = ${formatMoney(t.annual_fee)} a year`);
+    if (d.family) out.unshift(`Family assets on this template: ${formatMoney(d.family.basis)} across ${d.family.accounts} account${d.family.accounts === 1 ? '' : 's'}; this account is ${trimNumber(d.family.share_pct)}% of it and pays that share of the fee on the whole`);
+    if (d.holiday_days) out.push(`Fee holiday: ${d.holiday_days} of the ${d.period_days} days are not charged`);
     out.push(`${formatMoney(d.annual_fee)} a year x ${line.days} days / ${d.day_basis === 'actual' ? 'actual days in the year' : '365'} = ${formatMoney(line.amount)}`);
+    if (d.family && !isZero(d.family.rounding_adjustment)) out.push(`Includes ${formatMoney(d.family.rounding_adjustment)} so that the family's fees add up to the fee on the whole`);
   } else if (d.kind === 'minimum') {
     out.push(`Minimum ${formatMoney(d.min_annual)} a year for ${line.days} days = ${formatMoney(d.minimum_for_period)}`);
     out.push(`Less the fee from the slabs ${formatMoney(d.slab_fee)} = ${formatMoney(line.amount)}`);
+  } else if (d.kind === 'cap') {
+    out.push(`Maximum ${formatMoney(d.max_annual)} a year for ${line.days} days = ${formatMoney(d.maximum_for_period)}`);
+    out.push(`The fee from the slabs is ${formatMoney(d.slab_fee)}, so it is reduced by ${formatMoney(String(line.amount).replace(/^-/, ''))}`);
   } else if (d.kind === 'fixed') {
     out.push(`${formatMoney(d.fixed_annual)} a year for ${line.days} days = ${formatMoney(line.amount)}`);
   } else if (d.kind === 'performance') {

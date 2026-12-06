@@ -261,6 +261,35 @@ describe('BatchDetail', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument(); // nothing else to do while it waits
   });
 
+  it('shows the approver the rows in the way when approving the delete fails, as the one-step delete does', async () => {
+    const request = {
+      id: 71, kind: 'import_batch_delete', kind_label: 'Delete a posted import batch', target_table: 'import_batch', target_id: 7, target_label: 'Transactions: trades.csv (batch 7)',
+      summary: 'Undo the 2 rows this batch posted', reason: 'Loaded twice', status: 'pending', requested_by: 7, requested_by_name: 'Test operator', requested_at: new Date().toISOString(),
+      can_decide: true, can_withdraw: false,
+    };
+    let waiting = [request];
+    mockFetch({
+      'GET /api/imports/batches/7': batch({ status: 'posted', valid_rows: 0, posted_rows: 2 }), 'GET /api/imports/batches/7/rows': page(rows),
+      'GET /api/action-requests': () => ({ rows: waiting, total: waiting.length }),
+      'POST /api/action-requests/71/approve': () => {
+        waiting = [];
+        return [422, { error: {
+          code: 'business_rule', message: 'This can no longer be done: This batch cannot be deleted because row 2 could not be undone. Nothing was changed. The request was closed as out of date; ask again if it is still needed.',
+          details: [{ path: 'row 2', message: 'A later sale uses the units this purchase bought', row_no: 2 }],
+        } }];
+      },
+    });
+    show(checker);
+    const waitingBanner = (await screen.findByText('Waiting for approval: delete a posted import batch')).closest('.wc-banner');
+    await userEvent.click(within(waitingBanner).getByRole('button', { name: 'Approve' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Approve this request?' })).getByRole('button', { name: 'Approve and do it' }));
+    const refusal = (await screen.findByText(/This batch cannot be deleted because row 2 could not be undone/)).closest('.wc-banner');
+    expect(refusal).toHaveAttribute('role', 'alert');
+    expect(within(refusal).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Row 2: A later sale uses the units this purchase bought']);
+    // The request was closed by the server, so its banner goes; the rows stay.
+    expect(screen.queryByText('Waiting for approval: delete a posted import batch')).not.toBeInTheDocument();
+  });
+
   it('deletes at once when the firm has switched the second approver off, and lists the rows in the way when the server refuses', async () => {
     mockFetch({
       'GET /api/imports/batches/7': batch({ status: 'posted', valid_rows: 0, posted_rows: 2 }), 'GET /api/imports/batches/7/rows': page(rows),

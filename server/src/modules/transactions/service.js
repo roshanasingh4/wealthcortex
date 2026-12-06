@@ -4,13 +4,17 @@
 import { many, one, pool } from '../../db.js';
 import { conflict, fromPgError, HttpError, notFound, rule } from '../../http.js';
 import { audit } from '../../lib/audit.js';
-import { isDate } from '../../lib/dates.js';
+import { randomUUID } from 'node:crypto';
+import { addDays, isDate, isWeekend } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
 import {
-  ACQUIRED_DATE_TYPES, allowedSecurityFamilies, applyTxn, canOverrideTreatment, computeAmounts, invalid, newState,
+  ACQUIRED_DATE_TYPES, allowedSecurityFamilies, applyTxn, canOverrideTreatment, computeAmounts, holdingRule, invalid, isCashTrade, newState, TAX_PARTS,
 } from './engine.js';
 
-const DECIMAL_FIELDS = ['quantity', 'price', 'gross_amount', 'brokerage', 'taxes', 'other_charges', 'accrued_interest', 'net_amount', 'cost_override'];
+const DECIMAL_FIELDS = ['quantity', 'price', 'gross_amount', 'brokerage', 'taxes', ...TAX_PARTS, 'other_charges', 'accrued_interest', 'net_amount', 'cost_override'];
+export const STT_TREATMENTS = ['cost', 'expense'];
+/** `source_ref` prefix of the two sides of a transfer between accounts. */
+export const TRANSFER_PREFIX = 'transfer:';
 const ID_FIELDS = ['account_id', 'security_id', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'batch_id'];
 const DATE_FIELDS = ['trade_date', 'settle_date', 'acquired_date'];
 const TEXT_FIELDS = ['external_ref', 'narration', 'source_ref'];
@@ -23,7 +27,7 @@ const TEXT_MAX = { external_ref: 200, narration: 2000, source_ref: 200 };
 export const REASON_MAX = 500;
 
 /** Fields accepted by postTransaction, for callers that want to pick them out of a larger object. */
-export const INPUT_FIELDS = ['type', 'source', 'capital_treatment', ...ID_FIELDS, ...DATE_FIELDS, ...DECIMAL_FIELDS, ...TEXT_FIELDS];
+export const INPUT_FIELDS = ['type', 'source', 'capital_treatment', 'stt_treatment', 'carry_cost', ...ID_FIELDS, ...DATE_FIELDS, ...DECIMAL_FIELDS, ...TEXT_FIELDS];
 
 const TXN_SELECT = `
   select t.*, tt.code as type_code, tt.name as type_name, tt.family as type_family, tt.qty_effect, tt.cash_effect, tt.lot_action,
@@ -135,9 +139,28 @@ function normalize(raw) {
     if (!['cash', 'capital'].includes(raw.capital_treatment)) errors.push({ path: 'capital_treatment', message: 'Must be cash or capital' });
     else out.capital_treatment = raw.capital_treatment;
   }
+  if (!blank(raw.stt_treatment)) {
+    if (!STT_TREATMENTS.includes(raw.stt_treatment)) errors.push({ path: 'stt_treatment', message: 'Must be cost or expense' });
+    else out.stt_treatment = raw.stt_treatment;
+  }
+  if (!blank(raw.carry_cost)) {
+    if (typeof raw.carry_cost !== 'boolean') errors.push({ path: 'carry_cost', message: 'Must be true or false' });
+    else out.carry_cost = raw.carry_cost;
+  }
   if (errors.length) throw invalid(errors);
   return out;
 }
+
+/** The date up to which the books are closed (parameter books_locked_through), or null. */
+export async function booksLockedThrough(db) {
+  const row = await one(db, "select value from parameter where key = 'books_locked_through'");
+  return row && isDate(row.value) ? row.value : null;
+}
+
+const lockedError = (date, lockedThrough, what) => rule(
+  `The books are closed up to ${lockedThrough}, so ${what} dated ${date} cannot be ${what === 'a transaction' ? 'posted' : 'changed'}. Use a later date, or ask an administrator to move the closing date`,
+  [{ path: 'trade_date', message: `Books are closed up to ${lockedThrough}` }],
+);
 
 /** Validate an input against the masters and work out the txn row to insert. Locks the account row. */
 async function prepare(db, raw, user) {
@@ -146,7 +169,8 @@ async function prepare(db, raw, user) {
   if (!type) throw invalid([{ path: 'type', message: `Unknown transaction type "${input.type}"` }]);
 
   const account = await one(db, `
-    select id, code, status, approval_status, inception_date, default_capital_treatment
+    select id, code, status, approval_status, inception_date, default_capital_treatment, stt_treatment,
+           (select value from parameter where key = 'books_locked_through') as locked_through
     from account where id = $1 for update`, [input.account_id]);
   if (!account) throw rule('Account not found', [{ path: 'account_id', message: 'Not found' }]);
   if (account.approval_status !== 'approved') throw rule(`Account ${account.code} has not been approved yet`, [{ path: 'account_id', message: 'Not approved' }]);
@@ -154,12 +178,14 @@ async function prepare(db, raw, user) {
   if (account.inception_date && input.trade_date < account.inception_date) {
     throw rule(`Trade date ${input.trade_date} is before the account's inception date ${account.inception_date}`, [{ path: 'trade_date', message: 'Before inception date' }]);
   }
+  // A closed period stays as it was reported: nothing new may be dated inside it, whoever or whatever posts it.
+  if (isDate(account.locked_through) && input.trade_date <= account.locked_through) throw lockedError(input.trade_date, account.locked_through, 'a transaction');
 
   let security = null;
   if (type.needs_security && !input.security_id) throw rule(`${type.name} needs a security`, [{ path: 'security_id', message: 'Required' }]);
   if (input.security_id) {
     security = await one(db, `
-      select s.id, s.code, s.name, s.active, s.approval_status, s.multiplier, st.family
+      select s.id, s.code, s.name, s.active, s.approval_status, s.multiplier, s.maturity_date, s.expiry_date, s.listing_status, st.family
       from security s join security_type st on st.id = s.security_type_id where s.id = $1`, [input.security_id]);
     if (!security) throw rule('Security not found', [{ path: 'security_id', message: 'Not found' }]);
     if (security.approval_status !== 'approved') throw rule(`Security ${security.code} has not been approved yet`, [{ path: 'security_id', message: 'Not approved' }]);
@@ -168,7 +194,19 @@ async function prepare(db, raw, user) {
     if (families && !families.includes(security.family)) {
       throw rule(`${type.name} cannot be used with ${security.code} (a ${security.family} security)`, [{ path: 'security_id', message: `Not valid for ${type.name}` }]);
     }
+    // A position cannot be opened in an instrument that has already matured or expired, nor bought in the market
+    // once it is suspended or delisted. Corporate actions and transfers in are not market purchases.
+    if (['open', 'open_short'].includes(type.lot_action) && type.family !== 'corporate_action') {
+      const ends = security.expiry_date ?? security.maturity_date;
+      if (ends && input.trade_date > ends) {
+        throw rule(`${security.code} ${security.expiry_date ? 'expired' : 'matured'} on ${ends}; a position cannot be opened on ${input.trade_date}`, [{ path: 'trade_date', message: `After ${security.expiry_date ? 'expiry' : 'maturity'} on ${ends}` }]);
+      }
+      if (isCashTrade(type) && ['suspended', 'delisted'].includes(security.listing_status)) {
+        throw rule(`${security.code} is ${security.listing_status} and cannot be bought. Use a transfer in for an off-market receipt`, [{ path: 'security_id', message: `Security is ${security.listing_status}` }]);
+      }
+    }
   }
+  if (input.carry_cost && type.code !== 'SEC_OUT') throw rule(`Carrying cost over applies only to a transfer out, not to ${type.name}`, [{ path: 'carry_cost', message: 'Not allowed for this type' }]);
 
   // A bank or custody record belongs to one account: a transaction can only name its own account's.
   for (const [field, table, what] of [['account_bank_id', 'account_bank', 'bank account'], ['account_custody_id', 'account_custody', 'custody account']]) {
@@ -212,6 +250,12 @@ async function prepare(db, raw, user) {
     gross_amount: fix(amounts.gross, 4),
     brokerage: fix(amounts.brokerage, 4),
     taxes: fix(amounts.taxes, 4),
+    stt: fix(amounts.stt, 4),
+    stamp_duty: fix(amounts.stamp_duty, 4),
+    gst: fix(amounts.gst, 4),
+    // The account's own setting unless the entry says otherwise; it only matters when there is transaction tax.
+    stt_treatment: input.stt_treatment ?? (STT_TREATMENTS.includes(account.stt_treatment) ? account.stt_treatment : 'cost'),
+    carry_cost: input.carry_cost === true,
     other_charges: fix(amounts.other_charges, 4),
     accrued_interest: fix(amounts.accrued_interest, 4),
     // What actually moved through the account's bank: nothing when the investor funded or received it directly.
@@ -260,23 +304,38 @@ async function insertTxn(db, row) {
 // ---- lots, ledger and capital flows ----
 
 /**
- * Holding-period thresholds from the parameter table: gains are long term when holding days exceed them.
- * @returns { equity, other } in days (defaults 365 and 1095)
+ * Holding-period settings from the parameter table (category Accounting).
+ * @returns { equity, listed, other } long-term thresholds in days (defaults 365, 365, 730),
+ *   specifiedFundFrom (date or null: debt-oriented fund units acquired from this date are always short term),
+ *   unlistedDebtAlwaysShort (boolean). Turn a security into its rule with holdingRule(row, thresholds).
  */
 export async function termThresholds(db) {
-  const params = Object.fromEntries((await many(db, "select key, value from parameter where key in ('equity_long_term_days', 'debt_long_term_days')")).map((p) => [p.key, p.value]));
+  const keys = ['equity_long_term_days', 'listed_long_term_days', 'debt_long_term_days', 'specified_fund_short_term_from', 'unlisted_debt_always_short_term'];
+  const params = Object.fromEntries((await many(db, 'select key, value from parameter where key = any($1)', [keys])).map((p) => [p.key, p.value]));
   const days = (key, fallback) => (/^\d+$/.test(params[key] ?? '') ? Number(params[key]) : fallback);
-  return { equity: days('equity_long_term_days', 365), other: days('debt_long_term_days', 1095) };
+  const equity = days('equity_long_term_days', 365);
+  const from = params.specified_fund_short_term_from;
+  return {
+    equity,
+    listed: days('listed_long_term_days', equity),
+    other: days('debt_long_term_days', 730),
+    // Not set at all (a database without the parameter) means the default date; set to empty switches the rule off.
+    specifiedFundFrom: from === undefined ? '2023-04-01' : (/^\d{4}-\d{2}-\d{2}$/.test(from ?? '') ? from : null),
+    unlistedDebtAlwaysShort: (params.unlisted_debt_always_short_term ?? 'true') !== 'false',
+  };
 }
+
+/** Columns holdingRule needs, for a query that has security `s` and its subtype left-joined as `ss`. */
+export const HOLDING_COLS = 'ss.holding_period_class, coalesce(ss.equity_oriented, false) as equity_oriented, (s.exchange_id is not null) as listed';
 
 async function pairContext(db, accountId, securityId) {
   const row = await one(db, `
-    select a.lot_method, coalesce(ss.equity_oriented, false) as equity_oriented
+    select a.lot_method, ${HOLDING_COLS}
     from account a cross join security s left join security_subtype ss on ss.id = s.security_subtype_id
     where a.id = $1 and s.id = $2`, [accountId, securityId]);
   if (!row) throw notFound('Account or security');
   const thresholds = await termThresholds(db);
-  return { lotMethod: row.lot_method || 'fifo', longTermDays: row.equity_oriented ? thresholds.equity : thresholds.other };
+  return { lotMethod: row.lot_method || 'fifo', holdingRule: holdingRule(row, thresholds) };
 }
 
 const lotRow = (lot, accountId, securityId, user) => ({
@@ -547,8 +606,16 @@ export async function previewTransaction(db, input, user = null, { amends_txn_id
 }
 
 const COPY_COLS = ['account_id', 'txn_type_id', 'security_id', 'trade_date', 'settle_date', 'quantity', 'price', 'gross_amount', 'brokerage', 'taxes',
-  'other_charges', 'accrued_interest', 'fx_rate', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'external_ref',
+  'stt', 'stamp_duty', 'gst', 'stt_treatment', 'carry_cost', 'other_charges', 'accrued_interest', 'fx_rate', 'broker_id', 'account_bank_id', 'account_custody_id', 'exchange_id', 'counterparty_id', 'external_ref',
   'source', 'source_ref', 'batch_id', 'capital_treatment', 'cost_override', 'acquired_date'];
+
+/** Refuse to undo something dated inside a closed period, or one side of a transfer on its own. */
+function assertReversible(original, lockedThrough, { transfer = false } = {}) {
+  if (lockedThrough && original.trade_date <= lockedThrough) throw lockedError(original.trade_date, lockedThrough, `transaction ${original.id}`);
+  if (!transfer && typeof original.source_ref === 'string' && original.source_ref.startsWith(TRANSFER_PREFIX)) {
+    throw rule(`Transaction ${original.id} is one side of a transfer between accounts. Reverse the whole transfer instead, so that both accounts stay in step`);
+  }
+}
 
 /** Mark a txn reversed and write its mirror, without touching lots. */
 async function reverseCore(db, txnId, user, reason) {
@@ -560,6 +627,7 @@ async function reverseCore(db, txnId, user, reason) {
   const original = await one(db, `${TXN_SELECT} where t.id = $1`, [txnId]);
   if (original.reverses_txn_id) throw rule('This is a reversal entry and cannot itself be reversed');
   if (original.status !== 'posted') throw rule(`Transaction ${txnId} is ${original.status === 'reversed' ? 'already reversed' : original.status}`);
+  assertReversible(original, await booksLockedThrough(db));
 
   const mirrorRow = Object.fromEntries(COPY_COLS.map((c) => [c, original[c]]));
   Object.assign(mirrorRow, {
@@ -612,7 +680,7 @@ export async function reverseTransaction(db, txnId, user = null, reason = '') {
  *   is itself a reversal entry; 422 when a later transaction depends on one of them, with one detail per account +
  *   security that could not be rebuilt: { path: 'txn_ids', message, account_id, security_id, txn_ids }
  */
-export async function reverseTransactions(db, txnIds, user = null, reason = '') {
+export async function reverseTransactions(db, txnIds, user = null, reason = '', { transfer = false } = {}) {
   if (!Array.isArray(txnIds)) throw invalid([{ path: 'txn_ids', message: 'Expected a list of transaction ids' }]);
   if (typeof reason !== 'string' || !reason.trim()) throw invalid([{ path: 'reason', message: 'Give a reason for the reversal' }]);
   if (reason.length > REASON_MAX) throw invalid([{ path: 'reason', message: `At most ${REASON_MAX} characters` }]);
@@ -632,6 +700,8 @@ export async function reverseTransactions(db, txnIds, user = null, reason = '') 
       if (o.reverses_txn_id) throw rule(`Transaction ${o.id} is a reversal entry and cannot itself be reversed`, [{ path: 'txn_ids', message: 'A reversal entry', txn_ids: [o.id] }]);
       if (o.status !== 'posted') throw rule(`Transaction ${o.id} is ${o.status === 'reversed' ? 'already reversed' : o.status}`, [{ path: 'txn_ids', message: 'Not posted', txn_ids: [o.id] }]);
     }
+    const lockedThrough = await booksLockedThrough(db);
+    for (const o of originals) assertReversible(o, lockedThrough, { transfer });
 
     const narration = (id) => `Reversal of transaction ${id}: ${why}`;
     const mirrorRows = originals.map((o) => ({
@@ -802,4 +872,137 @@ export function listTxnTypes(db) {
   return many(db, `
     select id, code, name, family, qty_effect, cash_effect, capital_treatment, lot_action, income_kind, expense_kind, needs_security, manual_entry, sort_order
     from txn_type order by sort_order, code`);
+}
+
+// ---- transfers between accounts ----
+
+const TRANSFER_REASON_MAX = 500;
+
+/**
+ * Move a quantity of one security from one account to another, carrying each lot's cost and acquisition date over.
+ * The quantity leaves the source account by its tax-lot method (a `SEC_OUT` with `carry_cost`: no gain is booked)
+ * and arrives as one `SEC_IN` per lot it came from, with that lot's cost and acquired date. Both accounts record the
+ * capital flow at transfer value (quantity x price), so performance sees the value that moved, not the cost.
+ * All or nothing. The legs share `source_ref` = 'transfer:<ref>' and can only be reversed together (reverseTransfer).
+ *
+ * @param input { from_account_id, to_account_id, security_id, trade_date, quantity, price, narration? }
+ *              `price` is the value per unit on the day (the closing price is the usual choice)
+ * @returns { transfer_ref, out: { txn, closures }, in: [{ txn, lots }], quantity, cost, value }
+ * @throws 400 malformed input; 422 the same account twice, more than is held, or anything postTransaction refuses
+ */
+export async function transferSecurities(db, input, user = null) {
+  const errors = [];
+  const id = (k) => {
+    const n = Number(input?.[k]);
+    if (!Number.isInteger(n) || n <= 0) errors.push({ path: k, message: 'Required' });
+    return n;
+  };
+  const fromId = id('from_account_id');
+  const toId = id('to_account_id');
+  const securityId = id('security_id');
+  if (!isDate(input?.trade_date)) errors.push({ path: 'trade_date', message: 'Must be a date (YYYY-MM-DD)' });
+  for (const k of ['quantity', 'price']) {
+    const v = typeof input?.[k] === 'number' ? String(input[k]) : input?.[k];
+    if (typeof v !== 'string' || !DECIMAL_RE.test(v.trim()) || !D(v).gt(0)) errors.push({ path: k, message: 'Must be a number greater than zero' });
+  }
+  if (input?.narration !== undefined && input.narration !== null && (typeof input.narration !== 'string' || input.narration.length > TRANSFER_REASON_MAX)) {
+    errors.push({ path: 'narration', message: `Text of at most ${TRANSFER_REASON_MAX} characters` });
+  }
+  if (errors.length) throw invalid(errors);
+  if (fromId === toId) throw rule('Choose two different accounts for a transfer', [{ path: 'to_account_id', message: 'Same as the account transferred from' }]);
+
+  return atomic(db, async () => {
+    // Lock both accounts in id order so that two opposite transfers cannot wait on each other.
+    await db.query('select id from account where id = any($1) order by id for update', [[fromId, toId]]);
+    const ref = `${TRANSFER_PREFIX}${randomUUID()}`;
+    const note = typeof input.narration === 'string' && input.narration.trim() ? `: ${input.narration.trim()}` : '';
+    const codes = new Map((await many(db, 'select id, code from account where id = any($1)', [[fromId, toId]])).map((a) => [a.id, a.code]));
+    const common = { type: 'SEC_OUT', security_id: securityId, trade_date: input.trade_date, price: String(input.price), source: 'manual', source_ref: ref };
+    const out = await postTransaction(db, {
+      ...common, account_id: fromId, quantity: String(input.quantity), carry_cost: true, narration: `Transfer to account ${codes.get(toId) ?? toId}${note}`,
+    }, user);
+    const ins = [];
+    for (const c of out.closures) {
+      try {
+        ins.push(await postTransaction(db, {
+          ...common, type: 'SEC_IN', account_id: toId, quantity: c.quantity, cost_override: c.cost, acquired_date: c.acquired_date,
+          narration: `Transfer from account ${codes.get(fromId) ?? fromId}${note}`,
+        }, user));
+      } catch (err) {
+        // Say which side refused it: the fields of a transfer are not those of a transaction.
+        if (err instanceof HttpError) throw new HttpError(err.status, err.code, `The receiving account could not take the transfer. ${err.message}`, [{ path: 'to_account_id', message: err.message }]);
+        throw err;
+      }
+    }
+    const cost = out.closures.reduce((s, c) => s.plus(D(c.cost)), ZERO);
+    await audit(db, user, 'txn', out.txn.id, 'transfer', null, {
+      transfer_ref: ref, from_account_id: fromId, to_account_id: toId, security_id: securityId, quantity: out.txn.quantity, cost: fix(cost, 4), txn_ids: [out.txn.id, ...ins.map((r) => r.txn.id)],
+    });
+    return { transfer_ref: ref, out: { txn: out.txn, closures: out.closures }, in: ins.map((r) => ({ txn: r.txn, lots: r.lots })), quantity: out.txn.quantity, cost: fix(cost, 4), value: out.txn.gross_amount };
+  });
+}
+
+/** The posted transactions of a transfer (both sides), oldest first. `ref` is the whole `source_ref`. */
+export function transferLegs(db, ref) {
+  if (typeof ref !== 'string' || !ref.startsWith(TRANSFER_PREFIX) || ref.length > 200) return [];
+  return many(db, `${TXN_SELECT} where t.source_ref = $1 and t.reverses_txn_id is null order by t.id`, [ref]);
+}
+
+/**
+ * Reverse both sides of a transfer between accounts as one unit.
+ * @returns { transfer_ref, reversed: [{ txn_id, reversal_id }] }
+ * @throws 404 unknown transfer; 422 already reversed, or a later sale in the receiving account depends on it
+ */
+export async function reverseTransfer(db, ref, user = null, reason = '') {
+  const legs = await transferLegs(db, ref);
+  if (!legs.length) throw notFound('Transfer');
+  if (legs.every((l) => l.status === 'reversed')) throw rule('This transfer has already been reversed');
+  const { reversed } = await reverseTransactions(db, legs.filter((l) => l.status === 'posted').map((l) => l.id), user, reason, { transfer: true });
+  return { transfer_ref: ref, reversed };
+}
+
+// ---- settlement ----
+
+/**
+ * The settlement date of a trade done on `trade_date`.
+ * 1. A settlement calendar entry for the exchange and trade date wins.
+ * 2. Otherwise count business days: the security's own `settlement_days`, else its type's, else the parameter
+ *    `default_settlement_days` (1). Saturdays, Sundays and holidays (those of the exchange and those for every
+ *    exchange) are not business days.
+ * @returns { settle_date, days, basis: 'calendar' | 'cycle' }
+ */
+export async function settlementDate(db, { trade_date: tradeDate, security_id: securityId = null, exchange_id: exchangeId = null }) {
+  if (!isDate(tradeDate)) throw invalid([{ path: 'trade_date', message: 'Must be a date (YYYY-MM-DD)' }]);
+  if (exchangeId) {
+    const fixed = await one(db, 'select settlement_date from settlement_calendar where exchange_id = $1 and trade_date = $2', [exchangeId, tradeDate]);
+    if (fixed) return { settle_date: fixed.settlement_date, days: null, basis: 'calendar' };
+  }
+  const cycle = await one(db, `
+    select coalesce(
+      (select coalesce(s.settlement_days, st.settlement_days) from security s join security_type st on st.id = s.security_type_id where s.id = $1),
+      (select value::int from parameter where key = 'default_settlement_days' and value ~ '^[0-9]{1,2}$'), 1) as days`, [securityId]);
+  const days = Math.min(30, Math.max(0, Number(cycle.days)));
+  // Far enough ahead to cover the cycle through long weekends and a run of holidays.
+  const holidays = new Set((await many(db, `
+    select date from holiday where date > $1 and date <= $2 and (exchange_id is null or exchange_id = $3)`, [tradeDate, addDays(tradeDate, days * 3 + 30), exchangeId])).map((h) => h.date));
+  let date = tradeDate;
+  for (let left = days; left > 0;) {
+    date = addDays(date, 1);
+    if (!isWeekend(date) && !holidays.has(date)) left -= 1;
+  }
+  return { settle_date: date, days, basis: 'cycle' };
+}
+
+/**
+ * Trades done on or before `asOf` that settle after it: what is still to be delivered and paid.
+ * @returns { as_of, rows: [txn + type and names], totals: { cash_to_receive, cash_to_pay, net, trades } }
+ */
+export async function unsettledTrades(db, accountIds, asOf) {
+  if (!isDate(asOf)) throw invalid([{ path: 'as_of', message: 'Must be a date (YYYY-MM-DD)' }]);
+  const rows = await many(db, `${TXN_SELECT}
+    where t.account_id = any($1) and t.status = 'posted' and t.trade_date <= $2 and t.settle_date > $2
+    order by t.settle_date, t.account_id, t.id limit 2000`, [accountIds, asOf]);
+  const receive = rows.reduce((s, r) => (D(r.net_amount).gt(0) ? s.plus(D(r.net_amount)) : s), ZERO);
+  const pay = rows.reduce((s, r) => (D(r.net_amount).lt(0) ? s.plus(D(r.net_amount)) : s), ZERO);
+  return { as_of: asOf, rows, totals: { cash_to_receive: fix(receive, 4), cash_to_pay: fix(pay, 4), net: fix(receive.plus(pay), 4), trades: rows.length } };
 }

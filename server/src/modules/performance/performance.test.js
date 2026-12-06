@@ -208,9 +208,11 @@ describe('periodTable', () => {
       expect((await resolveBenchmark(db, [a.id], '2024-12-31')).id).toBe(benchmark.id); // not yet valid
       const t = await periodTable(db, [a.id], '2025-09-30', { method: 'twr_daily' });
       expect(t.benchmark).toMatchObject({ id: other.id, mixed: false });
-      expect(byKey(t)['1y'].benchmark_return).toBe('0.20000000'); // 600 / 500
-      expect(byKey(t).si.benchmark_return).toBeNull(); // no value at the start
-      expect(byKey(t).si.excess_return).toBeNull();
+      expect(byKey(t)['1y'].benchmark_return).toBe('0.20000000'); // Sample Index is flat from 30 Sep to 31 Dec 2024, then 600 / 500
+      // Since inception the two are chained at the 31 Dec 2024 close: Sample Index 1000 -> 1100, then Second Index 500 -> 600.
+      expect(byKey(t).si.benchmark_return).toBe('0.32000000'); // 1.1 x 1.2 - 1
+      expect(t.benchmark_changes.map((c) => [c.from, c.to, c.benchmark_id])).toEqual([['2024-04-01', '2024-12-31', benchmark.id], ['2025-01-01', '2025-09-30', other.id]]);
+      expect(t.notes.join(' ')).toMatch(/The benchmark changed during the period: Sample Index up to 2024-12-31, then Second Index after that/);
     } finally {
       await query('delete from account_benchmark where account_id = $1', [a.id]);
     }

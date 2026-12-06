@@ -426,3 +426,56 @@ describe('a performance fee charged once a year', () => {
     expect(calc.accounts[0].notes.join(' ')).not.toMatch(/whole financial year/);
   });
 });
+
+describe('a high-water mark that never resets, with a deposit after the charge', () => {
+  // Account F (from 1 Apr 2024): deposit 10,00,000, buy 5,000 Gamma at 100 (cash 5,00,000). Gamma is 140 from 1 Feb 2025:
+  // 12,00,000 on 31 Mar 2025, unit value 120 on 10,000 units. Template "Never": 20% above a mark of 100 that never moves.
+  // The fee for 2024-25, 20% x 20 x 10,000 = 40,000 (4 a unit), is recorded on the mark as posting would record it.
+  // On 1 Apr 2025 another 12,00,000 comes in: 10,000 more units at 120.
+  let f; let gamma;
+  const fy2026 = () => calculateFees(db, { accountIds: [f.id], from: '2025-04-01', to: '2026-03-31', components: ['performance'] });
+  beforeAll(async () => {
+    f = await makeAccount({ name: 'Account F', strategy_id: (await makeStrategy({ name: 'Never strategy' })).id });
+    gamma = await makeSecurity({ name: 'Gamma Foods' });
+    await makePrice(gamma.id, '2024-04-01', '100');
+    await makePrice(gamma.id, '2025-02-01', '140');
+    await postTxn({ account_id: f.id, type: 'DEPOSIT', trade_date: '2024-04-01', gross_amount: '1000000' });
+    await postTxn({ account_id: f.id, type: 'BUY', trade_date: '2024-04-01', security_id: gamma.id, quantity: '5000', price: '100' });
+    await postTxn({ account_id: f.id, type: 'DEPOSIT', trade_date: '2025-04-01', gross_amount: '1200000' });
+    const never = (await admin.post('/api/fees/templates', {
+      name: 'Never', frequency: 'quarterly', slabs: [{ component: 'performance', from_value: '0', to_value: null, rate_pct: '20' }],
+      performance_terms: { hurdle_type: 'none', high_water_mark: true, hwm_reset: 'never', charge_frequency: 'annual' },
+    })).body;
+    await checker.post(`/api/fees/templates/${never.id}/approve`);
+    await admin.post('/api/fees/assignments', { account_ids: [f.id], fee_template_id: never.id, valid_from: '2024-04-01' });
+    await query("insert into high_water_mark (account_id, date, value_per_unit, fees_charged, fees_charged_per_unit) values ($1, '2025-03-31', 100, 40000, 4)", [f.id]);
+  });
+
+  it('charges the first year on the whole gain above the mark', async () => {
+    const calc = await calculateFees(db, { accountIds: [f.id], from: '2024-04-01', to: '2025-03-31', components: ['performance'] });
+    expect(lineAmounts(calc.accounts[0])).toEqual([['performance', '40000.00']]);
+    expect(calc.accounts[0].hwm.after).toMatchObject({ value_per_unit: '100.0000000000', fees_charged: '40000.0000', fees_charged_per_unit: '4.0000000000', moved: false });
+  });
+
+  it('does not charge the deposit for the gain billed before it came in', async () => {
+    // 20,000 units at 120: 4 a unit on the whole gain, 4 a unit already charged.
+    const [account] = (await fy2026()).accounts;
+    expect(account.lines).toEqual([]);
+    expect(account.notes.join(' ')).toMatch(/fees already charged against the high-water mark cover the gain/);
+  });
+
+  it('works the per-unit figure out for a mark stored before it was kept', async () => {
+    await query('update high_water_mark set fees_charged_per_unit = null where account_id = $1', [f.id]);
+    // 40,000 over the 10,000 units held on 31 Mar 2025 = 4 a unit: still nothing to charge.
+    expect((await fy2026()).accounts[0].lines).toEqual([]);
+  });
+
+  it('charges only the new gain, on all the units', async () => {
+    // Gamma 145 from 1 Mar 2026: 7,25,000 + cash 17,00,000 = 24,25,000 on 20,000 units = 121.25 a unit.
+    // (20% x 21.25 - 4) x 20,000 = 5,000, which is 20% of the 25,000 gained.
+    await makePrice(gamma.id, '2026-03-01', '145');
+    const [account] = (await fy2026()).accounts;
+    expect(lineAmounts(account)).toEqual([['performance', '5000.00']]);
+    expect(account.hwm.after).toMatchObject({ fees_charged: '45000.0000', fees_charged_per_unit: '4.2500000000' });
+  });
+});

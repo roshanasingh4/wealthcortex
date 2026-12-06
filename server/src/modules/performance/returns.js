@@ -82,6 +82,12 @@ export function linkReturns(returns) {
  * flagged. `empty` marks the harmless case where the closing value is zero too (before the
  * first deposit, or after everything was withdrawn).
  *
+ * The day an account is emptied (opening value > 0, a net withdrawal, closing value exactly 0)
+ * is the one exception to start-of-day flows: the withdrawal is taken at the END of that day,
+ *   r = (addBack - flow) / previous value - 1
+ * so the last day's result is measured on the capital that was there, and a charge taken with
+ * the final payout shows as its true cost instead of as a loss of everything that was left.
+ *
  * @param days [{ date, value, flow, addBack? }] in date order
  * @returns { return: Decimal, index: Decimal (base 100), days: [{ date, open, flow, close, return, index, flagged, empty }], flagged: [date] }
  */
@@ -91,25 +97,48 @@ export function twrDaily(days, { base = 100 } = {}) {
   let index = D(base);
   let linked = ONE;
   for (let i = 1; i < (days?.length ?? 0); i += 1) {
-    const open = D(days[i - 1].value);
-    const flow = D(days[i].flow);
-    const close = D(days[i].value);
-    const denom = open.plus(flow);
-    let r = ZERO;
-    let isFlagged = false;
-    let empty = false;
-    if (denom.lte(0)) {
-      isFlagged = true;
-      empty = denom.isZero() && close.isZero();
-      flagged.push(days[i].date);
-    } else {
-      r = close.plus(D(days[i].addBack)).div(denom).minus(ONE);
-    }
-    linked = linked.times(ONE.plus(r));
-    index = index.times(ONE.plus(r));
-    out.push({ date: days[i].date, open, flow, close, return: r, index, flagged: isFlagged, empty });
+    const d = dayReturn(days[i - 1].value, days[i].flow, days[i].value, days[i].addBack);
+    if (d.flagged) flagged.push(days[i].date);
+    linked = linked.times(ONE.plus(d.return));
+    index = index.times(ONE.plus(d.return));
+    out.push({ date: days[i].date, open: d.open, flow: d.flow, close: d.close, return: d.return, index, flagged: d.flagged, empty: d.empty });
   }
   return { return: linked.minus(ONE), index, days: out, flagged };
+}
+
+/**
+ * The return of one day by the rules of twrDaily (start-of-day flows; a withdrawal that empties the
+ * account at the end of the day; no capital = zero and flagged).
+ * @returns { open, flow, close, return: Decimal, flagged, empty }
+ */
+export function dayReturn(openValue, dayFlow, closeValue, addBack = 0) {
+  const open = D(openValue);
+  const flow = D(dayFlow);
+  const close = D(closeValue);
+  const denom = open.plus(flow);
+  if (open.gt(0) && flow.lt(0) && close.isZero()) return { open, flow, close, return: D(addBack).minus(flow).div(open).minus(ONE), flagged: false, empty: false };
+  if (denom.lte(0)) return { open, flow, close, return: ZERO, flagged: true, empty: denom.isZero() && close.isZero() };
+  return { open, flow, close, return: close.plus(D(addBack)).div(denom).minus(ONE), flagged: false, empty: false };
+}
+
+/**
+ * The part of a period in which there was anything to measure. A day is dead when the previous
+ * close, the day's flow, its closing value and its add-back are all zero (before the first
+ * deposit, after the account was emptied). Leading and trailing dead days are left out.
+ * @param days [{ date, value, flow, addBack? }] as for twrDaily (days[0] = opening valuation)
+ * @returns { start, end } indexes into `days` (days[start] is the opening valuation of the active
+ *   part, days[end] its last day), or null when every day is dead or there are fewer than two rows
+ */
+export function activeSpan(days) {
+  const n = days?.length ?? 0;
+  if (n < 2) return null;
+  const dead = (i) => D(days[i - 1].value).isZero() && D(days[i].flow).isZero() && D(days[i].value).isZero() && D(days[i].addBack).isZero();
+  let start = 0;
+  while (start + 1 < n && dead(start + 1)) start += 1;
+  if (start === n - 1) return null;
+  let end = n - 1;
+  while (end > start && dead(end)) end -= 1;
+  return { start, end };
 }
 
 /** Net present value of dated cash flows at an annual rate, Actual/365 from the first date. */
@@ -219,22 +248,46 @@ export function annualize(ret, days, { method = 'compound', threshold = 365 } = 
 }
 
 // ---- risk measures on a series of periodic returns ----
+//
+// Conventions (also returned by the service with every risk result)
+// - Standard deviation is the sample one (divide by n - 1) unless `{ population: true }` is given.
+// - Annualisation: standard deviation x sqrt(periodsPerYear), mean x periodsPerYear
+//   (252 for daily returns on weekdays, 12 for monthly returns).
+// - The annual risk-free rate becomes a per-period rate by simple division: rf / periodsPerYear.
+// - Downside deviation: sqrt(sum(min(r - target, 0)^2) / n) over ALL n observations.
 
 const toDecimals = (list) => (list || []).map((v) => D(v));
 const mean = (xs) => xs.reduce((s, x) => s.plus(x), ZERO).div(xs.length);
 
-/** Sample standard deviation (n - 1). null with fewer than two observations. */
-export function stdev(returns) {
+/** Standard deviation: sample (n - 1) by default, population (n) with `{ population: true }`. null with fewer than two observations. */
+export function stdev(returns, { population = false } = {}) {
   const xs = toDecimals(returns);
   if (xs.length < 2) return null;
   const m = mean(xs);
-  return xs.reduce((s, x) => s.plus(x.minus(m).pow(2)), ZERO).div(xs.length - 1).sqrt();
+  return xs.reduce((s, x) => s.plus(x.minus(m).pow(2)), ZERO).div(population ? xs.length : xs.length - 1).sqrt();
 }
 
-/** Annualized volatility: sample standard deviation x sqrt(periodsPerYear). 252 for daily, 12 for monthly. */
-export function volatility(returns, periodsPerYear = 252) {
-  const sd = stdev(returns);
+/** Annualized volatility: standard deviation x sqrt(periodsPerYear). 252 for daily, 12 for monthly. */
+export function volatility(returns, periodsPerYear = 252, opts = {}) {
+  const sd = stdev(returns, opts);
   return sd === null ? null : sd.times(new Decimal(periodsPerYear).sqrt());
+}
+
+/**
+ * Weighted standard deviation of values around their weighted mean: sqrt(sum(w_i (x_i - m)^2)) with
+ * the weights scaled to add up to 1 and m = sum(w_i x_i). With equal weights this is the population
+ * standard deviation. Used for the asset-weighted dispersion of account returns in a composite.
+ * null with fewer than two values, a negative weight, or weights that do not add up to more than zero.
+ */
+export function weightedStdev(values, weights) {
+  const xs = toDecimals(values);
+  const ws = toDecimals(weights);
+  if (xs.length !== ws.length) throw new Error('Values and weights must have the same length');
+  if (xs.length < 2 || ws.some((w) => w.lt(0))) return null;
+  const total = ws.reduce((s, w) => s.plus(w), ZERO);
+  if (total.lte(0)) return null;
+  const m = xs.reduce((s, x, i) => s.plus(x.times(ws[i])), ZERO).div(total);
+  return xs.reduce((s, x, i) => s.plus(ws[i].times(x.minus(m).pow(2))), ZERO).div(total).sqrt();
 }
 
 /**
@@ -263,12 +316,23 @@ export function maxDrawdown(returns) {
  * Sharpe ratio: annualized mean excess return over annualized volatility.
  * @param rf annual risk-free rate as a fraction (0.065); the per-period rate is rf / periodsPerYear
  */
-export function sharpe(returns, rf = 0, periodsPerYear = 252) {
+export function sharpe(returns, rf = 0, periodsPerYear = 252, opts = {}) {
   const xs = toDecimals(returns);
-  const sd = stdev(xs);
+  const sd = stdev(xs, opts);
   if (sd === null || sd.isZero()) return null;
   const excess = mean(xs).minus(D(rf).div(periodsPerYear));
   return excess.times(periodsPerYear).div(sd.times(new Decimal(periodsPerYear).sqrt()));
+}
+
+/**
+ * Downside deviation per period: sqrt(sum(min(r - target, 0)^2) / n) over all n observations
+ * (returns at or above the target count as zero, they are not dropped). null without observations.
+ */
+export function downsideDeviation(returns, target = 0) {
+  const xs = toDecimals(returns);
+  if (!xs.length) return null;
+  const t = D(target);
+  return xs.reduce((s, x) => s.plus(Decimal.min(x.minus(t), ZERO).pow(2)), ZERO).div(xs.length).sqrt();
 }
 
 /**
@@ -280,7 +344,7 @@ export function sortino(returns, rf = 0, periodsPerYear = 252) {
   const xs = toDecimals(returns);
   if (xs.length < 2) return null;
   const target = D(rf).div(periodsPerYear);
-  const downside = xs.reduce((s, x) => s.plus(Decimal.min(x.minus(target), ZERO).pow(2)), ZERO).div(xs.length).sqrt();
+  const downside = downsideDeviation(xs, target);
   if (downside.isZero()) return null;
   return mean(xs).minus(target).times(periodsPerYear).div(downside.times(new Decimal(periodsPerYear).sqrt()));
 }
@@ -307,16 +371,60 @@ export function beta(returns, benchmark) {
   return varB.isZero() ? null : cov.div(varB);
 }
 
-/** Tracking error: annualized sample standard deviation of (portfolio - benchmark). */
-export function trackingError(returns, benchmark, periodsPerYear = 252) {
+/** Tracking error: annualized standard deviation of (portfolio - benchmark). */
+export function trackingError(returns, benchmark, periodsPerYear = 252, opts = {}) {
   const [p, b] = paired(returns, benchmark);
-  return volatility(p.map((x, i) => x.minus(b[i])), periodsPerYear);
+  return volatility(p.map((x, i) => x.minus(b[i])), periodsPerYear, opts);
 }
 
 /** Information ratio: annualized mean active return / tracking error. */
-export function informationRatio(returns, benchmark, periodsPerYear = 252) {
+export function informationRatio(returns, benchmark, periodsPerYear = 252, opts = {}) {
   const [p, b] = paired(returns, benchmark);
-  const te = trackingError(p, b, periodsPerYear);
+  const te = trackingError(p, b, periodsPerYear, opts);
   if (te === null || te.isZero()) return null;
   return mean(p.map((x, i) => x.minus(b[i]))).times(periodsPerYear).div(te);
+}
+
+/**
+ * Capture ratio: over the periods in which the benchmark rose (`side` 'up') or fell ('down'), the
+ * portfolio's geometric mean return divided by the benchmark's:
+ *   (prod(1 + rp))^(1/k) - 1  over  (prod(1 + rb))^(1/k) - 1,   k = number of such periods.
+ * 1 means the portfolio moved as much as the benchmark in those periods. null when there is no such
+ * period, or a linked value is not positive.
+ */
+export function captureRatio(returns, benchmark, side = 'up') {
+  const [p, b] = paired(returns, benchmark);
+  let gp = ONE;
+  let gb = ONE;
+  let k = 0;
+  for (let i = 0; i < p.length; i += 1) {
+    if (side === 'down' ? !b[i].lt(0) : !b[i].gt(0)) continue;
+    gp = gp.times(ONE.plus(p[i]));
+    gb = gb.times(ONE.plus(b[i]));
+    k += 1;
+  }
+  if (!k || gp.lte(0) || gb.lte(0)) return null;
+  const root = ONE.div(k);
+  const den = gb.pow(root).minus(ONE);
+  return den.isZero() ? null : gp.pow(root).minus(ONE).div(den);
+}
+
+/**
+ * Jensen's alpha, annualized: (mean(rp) - rf_p - beta x (mean(rb) - rf_p)) x periodsPerYear, with
+ * rf_p = rf / periodsPerYear. null when beta is not defined.
+ */
+export function jensenAlpha(returns, benchmark, rf = 0, periodsPerYear = 252) {
+  const [p, b] = paired(returns, benchmark);
+  const bt = beta(p, b);
+  if (bt === null) return null;
+  const rfp = D(rf).div(periodsPerYear);
+  return mean(p).minus(rfp).minus(bt.times(mean(b).minus(rfp))).times(periodsPerYear);
+}
+
+/** Treynor ratio: annualized mean excess return over the risk-free rate, divided by beta. null when beta is zero or not defined. */
+export function treynor(returns, benchmark, rf = 0, periodsPerYear = 252) {
+  const [p, b] = paired(returns, benchmark);
+  const bt = beta(p, b);
+  if (bt === null || bt.isZero()) return null;
+  return mean(p).minus(D(rf).div(periodsPerYear)).times(periodsPerYear).div(bt);
 }

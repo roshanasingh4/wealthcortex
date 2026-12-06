@@ -82,6 +82,9 @@ export function AccountOverview({ account }) {
           { label: 'Tax-lot method', value: pick('lot_method') },
           { label: 'Default treatment of inflows', value: pick('default_capital_treatment') },
           { label: 'KYC status', value: pick('kyc_status') },
+          { label: 'KYC verified on', value: formatDate(account.kyc_verified_on), hidden: !account.kyc_verified_on },
+          { label: 'KYC valid until', value: formatDate(account.kyc_valid_until), hidden: !account.kyc_valid_until },
+          { label: 'Transaction tax on trades', value: pick('stt_treatment'), hidden: !account.stt_treatment || account.stt_treatment === 'cost' },
           { label: 'KYC reference', value: account.kyc_ref ? <SensitiveValue resource="accounts" id={account.id} field={KYC_FIELD} value={account.kyc_ref} canReveal={canWrite} /> : null },
         ]}
       />

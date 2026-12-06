@@ -3,6 +3,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { insert, query } from '../../db.js';
 import { api, loginAs, makeAccount, makeCustodian, makeSecurity, resetDb, seedBasics } from '../../../test/helpers.js';
+import { removeBatch } from '../imports/testkit.js';
 import { fixture, fixtureWith, itemsOf, uploadFeed, zipOf } from './testkit.js';
 
 const db = { query };
@@ -276,11 +277,12 @@ describe('NSE futures and options bhavcopy', () => {
     const call = await makeSecurity({ subtype: 'OPT_STOCK', code: 'ALPHACALL260', name: 'Alpha 260 call Dec 2026', underlying_id: alpha.id, derivative_kind: 'call', expiry_date: '2026-12-29', strike: '260.00', multiplier: '500' });
     const res = await uploadFeed(ops, 'nse_fo_bhavcopy', fixture('BhavCopy_NSE_FO_0_0_0_20261204_F_0000.csv'));
     expect(res.status, JSON.stringify(res.body)).toBe(201);
-    expect(res.body).toMatchObject({ layout: 'udiff', template_code: null, total_rows: 5, matched_rows: 3, unmatched_rows: 2 });
+    expect(res.body).toMatchObject({ layout: 'udiff', template_code: 'prices', total_rows: 5, matched_rows: 3, unmatched_rows: 2 });
     expect((await itemsOf(ops, res.body.id, 'unmatched')).map((i) => [i.label, i.occurrences])).toEqual([['ALPHAIND stock options', 1], ['SAMPLEIDX index futures', 1]]);
     const committed = await ops.post(`/api/feeds/runs/${res.body.id}/commit`, {});
-    // These carry a settlement price, so they are saved by the price service itself: there is no import batch.
-    expect(committed.body).toMatchObject({ status: 'committed', batch_id: null, has_file: false, summary: { posted: { inserted: 3, updated: 0, failed: 0 } } });
+    // Close and settlement price go through an import batch of the prices template, like any other price file.
+    expect(committed.body).toMatchObject({ status: 'committed', batch_status: 'posted', batch_posted_rows: 3, has_file: false });
+    expect(committed.body.batch_id).toBeGreaterThan(0);
     expect(await pricesOf(fut.id)).toEqual([{ date: '2026-12-04', source: 'nse', close: '252.100000', settle: '252.300000' }]);
     expect(await pricesOf(call.id)).toEqual([{ date: '2026-12-04', source: 'nse', close: '3.250000', settle: '3.280000' }]);
     // No trade in the put: the settlement price is its price of the day.
@@ -290,10 +292,19 @@ describe('NSE futures and options bhavcopy', () => {
     expect((await uploadFeed(ops, 'nse_fo_bhavcopy', fixture('BhavCopy_NSE_FO_0_0_0_20261204_F_0000.csv'))).body.already_loaded).toBe(true);
     const corrected = await uploadFeed(ops, 'nse_fo_bhavcopy', fixtureWith('BhavCopy_NSE_FO_0_0_0_20261204_F_0000.csv', [',252.10,252.15,', ',252.40,252.15,']));
     const again = await ops.post(`/api/feeds/runs/${corrected.body.id}/commit`, {});
-    expect(again.body.summary.posted).toEqual({ inserted: 0, updated: 3, failed: 0 });
+    expect(again.body).toMatchObject({ batch_status: 'posted', batch_posted_rows: 3 });
     expect(await pricesOf(fut.id)).toEqual([{ date: '2026-12-04', source: 'nse', close: '252.400000', settle: '252.300000' }]);
     const discard = await ops.post(`/api/feeds/runs/${corrected.body.id}/discard`);
-    expect(discard.body.error.message).toMatch(/prices were saved directly/);
+    expect(discard.body.error.message).toMatch(/delete that batch in Import history/);
+
+    // The run has an undo. Deleting the corrected batch puts back the close and settlement price it replaced...
+    await query("update price set settle = '252.350000' where security_id = $1", [fut.id]); // as if a later file had changed it
+    expect((await removeBatch(ops, checker, again.body.batch_id)).body).toMatchObject({ status: 'deleted', undone: 3 });
+    expect(await pricesOf(fut.id)).toEqual([{ date: '2026-12-04', source: 'nse', close: '252.100000', settle: '252.300000' }]);
+    // ...and deleting the first batch removes the prices it created.
+    expect((await removeBatch(ops, checker, committed.body.batch_id)).body).toMatchObject({ status: 'deleted', undone: 3 });
+    expect(await pricesOf(fut.id)).toEqual([]);
+    expect(await pricesOf(put.id)).toEqual([]);
   });
 });
 

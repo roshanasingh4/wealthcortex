@@ -8,7 +8,7 @@ import { accountsFromRequest, resolveAccounts } from '../../lib/coverage.js';
 import { registerReport } from '../../lib/reports.js';
 import { RULE_KINDS, ruleSentence, utilisation } from './evaluator.js';
 import {
-  accountContexts, assertRuleWritable, businessDate, checkAccount, decideBreach, listBreaches, listRules, normalizeRule, reviewAll, ruleScope,
+  BREACH_REASONS, accountContexts, assertRuleWritable, breachAgeing, breachHistory, businessDate, checkAccount, decideBreach, listBreaches, listRules, normalizeRule, reviewAll, ruleScope,
 } from './service.js';
 
 export * from './service.js';
@@ -37,6 +37,7 @@ const resources = [{
     { name: 'limit_value', label: 'Limit', type: 'decimal' },
     { name: 'limit_unit', label: 'Unit', type: 'select', readOnly: true, options: opt({ pct: 'Percent', amount: 'Amount', count: 'Count' }) },
     { name: 'severity', label: 'Severity', type: 'select', default: 'error', options: opt({ error: 'Error (blocks)', warning: 'Warning' }) },
+    { name: 'cure_days', label: 'Days to cure a breach', type: 'integer', list: false, help: 'How long an account may stay outside this limit before the breach counts as overdue. Leave empty for no period' },
     { name: 'valid_from', label: 'Valid from', type: 'date' },
     { name: 'valid_to', label: 'Valid to', type: 'date' },
     { name: 'note', label: 'Note', type: 'textarea', list: false },
@@ -180,9 +181,25 @@ function register(router) {
       const breach = await one(req.db, 'select account_id from constraint_breach where id = $1', [id]);
       if (!breach) throw notFound('Breach');
       await assertAccountVisible(req.db, req.user, breach.account_id, 'Breach');
-      res.json(await withTx((tx) => decideBreach(tx, id, action, req.body?.note, req.user)));
+      const extra = { reason_code: req.body?.reason_code, approved_until: req.body?.approved_until };
+      res.json(await withTx((tx) => decideBreach(tx, id, action, req.body?.note, req.user, extra)));
     }));
   }
+
+  router.get('/constraints/breaches/reasons', (req, res) => res.json(Object.entries(BREACH_REASONS).map(([code, name]) => ({ code, name }))));
+
+  router.get('/constraints/breaches/ageing', asyncHandler(async (req, res) => {
+    res.json(await breachAgeing(req.db, await accountsFromRequest(req.db, req)));
+  }));
+
+  // The steps a breach went through. A breach belongs to its account: outside the user's coverage it is a 404.
+  router.get('/constraints/breaches/:id/history', asyncHandler(async (req, res) => {
+    const id = /^\d{1,15}$/.test(req.params.id) ? Number(req.params.id) : 0;
+    const breach = await one(req.db, 'select account_id from constraint_breach where id = $1', [id]);
+    if (!breach) throw notFound('Breach');
+    await assertAccountVisible(req.db, req.user, breach.account_id, 'Breach');
+    res.json(await breachHistory(req.db, id));
+  }));
 }
 
 export default { name: 'constraints', resources, register };

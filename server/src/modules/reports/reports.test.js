@@ -43,7 +43,8 @@ describe('registry', () => {
       }
     }
     const byCategory = (c) => defs.filter((d) => d.category === c).map((d) => d.code).sort();
-    expect(byCategory('Appraisal')).toEqual(['diversification', 'holdings', 'portfolio-appraisal', 'portfolio-summary', 'top-holdings', 'whole-wealth']);
+    expect(byCategory('Appraisal')).toEqual(['allocation-by-classification', 'client-statement', 'concentration', 'diversification', 'holdings', 'portfolio-appraisal', 'portfolio-summary',
+      'settled-holdings', 'top-holdings', 'whole-wealth']);
     expect(byCategory('Fixed income')).toEqual(['fixed-income-portfolio', 'maturity-ladder', 'projected-cash-flows']);
     expect(byCategory('Operations')).toEqual(['missing-prices', 'negative-cash', 'reversed-transactions']);
   });
@@ -317,9 +318,18 @@ describe('income and gains reports', () => {
     expect(out.sections[0].totals).toMatchObject({ security_name: '1 lot in 1 security', cost: '36000.0000', unrealized_gain: '24000.0000' });
     expect((await run('lots-turning-long-term', { ...FAMILY, days: 71 })).sections[0].rows).toEqual([]);
     expect((await run('lots-turning-long-term', { ...FAMILY, days: 72 })).sections[0].rows).toHaveLength(1);
-    // the bond (bought 2024-07-01) is long term after 1095 days: day 1096 = 2027-07-02
-    const far = (await run('lots-turning-long-term', { ...FAMILY, days: 3660 })).sections[0].rows;
-    expect(far.find((r) => r.security_name.startsWith('Sample Bond'))).toMatchObject({ long_term_on: '2027-07-02' });
+    // the bond (bought 2024-07-01) is unlisted, so it is never long term and is left out, with a note saying so
+    const bondRow = async () => (await run('lots-turning-long-term', { ...FAMILY, days: 3660 })).sections[0].rows.find((r) => r.security_name.startsWith('Sample Bond'));
+    expect(await bondRow()).toBeUndefined();
+    expect(JSON.stringify(out)).toMatch(/12 months for equity.*12 months for other listed securities.*24 months for everything else.*never long term.*unlisted bonds/);
+    // listed, it is long term after 12 months like any listed security: from 2025-07-02
+    const { rows: [exchange] } = await query("insert into exchange (code, name) values ('EXLT', 'Sample Exchange') returning id");
+    await query("update security set exchange_id = $1 where name like 'Sample Bond%'", [exchange.id]);
+    try {
+      expect(await bondRow()).toMatchObject({ long_term_on: '2025-07-02', days_left: 93 });
+    } finally {
+      await query("update security set exchange_id = null where name like 'Sample Bond%'");
+    }
     // on the day itself the lot is long term and no longer listed
     expect((await run('lots-turning-long-term', { ...A, as_of: '2025-06-11', days: 3 })).sections[0].rows).toEqual([]);
     expect((await run('lots-turning-long-term', { ...A, as_of: '2025-06-10', days: 3 })).sections[0].rows).toMatchObject([{ days_left: 1 }]);

@@ -7,11 +7,11 @@ import { audit } from '../../lib/audit.js';
 import { resolveAccounts } from '../../lib/coverage.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
-import { frozenQuantity, plain, restriction } from '../constraints/evaluator.js';
+import { frozenQuantity, plain, restriction, simulate } from '../constraints/evaluator.js';
 import { accountContexts, securityMeta } from '../constraints/service.js';
-import { OPEN_STATUSES, createOrders } from '../orders/service.js';
+import { OPEN_STATUSES, createOrders, openOrderTrades } from '../orders/service.js';
 import { getPrices } from '../securities/prices.js';
-import { CASH_MODES, DEFAULT_OPTIONS, raiseCashPlan, rebalance } from './engine.js';
+import { CASH_MODES, DEFAULT_OPTIONS, RESTRICTED_WEIGHT_MODES, raiseCashPlan, rebalance } from './engine.js';
 import { modelsForAccounts, preferencesForAccounts } from './service.js';
 
 const f4 = (v) => D(v).toFixed(4);
@@ -25,7 +25,7 @@ export function normalizeOptions(raw = {}) {
   // Only own, named keys are read: nothing inherited, and nothing the request did not literally contain.
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const input = {};
-  for (const k of ['cash', 'not_in_model', 'cash_pct', 'drift_threshold', 'min_trade_value', 'min_trade_pct', 'include_accounts_with_open_orders']) {
+  for (const k of ['cash', 'not_in_model', 'cash_pct', 'drift_threshold', 'drift_threshold_rel', 'min_trade_value', 'min_trade_pct', 'min_trade_units', 'min_cash_amount', 'restricted_weight', 'include_accounts_with_open_orders']) {
     if (Object.prototype.hasOwnProperty.call(source, k)) input[k] = source[k];
   }
   const number = (key, { max = null } = {}) => {
@@ -46,6 +46,13 @@ export function normalizeOptions(raw = {}) {
   number('drift_threshold', { max: 100 });
   number('min_trade_value');
   number('min_trade_pct', { max: 100 });
+  number('drift_threshold_rel', { max: 100 });
+  number('min_trade_units');
+  number('min_cash_amount');
+  if (input.restricted_weight !== undefined && input.restricted_weight !== null && input.restricted_weight !== '') {
+    if (!RESTRICTED_WEIGHT_MODES.includes(input.restricted_weight)) errors.push({ path: 'options.restricted_weight', message: `Must be one of: ${RESTRICTED_WEIGHT_MODES.join(', ')}` });
+    else out.restricted_weight = input.restricted_weight;
+  }
   if (out.cash === 'specified_pct' && out.cash_pct === undefined) errors.push({ path: 'options.cash_pct', message: 'Say what percentage to keep in cash' });
   if (input.include_accounts_with_open_orders !== undefined) out.include_accounts_with_open_orders = input.include_accounts_with_open_orders === true || input.include_accounts_with_open_orders === 'true';
   if (errors.length) throw badRequest('Some options are not valid', errors);
@@ -107,10 +114,14 @@ async function openOrderAccounts(db, accountIds) {
 async function loadForEngine(db, accountIds, asOf, forceModelId = null) {
   const contexts = await accountContexts(db, accountIds, asOf);
   const models = await modelsForAccounts(db, accountIds, asOf, forceModelId);
-  const modelSecurities = [...new Set([...models.values()].flatMap((m) => m.lines.map((l) => l.security_id).filter(Boolean)))];
+  const modelSecurities = [...new Set([...models.values()].flatMap((m) => m.lines.flatMap((l) => [l.security_id, l.substitute_security_id]).filter(Boolean)))];
   const meta = await securityMeta(db, modelSecurities);
   const prices = await getPrices(db, modelSecurities, asOf);
-  for (const m of models.values()) m.lines = m.lines.map((l) => (l.security_id ? { ...l, ...meta.get(l.security_id) } : l));
+  // A substitute is offered to the engine only while it is an active, approved security.
+  const usable = (id) => { const m = meta.get(id); return m && m.active && m.approval_status === 'approved' ? m : null; };
+  for (const m of models.values()) {
+    m.lines = m.lines.map((l) => (l.security_id ? { ...l, ...meta.get(l.security_id), substitute: l.substitute_security_id ? usable(l.substitute_security_id) : null } : l));
+  }
   return { contexts, models, prices: new Map([...prices].map(([id, p]) => [id, p.close])) };
 }
 
@@ -174,6 +185,7 @@ export async function previewRebalance(db, { coverage = {}, as_of, modelId = nul
   const { contexts, models, prices } = await loadForEngine(db, accountIds, as_of, modelId);
   const busy = opts.include_accounts_with_open_orders ? new Set() : await openOrderAccounts(db, accountIds);
   const charges = await chargesPct(db);
+  const pending = opts.include_accounts_with_open_orders ? await openOrderTrades(db, accountIds) : new Map();
   const accounts = [];
   const skipped = [];
   for (const id of accountIds) {
@@ -182,7 +194,12 @@ export async function previewRebalance(db, { coverage = {}, as_of, modelId = nul
     const who = { account_id: id, account_code: ctx.account.code, account_name: ctx.account.name };
     if (!model) { skipped.push({ ...who, reason: 'No approved model is assigned to this account' }); continue; }
     if (busy.has(id)) { skipped.push({ ...who, reason: 'The account has open orders. Finish or cancel them first' }); continue; }
-    const result = rebalance(ctx.portfolio, model, prices, { ...opts, charges_pct: charges, rules: ctx.rules });
+    // Open orders are counted as if they had been dealt, so the plan tops up what is still missing instead of
+    // proposing the same trades a second time.
+    const open = pending.get(id) ?? [];
+    const portfolio = open.length ? simulate(ctx.portfolio, open) : ctx.portfolio;
+    const result = rebalance(portfolio, model, prices, { ...opts, charges_pct: charges, rules: ctx.rules });
+    if (open.length) result.totals.open_orders = open.length;
     accounts.push({ account_id: id, model_id: model.model_id, model_name: model.model_name, effective_date: model.effective_date, ...result });
   }
   return storeRun(db, { kind: 'rebalance', params: { options: { ...DEFAULT_OPTIONS, ...opts, rules: undefined, charges_pct: charges }, model_id: modelId }, coverage, asOf: as_of, summary: runSummary(accounts, skipped), accounts }, user);

@@ -9,17 +9,21 @@ import { badRequest, conflict, rule } from '../../http.js';
 import { addDays, daysBetween, eachDay, isDate, isWeekend } from '../../lib/dates.js';
 import { D, ZERO, formatInr } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
+import { expireLapsedKyc } from '../clients/accounts.js';
 import { applyCorporateAction, dueCorporateActions } from '../corporate-actions/service.js';
 import { findStalePrices } from '../securities/prices.js';
 import { postTransaction } from '../transactions/service.js';
 import { rebuildDaily } from '../valuation/service.js';
 import { accrueDividends, accrueInterest } from './accruals.js';
+import { closeBlockers, closeChecks, closeWarnings } from './closeChecks.js';
 
 export const STEPS = [
   { step: 'apply_due_corporate_actions', label: 'Apply due corporate actions', phase: 'start_of_day' },
   { step: 'accrue_income', label: 'Accrue income', phase: 'start_of_day' },
   { step: 'debt_maturities', label: 'Redeem matured debt and deposits', phase: 'start_of_day' },
   { step: 'expire_derivatives', label: 'Close out expired derivatives', phase: 'start_of_day' },
+  { step: 'expire_kyc', label: 'Mark lapsed KYC as expired', phase: 'start_of_day' },
+  { step: 'expire_orders', label: 'Cancel orders past their validity date', phase: 'start_of_day', optional: true },
   { step: 'generate_plan_orders', label: 'Create orders for systematic plans', phase: 'start_of_day', optional: true },
   { step: 'verify_prices', label: 'Verify prices', phase: 'end_of_day' },
   { step: 'accrue_fees', label: 'Accrue management fees', phase: 'end_of_day', optional: true },
@@ -31,7 +35,12 @@ export const STEPS = [
 ];
 export const STEP_NAMES = STEPS.map((s) => s.step);
 export const MAX_RANGE_DAYS = 366;
-const RUNNING_WINDOW = "interval '30 minutes'";
+/** The jobs this module records in job_run. Only one of them runs at a time. */
+export const PROCESSING_JOBS = ['daily_processing', 'daily_processing_range', 'daily_reprocess'];
+/** A run that has shown no end for this long is taken to have been cut short (a restart of the server). */
+export const RUNNING_MINUTES = 30;
+const RUNNING_WINDOW = `interval '${RUNNING_MINUTES} minutes'`;
+const JOB_LIST = PROCESSING_JOBS.map((j) => `'${j}'`).join(', ');
 
 /** A step that cannot finish throws this; `summary` is kept on the step row beside the error. */
 class StepFailure extends Error {
@@ -238,6 +247,7 @@ const OPTIONAL = {
   reviewAll: { module: 'constraints', files: ['service.js', 'index.js'], fn: 'reviewAll' },
   evaluateAlerts: { module: 'alerts', files: ['evaluate.js', 'index.js'], fn: 'evaluateAlerts' },
   generatePlanOrders: { module: 'orders', files: ['plans.js', 'index.js'], fn: 'generatePlanOrders' },
+  expireOrders: { module: 'orders', files: ['service.js', 'index.js'], fn: 'expireOrders' },
 };
 
 /**
@@ -276,6 +286,30 @@ async function stepComputePerformance(db, date, user, ctx) {
     text: `Returns computed${res?.accounts !== undefined ? ` for ${plural(res.accounts, 'account')}` : ''}${failures ? `, ${failures} failed` : ''}` };
   if (failures) throw new StepFailure(`Performance could not be computed for ${plural(failures, 'account')}`, summary);
   return summary;
+}
+
+/**
+ * Accounts whose KYC validity date has passed stop showing as verified. Only the accounts taking part in the day
+ * are touched, and an account already marked is left alone, so a rerun changes nothing.
+ */
+async function stepExpireKyc(db, date, user) {
+  const accountIds = await processingAccounts(db, date);
+  const res = accountIds.length ? await withTx((tx) => expireLapsedKyc(tx, date, user, accountIds)) : { expired: [] };
+  const expired = res?.expired ?? [];
+  return {
+    expired: expired.length, accounts: expired.slice(0, 200),
+    warnings: expired.slice(0, 200).map((a) => ({ account_id: a.account_id, account_code: a.code, reason: `KYC was valid until ${a.kyc_valid_until}` })),
+    text: expired.length ? `KYC marked expired for ${plural(expired.length, 'account')}. Renew it before taking new investments` : 'No KYC lapsed',
+  };
+}
+
+/** Draft and verified orders whose validity date has passed are cancelled, so a stale instruction is never dealt. */
+async function stepExpireOrders(db, date, user, ctx) {
+  const run = await optionalFunction('expireOrders', ctx);
+  if (!run) return skipped('The orders module is not installed, so no orders were checked for validity');
+  const res = await withTx((tx) => run(tx, date, user));
+  const n = res?.expired ?? 0;
+  return { expired: n, order_ids: res?.order_ids ?? [], text: n ? `${plural(n, 'order')} past ${n === 1 ? 'its' : 'their'} validity date cancelled` : 'No orders past their validity date' };
 }
 
 /** Orders for systematic plans (SIP, SWP, STP) that fall due. A plan that cannot be ordered is a warning, not a failure. */
@@ -343,13 +377,29 @@ async function stepAdvanceDate(db, date, user) {
   if (firm.processing_date && firm.processing_date >= date) {
     return { processing_date: firm.processing_date, previous: firm.processing_date, text: `Processing date stays at ${firm.processing_date}` };
   }
+  // Closing a day depends on every other step of that day: none may be missing, running or failed.
+  const state = new Map((await many(db, 'select step, status from processing_step_run where business_date = $1', [date])).map((r) => [r.step, r.status]));
+  const waiting = STEPS.filter((s) => s.step !== 'advance_processing_date' && !['done', 'skipped'].includes(state.get(s.step)));
+  if (waiting.length) {
+    throw new StepFailure(`The day cannot be closed yet. Run ${waiting.length === 1 ? 'this step' : 'these steps'} first: ${waiting.map((s) => s.label).join(', ')}`,
+      { waiting: waiting.map((s) => s.step) });
+  }
+  // Then the close checks (closeChecks.js): a finding of a check set to "block" stops the close, the others are noted.
+  const checks = await closeChecks(db, date);
+  const noted = closeWarnings(checks).map((c) => ({ label: c.title, reason: c.text }));
+  const blockers = closeBlockers(checks);
+  if (blockers.length) {
+    throw new StepFailure(`The day cannot be closed: ${blockers.map((c) => c.text).join('; ')}. Clear ${blockers.length === 1 && blockers[0].count === 1 ? 'it' : 'them'} and rerun this step`,
+      { close_checks: checks, warnings: [...blockers.map((c) => ({ label: c.title, reason: c.text })), ...noted] });
+  }
   // The date and its audit row are written together, whether or not the caller already holds a transaction.
   await db.query(`
     with moved as (update firm set processing_date = $2, updated_at = now(), updated_by = $3 where id = $1 returning id)
     insert into audit_log (entity, entity_id, action, before, after, user_id)
     select 'firm', id, 'processing_date', $4::jsonb, $5::jsonb, $3 from moved`,
   [firm.id, date, user?.id ?? null, JSON.stringify({ processing_date: firm.processing_date }), JSON.stringify({ processing_date: date })]);
-  return { processing_date: date, previous: firm.processing_date, text: `Processing date is now ${date}` };
+  return { processing_date: date, previous: firm.processing_date, close_checks: checks, warnings: noted,
+    text: `Processing date is now ${date}${noted.length ? `, with ${plural(noted.length, 'warning')}` : ''}` };
 }
 
 const RUNNERS = {
@@ -357,6 +407,8 @@ const RUNNERS = {
   accrue_income: stepAccrueIncome,
   debt_maturities: stepDebtMaturities,
   expire_derivatives: stepExpireDerivatives,
+  expire_kyc: stepExpireKyc,
+  expire_orders: stepExpireOrders,
   generate_plan_orders: stepGeneratePlanOrders,
   verify_prices: stepVerifyPrices,
   accrue_fees: stepAccrueFees,
@@ -405,18 +457,18 @@ export async function runStep(db, date, step, user = null, ctx = {}) {
   }
 }
 
-async function startJob(db, job, date, params, user) {
+async function startJob(db, job, date, params, user, retryOf = null) {
   // Check for a running job and record the new one under one advisory lock, in a short transaction of its own, so
   // that two requests arriving together take turns: the second sees the first one's row and is refused.
   void db;
   return withTx(async (tx) => {
     await tx.query("select pg_advisory_xact_lock(hashtext('wc_daily_processing'))");
     const running = await one(tx, `
-      select id from job_run where job in ('daily_processing', 'daily_processing_range') and status = 'running' and started_at > now() - ${RUNNING_WINDOW} limit 1`);
+      select id from job_run where job in (${JOB_LIST}) and status = 'running' and started_at > now() - ${RUNNING_WINDOW} limit 1`);
     if (running) throw conflict('Daily processing is already running. Wait for it to finish');
     return one(tx, `
-      insert into job_run (job, business_date, params, status, created_by, updated_by) values ($1, $2, $3, 'running', $4, $4) returning id`,
-    [job, date, JSON.stringify(params), user?.id ?? null]);
+      insert into job_run (job, business_date, params, status, retry_of, created_by, updated_by) values ($1, $2, $3, 'running', $5, $4, $4) returning id`,
+    [job, date, JSON.stringify(params), user?.id ?? null, retryOf]);
   });
 }
 
@@ -442,13 +494,13 @@ async function runSteps(db, date, user, steps, ctx) {
  * @returns { date, status: 'done' | 'failed', failed_step, error, job_run_id, steps: [{ step, status, summary, error }] }
  * @throws 400 bad date or unknown step; 409 when a run is already in progress
  */
-export async function runDay(db, date, user = null, { steps = null, ...ctx } = {}) {
+export async function runDay(db, date, user = null, { steps = null, retry_of: retryOf = null, ...ctx } = {}) {
   if (!isDate(date)) throw badRequest('date must be a date (YYYY-MM-DD)', [{ path: 'date', message: 'Not a date' }]);
   if (steps !== null && !Array.isArray(steps)) throw badRequest('steps must be a list of step names', [{ path: 'steps', message: 'Not a list' }]);
   const unknown = (steps || []).filter((s) => typeof s !== 'string' || !STEP_NAMES.includes(s));
   if (unknown.length) throw badRequest(`Unknown step "${String(unknown[0]).slice(0, 60)}"`, [{ path: 'steps', message: `Must be among ${STEP_NAMES.join(', ')}` }]);
   const chosen = steps?.length ? STEP_NAMES.filter((s) => steps.includes(s)) : STEP_NAMES;
-  const job = await startJob(db, 'daily_processing', date, { date, steps: chosen }, user);
+  const job = await startJob(db, 'daily_processing', date, { date, steps: chosen }, user, retryOf);
   try {
     const out = await runSteps(db, date, user, chosen, ctx);
     const summary = { date, steps: Object.fromEntries(out.steps.map((s) => [s.step, s.status])), text: out.status === 'done' ? `${date} processed` : `${date} stopped at ${out.failed_step}` };
@@ -470,25 +522,35 @@ export async function businessDays(db, from, to) {
  * Run every business day from `from` to `to` in order (weekends and firm-wide holidays are skipped), stopping at the
  * first day that fails. Records one job_run for the range ('daily_processing_range'). Call it with the pool.
  *
+ * Options for code that calls the service directly (the routes pass none): `steps` (a subset of STEP_NAMES, kept in
+ * the standard order), `job` (the job_run name), `also` (dates to run although they are not business days) and
+ * `retry_of` (the job_run this one repeats).
+ *
  * @returns { from, to, status: 'done' | 'failed', job_run_id, days: [{ date, status, failed_step, error }] }
  */
-export async function runRange(db, from, to, user = null, ctx = {}) {
+export async function runRange(db, from, to, user = null, { steps = null, job: jobName = 'daily_processing_range', also = [], retry_of: retryOf = null, ...ctx } = {}) {
   for (const [k, v] of Object.entries({ from, to })) if (!isDate(v)) throw badRequest(`${k} must be a date (YYYY-MM-DD)`, [{ path: k, message: 'Not a date' }]);
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
   if (daysBetween(from, to) >= MAX_RANGE_DAYS) throw badRequest(`Run at most ${MAX_RANGE_DAYS} days at a time`, [{ path: 'to', message: 'Range too long' }]);
-  const dates = await businessDays(db, from, to);
-  const job = await startJob(db, 'daily_processing_range', to, { from, to }, user);
+  if (!PROCESSING_JOBS.includes(jobName)) throw badRequest('Unknown job');
+  const unknown = (steps || []).filter((s) => typeof s !== 'string' || !STEP_NAMES.includes(s));
+  if (unknown.length) throw badRequest(`Unknown step "${String(unknown[0]).slice(0, 60)}"`, [{ path: 'steps', message: `Must be among ${STEP_NAMES.join(', ')}` }]);
+  const chosen = steps?.length ? STEP_NAMES.filter((s) => steps.includes(s)) : STEP_NAMES;
+  const extra = (Array.isArray(also) ? also : []).filter((d) => isDate(d) && d >= from && d <= to);
+  const dates = [...new Set([...(await businessDays(db, from, to)), ...extra])].sort();
+  const job = await startJob(db, jobName, to, { from, to, ...(steps?.length ? { steps: chosen } : {}) }, user, retryOf);
   const days = [];
   try {
     for (const date of dates) {
-      const out = await runSteps(db, date, user, STEP_NAMES, ctx);
+      const out = await runSteps(db, date, user, chosen, ctx);
       days.push({ date, status: out.status, failed_step: out.failed_step, error: out.error });
       if (out.status === 'failed') break;
     }
     const failed = days.find((d) => d.status === 'failed');
     const status = failed ? 'failed' : 'done';
     const done = days.filter((d) => d.status === 'done').length;
-    await finishJob(db, job.id, status, { from, to, business_days: dates.length, done, text: failed ? `Stopped on ${failed.date} at ${failed.failed_step}` : `${plural(done, 'day')} processed` }, failed?.error ?? null);
+    await finishJob(db, job.id, status, { from, to, business_days: dates.length, done, ...(failed ? { stopped_on: failed.date, failed_step: failed.failed_step } : {}),
+      text: failed ? `Stopped on ${failed.date} at ${failed.failed_step}` : `${plural(done, 'day')} processed` }, failed?.error ?? null);
     return { from, to, status, job_run_id: job.id, days };
   } catch (err) {
     await finishJob(db, job.id, 'failed', { from, to }, err.message);
@@ -515,7 +577,8 @@ export async function nextBusinessDate(db) {
 
 /**
  * The checklist for one date: every step with its status, times, summary and error.
- * @returns { date, status, is_business_day, holiday, processing_date, next_date, running, steps: [...] }
+ * @returns { date, status, is_business_day, holiday, processing_date, next_date, closed, running, steps: [...] }
+ * `closed` is true when the firm's processing date has reached the day.
  */
 export async function processingStatus(db, date) {
   const firm = await one(db, 'select processing_date from firm order by id limit 1');
@@ -526,7 +589,7 @@ export async function processingStatus(db, date) {
   const byStep = new Map(rows.map((r) => [r.step, r]));
   const holiday = await one(db, 'select description from holiday where exchange_id is null and date = $1', [day]);
   const running = await one(db, `
-    select id, job, business_date from job_run where job in ('daily_processing', 'daily_processing_range') and status = 'running' and started_at > now() - ${RUNNING_WINDOW}
+    select id, job, business_date from job_run where job in (${JOB_LIST}) and status = 'running' and started_at > now() - ${RUNNING_WINDOW}
     order by id desc limit 1`);
   return {
     date: day,
@@ -535,6 +598,7 @@ export async function processingStatus(db, date) {
     holiday: holiday?.description ?? null,
     processing_date: firm?.processing_date ?? null,
     next_date: next,
+    closed: Boolean(firm?.processing_date && firm.processing_date >= day),
     running: !!running,
     steps: STEPS.map((s) => {
       const r = byStep.get(s.step);

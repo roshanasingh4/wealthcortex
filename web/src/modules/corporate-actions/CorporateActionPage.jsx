@@ -152,6 +152,8 @@ export function CorporateActionPage() {
             { label: 'Payment date', value: formatDate(row.payment_date), hidden: !row.payment_date },
             { label: 'Transactions dated', value: formatDate(row.posting_date), hidden: !row.posting_date || isNameChange },
             { label: 'Tax deducted', value: `${plainNumber(row.tds_rate)}%`, hidden: !row.tds_rate },
+            { label: 'No tax up to (per account)', value: plainNumber(row.tds_threshold), hidden: !row.tds_threshold },
+            { label: 'Tax for non-resident accounts', value: `${plainNumber(row.tds_rate_non_resident)}%`, hidden: !row.tds_rate_non_resident },
             { label: 'Created by', value: 'Daily processing', hidden: !row.system_generated },
             { label: 'Notes', value: row.notes, hidden: !row.notes, span: 2 },
           ]}

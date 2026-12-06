@@ -52,7 +52,12 @@ export default {
 - New tables go in a new migration file. Number ranges: 001-009 foundation,
   010-019 corporate actions and processing, 020-029 fees, 030-039 imports and
   reconciliation, 040-049 models, orders and constraints, 050-059 alerts, dashboard and
-  admin, 060-069 performance and reports, 070-079 fund features, 080-084 integration, 085-089 security, 095-096 feeds, 099 parallel run.
+  admin, 060-069 performance and reports, 070-079 fund features, 080-084 integration, 085-089 security,
+  090 second approver, 092 field encryption, 093-094 sessions, two-step sign-in and single sign-on,
+  095-096 feeds, 097-098 regulatory formats, 099 parallel run, 100 performance-fee mark per unit and
+  holding-period classes, 101-102 performance indexes, 103-111 feature depth across modules
+  (transactions, masters, corporate actions, fees and funds, composites, reconciliation, alerts and tasks,
+  operations). The file names in `server/migrations` are the record; take the next free number.
 - Financial rows are never deleted. Reverse them with a linked row.
 
 ### HTTP conventions
@@ -140,7 +145,7 @@ distribution). They use `lib/secondApproval.js`: the module registers the action
 { pending_approval: true, action_request }`, and a different checker or administrator decides under
 `/api/action-requests` (`GET` list and one, `POST /:id/approve|reject|withdraw`, `GET /settings`). The action runs
 inside the approval's transaction. Add a new one the same way rather than writing another approval flow; the
-comment at the top of the file is the guide. Migrations 090-099 belong to it.
+comment at the top of the file is the guide. Its table is in migration 090.
 
 ### Roles
 `admin`, `operations`, `checker`, `fund_manager`, `dealer`, `relationship_manager`,

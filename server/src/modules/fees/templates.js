@@ -13,7 +13,7 @@ import { COMPONENTS } from './calc.js';
 export const VALUATION_BASES = ['average_daily', 'period_end', 'period_start', 'average_month_end'];
 export const FREQUENCIES = ['monthly', 'quarterly', 'half_yearly', 'annual'];
 
-const TEMPLATE_FIELDS = ['name', 'description', 'valid_from', 'valuation_basis', 'rate_level', 'frequency', 'charge_at', 'slab_mode', 'min_annual', 'fixed_annual', 'tax_rate_pct', 'day_basis', 'active'];
+const TEMPLATE_FIELDS = ['name', 'description', 'valid_from', 'valuation_basis', 'rate_level', 'frequency', 'charge_at', 'slab_mode', 'min_annual', 'max_annual', 'fixed_annual', 'tax_rate_pct', 'day_basis', 'basis_excludes_cash', 'aggregate_family', 'active'];
 const TERM_FIELDS = ['hurdle_rate_pct', 'hurdle_type', 'benchmark_id', 'high_water_mark', 'hwm_reset', 'charge_frequency', 'catch_up', 'before_expenses', 'first_charge_after_months', 'partial_withdrawal'];
 
 // At most 14 digits before the point and 6 after: what the numeric columns hold, so an absurd value is a 400 and not a database error.
@@ -57,9 +57,12 @@ const templateSchema = z.object({
   charge_at: z.enum(['end', 'begin']).default('end'),
   slab_mode: z.enum(['stepped', 'flat']).default('stepped'),
   min_annual: decimal.default('0'),
+  max_annual: optionalDecimal,
   fixed_annual: decimal.default('0'),
   tax_rate_pct: decimal.default('18'),
   day_basis: z.union([z.string(), z.number()]).transform(String).refine((v) => ['365', 'actual'].includes(v), 'Must be 365 or actual').default('365'),
+  basis_excludes_cash: z.boolean().default(false),
+  aggregate_family: z.boolean().default(false),
   active: z.boolean().default(true),
   slabs: z.array(slabSchema).max(200).default([]),
   performance_terms: termsSchema.nullable().optional(),
@@ -100,6 +103,9 @@ function parseTemplate(body) {
   if (D(data.tax_rate_pct).gt(100)) problems.push({ path: 'tax_rate_pct', message: 'Must be between 0 and 100' });
   data.slabs.forEach((s, i) => { if (D(s.rate_pct).gt(100)) problems.push({ path: `slabs.${i}.rate_pct`, message: 'Must be between 0 and 100' }); });
   if (data.performance_terms && D(data.performance_terms.hurdle_rate_pct).gt(100)) problems.push({ path: 'performance_terms.hurdle_rate_pct', message: 'Must be between 0 and 100' });
+  // A cap below the minimum could never be met: the top-up and the reduction would both apply.
+  if (data.max_annual !== null && D(data.max_annual).gt(0) && D(data.max_annual).lt(D(data.min_annual))) problems.push({ path: 'max_annual', message: 'Must not be less than the minimum fee' });
+  if (data.aggregate_family && data.rate_level !== 'portfolio') problems.push({ path: 'aggregate_family', message: 'Slabs on family assets need rates set for the whole portfolio' });
   if (problems.length) throw badRequest('Some fields are not valid', problems);
   return data;
 }

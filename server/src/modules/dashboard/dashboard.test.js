@@ -271,6 +271,17 @@ describe('dashboard on the three-account scenario', () => {
       expect(k['approval:accounts']).toEqual({ kind: 'approval:accounts', label: 'Accounts awaiting approval', count: 1, link: '/approvals' });
       expect(k['approval:securities']).toMatchObject({ count: 1, link: '/approvals' });
       expect((await client.get('/api/dashboard/summary')).body.pending_approvals).toBe(2);
+
+      // An action waiting for a second approver counts too, and the total is the one the sidebar shows.
+      const { rows: [request] } = await query(`insert into action_request (kind, target_table, target_id, target_label, reason, requested_by)
+        values ('fee_run_cancel', 'fee_run', 987654, 'Sample fee run', 'Agreed with the client', 987654) returning id`);
+      k = await kinds();
+      expect(k['approval:action-requests']).toEqual({ kind: 'approval:action-requests', label: 'Action waiting for a second approver', count: 1, link: '/approvals' });
+      expect((await client.get('/api/dashboard/summary')).body.pending_approvals).toBe(3);
+      const sidebar = (await client.get('/api/approvals/summary')).body;
+      expect(sidebar.reduce((n, r) => n + r.pending, 0)).toBe(3);
+      await query('delete from action_request where id = $1', [request.id]);
+      expect((await client.get('/api/dashboard/summary')).body.pending_approvals).toBe(2);
       expect((await client.get('/api/dashboard/summary')).body.accounts).toBe(3); // a pending account is not counted as active
 
       await query("update account set status = 'active', approval_status = 'approved', inception_date = '2025-05-10' where id = $1", [pending.id]);

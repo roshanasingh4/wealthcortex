@@ -417,3 +417,13 @@
 .overview-checklist__go {
   color: var(--text-tertiary);
 }
+
+/* The figures for what the user does (RoleHome.jsx): as many cards across as fit. */
+
+.overview-role__cards {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.overview-role .wc-section__head {
+  align-items: center;
+}

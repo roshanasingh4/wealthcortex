@@ -1,8 +1,11 @@
 // Client hierarchy (family group -> owner -> account) and everything hanging off an account,
 // declared as CRUD resources. Child resources are filtered with ?account_id=.
 import { one } from '../../db.js';
-import { badRequest, rule } from '../../http.js';
+import { badRequest, HttpError, rule } from '../../http.js';
+import { addYears, today } from '../../lib/dates.js';
 import { D } from '../../lib/money.js';
+import { getParam } from '../../lib/params.js';
+import { isMasked, searchKeys } from '../../lib/sensitive.js';
 import { activateOnApproval } from './accounts.js';
 
 const text = (name, label, extra = {}) => ({ name, label, type: 'text', ...extra });
@@ -31,6 +34,28 @@ const singleDefault = (table) => async (db, data, { existing }) => {
   await db.query(`update ${table} set is_default = false, updated_at = now() where account_id = $1 and is_default and id <> $2`, [row.account_id, existing?.id ?? 0]);
 };
 
+/** The ten-character shape of a permanent account number: five letters, four digits, one letter. */
+export const TAX_ID_SHAPE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+/** A bank branch code: four letters, a zero, six letters or digits. */
+export const IFSC_SHAPE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+/** An adult is 18 or over. */
+export const isMinorOn = (dateOfBirth, onDate) => !!dateOfBirth && addYears(dateOfBirth, 18) > onDate;
+
+/**
+ * Tidy a tax ID that is being saved (trimmed, upper case) and, when the parameter `validate_tax_id_format` is on,
+ * check its shape. A value that comes back masked (the user could not see it) is left for the engine to ignore.
+ * Returns the tidied value, or null when there is nothing to check.
+ */
+async function tidyTaxId(db, data) {
+  if (!has(data.tax_id) || typeof data.tax_id !== 'string' || isMasked(data.tax_id)) return null;
+  data.tax_id = data.tax_id.trim().toUpperCase();
+  if (!data.tax_id) return null;
+  if ((await getParam(db, 'validate_tax_id_format', false)) === true && !TAX_ID_SHAPE.test(data.tax_id)) {
+    throw invalid('tax_id', 'A tax ID is five letters, four digits and a letter, for example ABCDE1234F');
+  }
+  return data.tax_id;
+}
+
 const SERVICE_TYPES = [
   ['discretionary', 'Discretionary'], ['non_discretionary', 'Non-discretionary'], ['advisory', 'Advisory'], ['execution_only', 'Execution only'],
   ['held_away', 'Held away'], ['fund_account', 'Fund account'], ['fund_investor', 'Fund investor'], ['co_investment', 'Co-investment'],
@@ -55,6 +80,14 @@ export const resources = [
   },
   {
     name: 'owners', table: 'owner', label: 'Owner', group: 'Clients', searchFields: ['code', 'name', 'tax_id'], defaultSort: 'name', approval: true,
+    // One owner per tax ID: the same person entered twice splits their holdings, gains and tax reporting in two.
+    // Matching is on the blind index, so the stored identifiers are never decrypted to compare them.
+    async beforeSave(db, data, { existing }) {
+      const taxId = await tidyTaxId(db, data);
+      if (!taxId || (await getParam(db, 'allow_duplicate_tax_id', false)) === true) return;
+      const other = await one(db, 'select code, name from owner where tax_id_bidx = any($1::text[]) and id <> $2 order by id limit 1', [searchKeys('owner', 'tax_id', taxId), existing?.id ?? 0]);
+      if (other) throw new HttpError(409, 'conflict', `Owner ${other.code} (${other.name}) already has this tax ID. Open that owner instead of creating another`, [{ path: 'tax_id', message: `Already used by owner ${other.code}` }]);
+    },
     fields: [
       ref('family_group_id', 'Family group', 'family-groups', { required: true }), code, name,
       select('kind', 'Kind', [['individual', 'Individual'], ['huf', 'Hindu undivided family'], ['company', 'Company'], ['trust', 'Trust'],
@@ -76,6 +109,15 @@ export const resources = [
       }
       if (has(row.inception_date) && has(row.performance_start_date) && row.performance_start_date < row.inception_date) {
         throw invalid('performance_start_date', 'Cannot be before the inception date');
+      }
+      if (has(row.kyc_verified_on) && row.kyc_verified_on > today()) throw invalid('kyc_verified_on', 'Cannot be in the future');
+      if (has(row.kyc_verified_on) && has(row.kyc_valid_until) && row.kyc_valid_until < row.kyc_verified_on) {
+        throw invalid('kyc_valid_until', 'Cannot be before the date the KYC was verified');
+      }
+      // Checked only when one of the three is being changed, so an unrelated edit of an old account still saves.
+      const touchesKyc = ['kyc_status', 'kyc_verified_on', 'kyc_valid_until'].some((k) => data[k] !== undefined && (!existing || data[k] !== existing[k]));
+      if (touchesKyc && row.kyc_status === 'verified' && has(row.kyc_valid_until) && row.kyc_valid_until < today()) {
+        throw invalid('kyc_valid_until', 'This date has passed. Give the new validity date, or set the KYC status to expired');
       }
     },
     afterApprove: activateOnApproval,
@@ -100,6 +142,10 @@ export const resources = [
       text('investor_class', 'Investor classification', { list: false }), text('occupation', 'Occupation', { list: false }),
       dec('annual_income', 'Annual income', { list: false }), dec('net_worth', 'Net worth', { list: false }),
       select('kyc_status', 'KYC status', [['pending', 'Pending'], ['verified', 'Verified'], ['expired', 'Expired']], { default: 'pending' }),
+      date('kyc_verified_on', 'KYC verified on', { list: false }),
+      date('kyc_valid_until', 'KYC valid until', { list: false, help: 'The account appears on the KYC review list as this date approaches' }),
+      select('stt_treatment', 'Transaction tax on trades', [['cost', 'Part of cost and sale proceeds'], ['expense', 'Charged as an expense']],
+        { default: 'cost', list: false, help: 'How securities transaction tax entered on a trade is booked. As an expense it is left out of cost and of capital gains' }),
       text('kyc_ref', 'KYC reference', { list: false, sensitive: true }), text('email', 'Email', { list: false }), text('phone', 'Phone', { list: false }),
       json('address', 'Address'), json('mailing_address', 'Mailing address'),
       bool('share_reports_with_distributor', 'Share reports with distributor', false, { list: false }),
@@ -108,6 +154,19 @@ export const resources = [
   },
   {
     name: 'account-holders', table: 'account_holder', label: 'Joint holder', group: 'Clients', hidden: true, searchFields: ['name'], defaultSort: 'seq',
+    async beforeSave(db, data, { existing }) {
+      const row = merged(data, existing);
+      if (has(row.date_of_birth) && typeof row.date_of_birth === 'string' && row.date_of_birth > today()) throw invalid('date_of_birth', 'Cannot be in the future');
+      const taxId = await tidyTaxId(db, data);
+      await lockAccount(db, row.account_id);
+      if (!taxId) return;
+      const keys = searchKeys('account_holder', 'tax_id', taxId);
+      if (await one(db, 'select 1 as taken from account_holder where account_id = $1 and tax_id_bidx = any($2::text[]) and id <> $3', [row.account_id, keys, existing?.id ?? 0])) {
+        throw rule('Another holder of this account already has this tax ID');
+      }
+      const owner = await one(db, 'select o.code from account a join owner o on o.id = a.owner_id where a.id = $1 and o.tax_id_bidx = any($2::text[])', [row.account_id, searchKeys('owner', 'tax_id', taxId)]);
+      if (owner) throw rule(`This is the tax ID of the account's owner (${owner.code}), who is already the first holder`);
+    },
     fields: [
       accountRef, { name: 'seq', label: 'Holder number', type: 'integer', default: 2 }, name, text('tax_id', 'Tax ID', { sensitive: true }),
       date('date_of_birth', 'Date of birth', { sensitive: true }), text('relationship', 'Relationship'),
@@ -124,16 +183,33 @@ export const resources = [
       if (D(others.total).plus(share).gt(100)) {
         throw rule(`Nominee shares cannot add up to more than 100% (the other nominees already hold ${D(others.total).toString()}%)`);
       }
+      const born = typeof row.date_of_birth === 'string' ? row.date_of_birth : null;
+      if (born && born > today()) throw invalid('date_of_birth', 'Cannot be in the future');
+      // A nominee under 18 cannot receive the assets directly: a guardian has to be named.
+      if (isMinorOn(born, today()) && !has(row.guardian_name)) throw invalid('guardian_name', 'This nominee is under 18, so name a guardian');
+      if (has(row.guardian_relationship) && !has(row.guardian_name)) throw invalid('guardian_name', 'Name the guardian');
     },
-    fields: [accountRef, name, text('relationship', 'Relationship'), dec('share_pct', 'Share (%)', { default: '100' }), text('guardian_name', 'Guardian (for a minor)')],
+    fields: [
+      accountRef, name, text('relationship', 'Relationship'), dec('share_pct', 'Share (%)', { default: '100' }),
+      date('date_of_birth', 'Date of birth', { list: false, sensitive: true, help: 'Needed to tell whether the nominee is a minor' }),
+      text('guardian_name', 'Guardian (for a minor)'), text('guardian_relationship', 'Guardian\'s relationship to the nominee', { list: false }),
+    ],
   },
   {
     name: 'account-banks', table: 'account_bank', label: 'Account bank', group: 'Clients', hidden: true, labelField: 'account_no', searchFields: ['account_no'],
-    beforeSave: singleDefault('account_bank'),
+    async beforeSave(db, data, ctx) {
+      if (typeof data.ifsc === 'string') data.ifsc = data.ifsc.trim().toUpperCase() || null;
+      const row = merged(data, ctx.existing);
+      if (has(row.ifsc) && !IFSC_SHAPE.test(row.ifsc)) throw invalid('ifsc', 'A branch code is four letters, a zero and six more letters or digits, for example ABCD0123456');
+      if (row.active === false && row.is_default === true) throw invalid('is_default', 'A bank account that is no longer in use cannot be the default. Choose another default first');
+      await singleDefault('account_bank')(db, data, ctx);
+    },
     fields: [
       accountRef, ref('bank_id', 'Bank', 'banks', { required: true }), text('account_no', 'Account number', { required: true, sensitive: true }),
+      text('ifsc', 'Branch code (IFSC)', { list: false }), text('holder_name', 'Name on the bank account', { list: false }),
       select('kind', 'Kind', [['savings', 'Savings'], ['current', 'Current'], ['nre', 'NRE'], ['nro', 'NRO'], ['collection', 'Collection'], ['operating', 'Operating']], { default: 'savings' }),
       bool('is_default', 'Default', false, { help: 'Making this the default clears the flag on the account\'s other banks' }),
+      bool('active', 'In use', true, { list: false, help: 'Switch off for a closed bank account; it stays on past transactions' }),
     ],
   },
   {

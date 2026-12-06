@@ -76,10 +76,17 @@ describe('rebalance', () => {
     expect(trades(sold)).toEqual({ 'X Ltd': 'sell 100 = 10000', 'Z Ltd': 'buy 300 = 15000', 'W Ltd': 'sell 100 = 3000' });
     expect(line(sold, 'W Ltd')).toMatchObject({ in_model: false, target_pct: '0.0000', post_qty: '0.000000' });
     expect(sold.totals.cash_after).toBe('5000.0000');
-    // held: its 3% stays, so only 7,000 + 10,000 - 5,000 = 12,000 can be spent on Z: 240 shares
+    // held: W keeps its 3%, so the model shares the 92% left after W and the 5% cash, in its own proportions
+    // (40 : 40 : 15 of 95). X and Y: 40 x 92/95 = 38.7368% = 38,736.84; Z: 15 x 92/95 = 14.5263% = 14,526.32.
+    // X sells 11,263.16 -> 113 shares; Y sells 1,263.16 -> 6 shares; Z buys 290 (290.5 rounded down).
     const kept = run({ not_in_model: 'hold' }, model, p);
     expect(line(kept, 'W Ltd')).toMatchObject({ trade_side: null, target_pct: '3.0000', skipped_reason: 'Not in the model; left as it is' });
-    expect(trades(kept)).toEqual({ 'X Ltd': 'sell 100 = 10000', 'Z Ltd': 'buy 240 = 12000' });
+    expect(line(kept, 'X Ltd').target_pct).toBe('38.7368');
+    expect(line(kept, 'Z Ltd').target_pct).toBe('14.5263');
+    expect(trades(kept)).toEqual({ 'X Ltd': 'sell 113 = 11300', 'Y Ltd': 'sell 6 = 1200', 'Z Ltd': 'buy 290 = 14500' });
+    expect(kept.totals.cash_after).toBe('5000.0000'); // 7,000 + 12,500 - 14,500
+    // targets add up to the whole portfolio: 38.7368 + 38.7368 + 14.5263 + 3 (W) + 5 (cash) = 100
+    expect(kept.lines.reduce((sum, l) => sum + Number(l.target_pct), 0) + Number(kept.cash.target_pct)).toBeCloseTo(100, 3);
   });
 
   it('respects no-sell, no-buy and frozen quantities and says why', () => {
@@ -204,5 +211,78 @@ describe('validateLines', () => {
     expect(validateLines([{ line_kind: 'asset_class', asset_class_id: 1, weight_pct: '100' }])).toMatchObject([{ path: 'lines.0.line_kind' }]);
     expect(validateLines([{ line_kind: 'asset_class', asset_class_id: 1, weight_pct: '100' }], 'dynamic')).toEqual([]);
     expect(validateLines([{ security_id: 1, weight_pct: '120' }])).toMatchObject([{ path: 'lines.0.weight_pct' }]);
+  });
+});
+
+describe('rebalance: bands, floors, restricted weight and substitutes', () => {
+  it('relative drift band: a line within the given percent of its own target is left alone', () => {
+    // X is at 50% against 40%: off by 25% of its target. Z is at 0 against 15%: off by 100%.
+    const tight = run({ drift_threshold_rel: 30 });
+    expect(line(tight, 'X Ltd')).toMatchObject({ trade_side: null, skipped_reason: 'Within 30% of its target weight (off by 25%)' });
+    expect(line(tight, 'Z Ltd').trade_side).toBe('buy');
+    expect(trades(run({ drift_threshold_rel: 25 }))).toEqual({ 'X Ltd': 'sell 100 = 10000', 'Z Ltd': 'buy 300 = 15000' }); // equal to the band trades
+  });
+
+  it('minimum trade in units, never applied to a sale of the whole holding', () => {
+    const r = run({ min_trade_units: 150 });
+    expect(line(r, 'X Ltd').skipped_reason).toBe('Trade of 100 units is below the minimum of 150');
+    // without the sale only 5,000 is free for Z: 100 shares, also below 150
+    expect(line(r, 'Z Ltd').skipped_reason).toBe('Trade of 100 units is below the minimum of 150');
+    const W = { security_id: 4, security_name: 'W Ltd', security_family: 'equity', quantity: '100' };
+    const closing = run({ min_trade_units: 150 }, model, { cash: '7000', positions: [...portfolio.positions, W] });
+    expect(line(closing, 'W Ltd')).toMatchObject({ trade_side: 'sell', trade_qty: '100.000000', post_qty: '0.000000' });
+  });
+
+  it('keeps a floor under cash: the amount asked for, or the account\'s own minimum-cash rule', () => {
+    // floor 8,000 = 8% instead of the model's 5%: securities share 92%. X 40 x 92/95 = 38.7368% -> sell 113;
+    // Y 38,736.84 -> sell 6; Z 14,526.32 -> 290 shares. Cash: 10,000 + 12,500 - 14,500 = 8,000.
+    const r = run({ min_cash_amount: 8000 });
+    expect(r.cash.target_pct).toBe('8.0000');
+    expect(trades(r)).toEqual({ 'X Ltd': 'sell 113 = 11300', 'Y Ltd': 'sell 6 = 1200', 'Z Ltd': 'buy 290 = 14500' });
+    expect(r.totals).toMatchObject({ cash_after: '8000.0000', cash_floor: '8000.0000' });
+    // a rule of 8% on the account does the same; a floor below the target changes nothing
+    const byRule = run({ rules: [{ kind: 'min_cash_pct', limit_value: '8' }] });
+    expect(byRule.totals).toMatchObject({ cash_after: '8000.0000', cash_floor: '8000.0000' });
+    expect(run({ rules: [{ kind: 'min_cash_amount', limit_value: '4000' }] }).totals).toMatchObject({ cash_after: '5000.0000', cash_floor: null });
+    // even "fully invest" leaves the floor
+    expect(run({ cash: 'fully_invest', min_cash_amount: 2000 }).cash.target_pct).toBe('2.0000');
+  });
+
+  it('weight on the no-buy list stays in cash by default, or is spread over the rest of the model', () => {
+    const rules = [{ kind: 'no_buy', target_kind: 'security', target_id: 3 }];
+    const inCash = run({ rules });
+    expect(line(inCash, 'Z Ltd')).toMatchObject({ trade_side: null, target_pct: '15.0000', skipped_reason: 'On the no-buy list' });
+    expect(trades(inCash)).toEqual({ 'X Ltd': 'sell 100 = 10000' });
+    // spread: Z's 15% is shared over X and Y in proportion to their targets (40 : 40): 47.5% each.
+    // X sells 2,500 -> 25 shares; Y buys 7,500 -> 37 shares (37.5 rounded down) = 7,400. Cash 10,000 + 2,500 - 7,400 = 5,100.
+    const spread = run({ rules, restricted_weight: 'spread' });
+    expect(line(spread, 'X Ltd').target_pct).toBe('47.5000');
+    expect(line(spread, 'Y Ltd').target_pct).toBe('47.5000');
+    expect(line(spread, 'Z Ltd')).toMatchObject({ trade_side: null, target_pct: '0.0000', skipped_reason: 'On the no-buy list; its weight is shared over the other model securities' });
+    expect(trades(spread)).toEqual({ 'X Ltd': 'sell 25 = 2500', 'Y Ltd': 'buy 37 = 7400' });
+    expect(spread.totals.cash_after).toBe('5100.0000');
+  });
+
+  it('buys the substitute of a model security the account may not buy, and keeps what is already held', () => {
+    const V = { security_id: 5, security_name: 'V Fund', security_family: 'equity' }; // priced at 12.34
+    const withSub = { lines: [{ ...X, weight_pct: '40' }, { ...Y, weight_pct: '40' }, { ...Z, weight_pct: '15', substitute: V }, { line_kind: 'cash', weight_pct: '5' }] };
+    const rules = [{ kind: 'no_buy', target_kind: 'security', target_id: 3 }];
+    // Z's 15% = 15,000 goes to V: 15,000 / 12.34 = 1,215.5 -> 1,215 units = 14,993.10
+    const r = run({ rules }, withSub);
+    expect(line(r, 'Z Ltd')).toMatchObject({ trade_side: null, target_pct: '0.0000', skipped_reason: 'On the no-buy list; V Fund is bought in its place' });
+    expect(line(r, 'V Fund')).toMatchObject({ in_model: true, target_pct: '15.0000', trade_side: 'buy', trade_qty: '1215.000000', trade_value: '14993.1000', note: 'Substitute for Z Ltd, which is on the no-buy list' });
+    expect(trades(r)).toEqual({ 'X Ltd': 'sell 100 = 10000', 'V Fund': 'buy 1215 = 14993.1' });
+    // Without the rule the substitute is not used at all.
+    expect(trades(run({}, withSub))).toEqual({ 'X Ltd': 'sell 100 = 10000', 'Z Ltd': 'buy 300 = 15000' });
+    expect(line(run({}, withSub), 'V Fund')).toBeUndefined();
+    // Holding 100 Z already (5,000 = 5%; portfolio 1,05,000 -> 4.7619%): it is kept, and only the missing part goes to V.
+    const held = { cash: '10000', positions: [...portfolio.positions, { ...Z, quantity: '100' }] };
+    const part = run({ rules }, withSub, held);
+    expect(line(part, 'Z Ltd')).toMatchObject({ trade_side: null, target_pct: '4.7619', post_qty: '100.000000' });
+    expect(line(part, 'V Fund').target_pct).toBe('10.2381'); // 15 - 4.7619
+    // If the substitute is on the list as well, the weight stays in cash.
+    const both = run({ rules: [...rules, { kind: 'no_buy', target_kind: 'security', target_id: 5 }] }, withSub);
+    expect(line(both, 'Z Ltd').skipped_reason).toBe('On the no-buy list');
+    expect(line(both, 'V Fund')).toBeUndefined();
   });
 });

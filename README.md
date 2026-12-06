@@ -15,7 +15,8 @@ makers of WealthSpectrum.
 - **Transactions**: fast entry with a live preview of cash, tax lots and ledger entries;
   batch entry; reversal and amendment.
 - **Accounting**: double-entry ledger, tax lots (FIFO, LIFO, average, highest cost),
-  realized gains split short and long term, bank book, trial balance, P&L, balance sheet.
+  realized gains split short and long term by kind of security, bank book, trial balance, P&L,
+  balance sheet.
 - **Valuation and performance**: holdings for any past date, time-weighted and
   money-weighted returns, benchmark comparison, contribution, attribution, risk, composites.
 - **Corporate actions**: dividends, bonus, split, merger, demerger, rights, redemption and
@@ -23,17 +24,29 @@ makers of WealthSpectrum.
 - **Fees**: management and performance fee templates, fee runs, invoices, credit notes.
 - **Imports and reconciliation**: file uploads with column mapping, validation and
   approval; holdings, cash and transaction reconciliation against custodian files.
+- **Feeds**: exchange bhavcopies, the AMFI NAV file, registrar transaction reports and the
+  firm's own custodian and bank layouts, read as published with nothing to map; every load is
+  an import batch that can be undone.
+- **Parallel run**: load a book and the results another system reported for it, recompute
+  here in an isolated workspace, compare figure by figure with a likely cause for each
+  difference, and sign off.
 - **Trading**: model portfolios, rebalancing, order book with pre-trade checks, block
   deals and allocation, systematic plans.
-- **Compliance**: investment constraints, breach review, regulatory working reports.
+- **Compliance**: investment constraints, breach review, regulatory working reports, output
+  in regulators' layouts with a filing register, complaints.
 - **Funds**: unitized funds with NAV, unit holder register and investor statements.
 - **Reports**: a catalogue of reports with PDF, Excel and CSV output, packs and schedules.
 - **Operations**: start-of-day and end-of-day processing, alerts, maker-checker approvals,
-  audit trail, role-based access limited to a user's own clients.
+  a second approver for sensitive actions, audit trail.
+- **Access and sign-in**: role-based access limited to a user's own clients, sessions that
+  can be ended per device, two-step sign-in with an authenticator app, single sign-on
+  (OpenID Connect), encryption of tax ids and bank account numbers.
 
 See [docs/spec.md](docs/spec.md) for the functional spec, [docs/data-model.md](docs/data-model.md)
-for the original data model sketch, and [docs/architecture.md](docs/architecture.md) for
-how the code is organised.
+for the original data model sketch, [docs/architecture.md](docs/architecture.md) for
+how the code is organised, [docs/calculation-review.md](docs/calculation-review.md) for what
+each calculation does and how it was checked, and [docs/deploy.md](docs/deploy.md) for
+running it on a server.
 
 ## Run it locally
 
@@ -96,9 +109,15 @@ npm test
 
 ```
 server/   Node + Express API, PostgreSQL migrations, one folder per module
+          (src/modules: feeds, parallel-run, regulatory, fees, ... each with a README;
+          src/lib: sessions, two-step sign-in, single sign-on, field encryption, second approver;
+          test/reference: independent reference implementations of the calculations)
 web/      React app (Vite), one folder per module, shared design system in src/ui
-docs/     spec, data model, architecture and module guide, security, deployment
+docs/     spec, data model, architecture and module guide, security, deployment guide
+          (deploy.md), calculation review, anonymising exports for a parallel run
 scripts/  production stack helpers: secrets, compose, backup, restore
+Dockerfile, docker-compose.prod.yml   the production image and stack (docs/deploy.md)
+.github/workflows/ci.yml              tests, build, dependency audit and image check
 ```
 
 ## Status
