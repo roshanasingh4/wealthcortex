@@ -12,7 +12,7 @@
 // repeated, and the processing date moves forward one business day per run.
 //
 // Options: --port (default 4100), --users 1,10,50, --seconds 20 (per load level), --iterations 15, --read-timeout 300,
-// --pool N (PG_POOL_MAX of the API), --only <text> (reads whose name contains it), --import-rows 5000,
+// --pool N (PG_POOL_MAX of the API), --only <text> (reads whose name contains it), --skip <regex> (reads to leave out), --import-rows 5000,
 // --server-dir <path> (start the API from another checkout of server/, to compare two versions of the code).
 // See docs/performance.md.
 
@@ -84,6 +84,8 @@ async function main() {
     // A session can end during a very slow request (idle timeout): sign in again once and repeat, instead of
     // recording every later request as a 401. Reads give up after --read-timeout seconds (default 300).
     const call = async (user, method, url, body, opts = {}) => {
+      // The API died (out of memory, say): report why and stop instead of recording thousands of refused requests.
+      if (api.exited()) throw Object.assign(new Error(`The API process has exited. Its last output:\n${api.output()}`), { apiDied: true });
       const o = { ...(method === 'GET' ? { timeoutMs: Number(args['read-timeout'] ?? 300) * 1000 } : {}), ...opts };
       let r = await timed(api.base, tokens[user], method, url, body, o);
       if (r.status === 401) {
@@ -97,7 +99,7 @@ async function main() {
       api.resetPeak();
       const results = [];
       line(cell('p50', 8), cell('p95', 8), cell('max', 8), cell('db p50', 8), cell('queries', 7), cell('KB', 8), cell('peak MB', 8), ' read');
-      for (const s of READS.filter((r) => !args.only || r.name.includes(args.only))) {
+      for (const s of READS.filter((r) => (!args.only || r.name.includes(args.only)) && (!args.skip || !new RegExp(args.skip).test(r.name)))) {
         const n = s.heavy ? Math.min(5, Number(args.iterations)) : Number(args.iterations);
         api.resetPeak();
         const first = await call(s.user ?? 'admin', 'GET', s.path(ctx, 0)); // warm-up, kept apart: the first call may fill a cache
@@ -317,6 +319,10 @@ async function main() {
     }
     out.api.rss_end_mb = api.rss();
     out.size_after = (await rows('select pg_database_size(current_database()) as bytes'))[0];
+  } catch (err) {
+    if (!err.apiDied) throw err;
+    out.api_died = err.message;
+    console.error(err.message);
   } finally {
     await api.stop();
     await db.end();

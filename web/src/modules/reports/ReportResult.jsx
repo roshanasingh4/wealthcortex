@@ -1,4 +1,4 @@
-import { formatDate, formatDateTime, formatMoney, formatPct, formatQty, EMPTY } from '../../lib/format.js';
+import { formatDate, formatDatesInText, formatDateTime, formatMoney, formatPct, formatQty, EMPTY } from '../../lib/format.js';
 import { Rows3 } from 'lucide-react';
 import { DataTable, cx } from '../../ui';
 import { CoverageChip } from './CoverageOverride.jsx';
@@ -50,7 +50,7 @@ function Section({ section, showGroup, single }) {
   return (
     <section className="reports-section">
       {showGroup ? <h2 className="reports-section__group">{section.group}</h2> : null}
-      {title ? <h3 className="reports-section__title">{title}</h3> : null}
+      {title ? <h3 className="reports-section__title">{formatDatesInText(title)}</h3> : null}
       <DataTable
         className="reports-table"
         caption={[section.group, title].filter(Boolean).join(', ') || 'Report rows'}
@@ -78,7 +78,7 @@ export function ReportResult({ result, stale = false }) {
     <article className={cx('reports-doc', stale && 'is-stale')} aria-label={result.title} aria-busy={stale || undefined}>
       <header className="reports-doc__head">
         <h2 className="reports-doc__title">{result.title}</h2>
-        {result.subtitle ? <p className="reports-doc__subtitle">{result.subtitle}</p> : null}
+        {result.subtitle ? <p className="reports-doc__subtitle">{formatDatesInText(result.subtitle)}</p> : null}
         <div className="reports-doc__meta">
           {result.coverage_label ? <CoverageChip label={result.coverage_label} /> : null}
           <span>{`${formatQty(rows, { maxDecimals: 0 })} ${rows === 1 ? 'row' : 'rows'}`}</span>

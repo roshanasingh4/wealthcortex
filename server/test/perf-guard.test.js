@@ -10,6 +10,8 @@ import { addDays, eachDay } from '../src/lib/dates.js';
 import { D, Decimal } from '../src/lib/money.js';
 import { listTransactions } from '../src/modules/transactions/service.js';
 import { rebuildDaily, valuationAsOf } from '../src/modules/valuation/service.js';
+import { forScreen, SCREEN_ROWS } from '../src/modules/reports/index.js';
+import { exportReport, FILE_ROW_LIMITS } from '../src/modules/reports/export/index.js';
 import { api, makeAccount, makePrice, makeSecurity, postTxn, resetDb, seedBasics } from './helpers.js';
 
 const db = { query };
@@ -160,6 +162,47 @@ describe('work that must not grow with the number of rows', () => {
   });
 });
 
+describe('a report on screen is bounded; its files are not', () => {
+  const section = (title, n) => ({ title, columns: [], rows: Array.from({ length: n }, (_, i) => ({ i })), totals: { amount: '1.00' } });
+
+  it('leaves a report within the limit exactly as it is', () => {
+    const result = { sections: [section('A', 10)], notes: ['x'], row_count: 10 };
+    expect(forScreen(result)).toBe(result);
+  });
+
+  it('sends the first rows only, keeps the count and the totals, and says so', () => {
+    const a = section('A', SCREEN_ROWS - 100);
+    const b = section('B', 5000);
+    const c = section('C', 3);
+    const result = { sections: [a, b, c], groups: [{ key: 1, sections: [a, b] }, { key: 2, sections: [c] }], notes: ['Weights are of net value.'], row_count: SCREEN_ROWS + 4903 };
+    const out = forScreen(result);
+    expect(out.sections.map((s) => s.rows.length)).toEqual([SCREEN_ROWS - 100, 100, 0]);
+    expect(out.groups[0].sections.map((s) => s.rows.length)).toEqual([SCREEN_ROWS - 100, 100]);
+    expect(out.groups[1].sections[0].rows).toEqual([]);
+    expect(out.sections[1].totals).toEqual(b.totals);
+    expect(out.row_count).toBe(result.row_count);
+    expect(out.truncated).toEqual({ shown_rows: SCREEN_ROWS, row_count: result.row_count });
+    expect(out.notes[0]).toBe('Weights are of net value.');
+    expect(out.notes[1]).toMatch(/^Only the first 10,000 lines are shown here\. Download the report as Excel, CSV or PDF for all 14,903 rows\.$/);
+    expect(b.rows).toHaveLength(5000); // the result itself is not changed
+  });
+});
+
+describe('files that are built in memory have a row limit', () => {
+  const big = (n) => ({ title: 'Holdings statement', sections: [{ title: '', columns: [{ key: 'a', label: 'A' }], rows: [{ a: '1' }], totals: null }], notes: [], row_count: n });
+
+  it('refuses a PDF or a spreadsheet beyond the limit, before building anything', async () => {
+    await expect(exportReport(big(FILE_ROW_LIMITS.pdf + 1), 'pdf')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/^This report has 20,001 rows, more than a PDF can be built from \(at most 20,000\)\. Download it as CSV/) });
+    await expect(exportReport(big(FILE_ROW_LIMITS.xlsx + 1), 'xlsx')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/more than a spreadsheet can be built from \(at most 1,00,000\)/) });
+    await expect(exportReport([big(FILE_ROW_LIMITS.pdf), big(1)], 'pdf')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('builds them up to the limit, and CSV has none', async () => {
+    expect((await exportReport(big(FILE_ROW_LIMITS.pdf), 'pdf')).subarray(0, 4).toString()).toBe('%PDF');
+    expect((await exportReport(big(5000000), 'csv')).toString()).toContain('A');
+  });
+});
+
 describe('helpers on the hot path give the same results as before', () => {
   it('eachDay lists the same dates as stepping addDays', () => {
     const stepped = (from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) out.push(d); return out; };
@@ -271,6 +314,30 @@ describe('a rebuild writes only the days that differ', () => {
     expect({ p: strip(await rows('position_daily')), c: strip(await rows('cash_daily')), v: strip(await rows('account_value_daily')) }).toEqual(partial);
     expect(partial.p.find((r) => r.date === '2024-06-10' && r.security_id === securities[1].id).quantity).toBe('110.000000');
     expect(partial.p.find((r) => r.date === '2024-06-09' && r.security_id === securities[1].id).quantity).toBe('100.000000');
+  });
+});
+
+describe('indexes the hot paths rely on', () => {
+  it('every foreign key that points at a table whose rows are deleted and written again has an index behind it', async () => {
+    // Deleting a referenced row makes PostgreSQL look for referencing rows; without an index that is a scan of the
+    // whole referencing table per deleted row (fee_accrual -> income_accrual took 12 s for one recompute at 500 accounts).
+    const rewritten = ['income_accrual', 'tax_lot', 'lot_closure', 'ledger_entry', 'capital_flow', 'fee_accrual', 'position_daily', 'cash_daily', 'account_value_daily', 'return_series'];
+    const { rows } = await query(`
+      select c.conrelid::regclass::text as referencing, a.attname as col, c.confrelid::regclass::text as referenced
+      from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+      where c.contype = 'f' and c.confrelid::regclass::text = any($1)
+        and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indkey[0] = c.conkey[1])`, [rewritten]);
+    expect(rows).toEqual([]);
+  });
+
+  it('accruals settled by given transactions are found without reading every accrual', async () => {
+    const { rows } = await query("select indexdef from pg_indexes where schemaname = 'public' and tablename = 'income_accrual' and indexdef like '%(settled_txn_id)%'");
+    expect(rows).toHaveLength(1);
+  });
+
+  it('the transaction list can be read in date order without a sort', async () => {
+    const { rows } = await query("select indexdef from pg_indexes where schemaname = 'public' and tablename = 'txn' and indexname = 'txn_date_id_idx'");
+    expect(rows[0]?.indexdef).toMatch(/\(trade_date, id\)/);
   });
 });
 

@@ -1,3 +1,4 @@
+import { formatDatesInText } from '../format.js';
 import ExcelJS from 'exceljs';
 import { safeCell } from '../../../lib/safeCell.js';
 import { formatDateTime, isBlank, labelledTotals } from '../format.js';
@@ -78,7 +79,7 @@ export async function renderXlsx(result) {
   }
   const about = wb.addWorksheet('About');
   about.addRow(['Report', text(result.title)]).font = { bold: true };
-  if (result.subtitle) about.addRow(['Period', text(result.subtitle)]);
+  if (result.subtitle) about.addRow(['Period', text(formatDatesInText(result.subtitle))]);
   if (result.coverage_label) about.addRow(['Coverage', text(result.coverage_label)]);
   about.addRow(['Generated', formatDateTime(result.generated_at)]);
   for (const [k, v] of Object.entries(result.params || {})) if (!isBlank(v)) about.addRow([`Parameter: ${k}`, text(v)]);

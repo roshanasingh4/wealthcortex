@@ -1,8 +1,9 @@
+import { formatDatesInText } from '../format.js';
 import { stringify } from 'csv-stringify/sync';
 import { safeRows } from '../../../lib/safeCell.js';
 import { formatDateTime, labelledTotals, plainCell } from '../format.js';
 
-export const sectionTitle = (s) => [s.group, s.title].filter(Boolean).join(' - ');
+export const sectionTitle = (s) => formatDatesInText([s.group, s.title].filter(Boolean).join(' - '));
 
 /**
  * One CSV file for the whole report. Sections follow each other, each introduced by a title row.
@@ -10,7 +11,7 @@ export const sectionTitle = (s) => [s.group, s.title].filter(Boolean).join(' - '
  */
 export function renderCsv(result) {
   const out = [[result.title]];
-  if (result.subtitle) out.push([result.subtitle]);
+  if (result.subtitle) out.push([formatDatesInText(result.subtitle)]);
   if (result.coverage_label) out.push(['Coverage', result.coverage_label]);
   out.push(['Generated', formatDateTime(result.generated_at)]);
   for (const s of result.sections) {

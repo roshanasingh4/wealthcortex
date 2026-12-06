@@ -4,7 +4,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MoreHorizontal, Pencil, Plus, SearchX, Trash2 } from 'lucide-react';
 import { api, errorMessage, lookup } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
-import { formatQty } from '../lib/format.js';
+import { formatLabel, formatQty } from '../lib/format.js';
 import { ConfirmDialog, DataTable, DropdownMenu, EmptyState, ErrorState, FilterBar, FilterChip, IconButton, LinkButton, MenuItem, MenuSeparator, PageHeader, Pagination, PHONE_QUERY, RefPicker, RowCard, SearchInput, Skeleton, SkeletonTable, useMediaQuery, useToast } from '../ui';
 import { navIcon } from '../shell/navIcons.js';
 import { APPROVAL_KEY, columnItems, resolveColumns, useAvailableWidth, useColumnPrefs } from './columns.js';
@@ -88,7 +88,7 @@ function columnFor(field, refLabels, { resource, canReveal, tight = false } = {}
         render: (row) => {
           const id = row[field.name];
           if (id === null || id === undefined) return '—';
-          return embeddedRefLabel(row, field) ?? (refLabels[field.resource] && refLabels[field.resource].get(String(id))) ?? `#${id}`;
+          return formatLabel(embeddedRefLabel(row, field) ?? (refLabels[field.resource] && refLabels[field.resource].get(String(id)))) ?? `#${id}`;
         },
       };
     default:
@@ -236,7 +236,7 @@ export function ResourceList() {
   const filtered = filterKeys.length > 0;
   const chipsSet = filterKeys.some((key) => key !== 'q');
   const total = (list.data && list.data.total) || 0;
-  const nameOf = (row) => String(row[resource.labelField] ?? row.name ?? row.code ?? `#${row.id}`);
+  const nameOf = (row) => String(formatLabel(row[resource.labelField] ?? row.name ?? row.code) ?? `${resource.label || name} ${row.id}`);
   const newButton = canWrite ? (
     <LinkButton to={`/r/${name}/new`} variant="primary" icon={Plus}>
       New {singular}

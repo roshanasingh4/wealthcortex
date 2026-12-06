@@ -60,7 +60,7 @@ export function ActionRequests({ requests }) {
           rowKey="id"
           caption="Actions waiting for a second approver"
           columns={[
-            { key: 'kind_label', label: 'Action', render: (r) => <span className="admin-request__what"><strong>{r.kind_label}</strong><span>{target(r)}</span></span> },
+            { key: 'kind_label', label: 'Action', render: (r) => <span className="admin-request__what admin-request__what--action"><strong>{r.kind_label}</strong><span>{target(r)}</span></span> },
             {
               key: 'reason', label: 'What and why', wrap: true, width: '100%',
               render: (r) => <span className="admin-request__what">{r.summary ? <span>{approvalLabel(r.summary)}</span> : null}<span className="admin-request__reason">Reason: {r.reason}</span></span>,

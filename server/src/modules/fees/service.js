@@ -8,6 +8,7 @@ import { audit } from '../../lib/audit.js';
 import { addDays, daysBetween, isDate, isLeapYear, today } from '../../lib/dates.js';
 import { formatInr, D, Decimal, ZERO } from '../../lib/money.js';
 import { getParam, mayDecideOn } from '../../lib/params.js';
+import { formatDate } from '../reports/format.js';
 import { ageingBucket } from '../clients/drawdowns.js';
 import { benchmarkReturn } from '../securities/prices.js';
 import { postTransaction, reverseTransaction } from '../transactions/service.js';
@@ -518,7 +519,7 @@ export async function postFeeRun(db, id, user) {
         try {
           const { txn } = await postTransaction(tx, {
             account_id: inv.account_id, type, trade_date: date, gross_amount: s2(amount), source: 'fee', source_ref: String(inv.id),
-            narration: `${inv.number}: ${what} ${inv.period_from} to ${inv.period_to}`,
+            narration: `${inv.number}: ${what} ${formatDate(inv.period_from)} to ${formatDate(inv.period_to)}`,
           }, user);
           txnIds.push(txn.id);
           return txn.id;

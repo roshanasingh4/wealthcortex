@@ -168,7 +168,7 @@ describe('benchmark over time', () => {
       { from: '2024-04-01', to: '2024-06-30', benchmark_id: one.id, benchmark_name: 'Index One' },
       { from: '2024-07-01', to: '2024-09-30', benchmark_id: two.id, benchmark_name: 'Index Two' },
     ]);
-    expect(t.notes.join(' ')).toMatch(/Index One up to 2024-06-30, then Index Two after that/);
+    expect(t.notes.join(' ')).toMatch(/Index One up to 30 Jun 2024, then Index Two after that/);
 
     // Month by month: each month takes the benchmark in force in it.
     const h = await periodHistory(db, [a.id], SIX.from, SIX.to, { method: 'twr_daily' });

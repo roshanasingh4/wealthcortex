@@ -2,6 +2,7 @@
 // and summarises latencies. No dependencies beyond Node and the `pg` driver the server already uses.
 
 import { execFileSync, spawn } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,7 +67,7 @@ export async function startApi({ database, port, env = {}, cwd = serverDir }) {
   const timer = setInterval(() => { const r = rss(); if (r > peak) peak = r; }, 250);
   timer.unref();
   return {
-    base, pid: child.pid, rss, peakRss: () => peak, resetPeak: () => { peak = rss(); }, output: () => output,
+    base, pid: child.pid, rss, peakRss: () => peak, resetPeak: () => { peak = rss(); }, output: () => output, exited: () => exited,
     stop: async () => {
       clearInterval(timer);
       if (exited) return;
@@ -77,23 +78,41 @@ export async function startApi({ database, port, env = {}, cwd = serverDir }) {
   };
 }
 
-/** One timed request. Never throws: a network failure is a sample with status 0. */
+/**
+ * One timed request. Never throws: a network failure is a sample with status 0. Uses node:http rather than fetch,
+ * whose client gives up on any response that takes more than five minutes to start (a whole-firm batch step can).
+ */
 export async function timed(base, token, method, url, body, { form = null, timeoutMs = 3600000 } = {}) {
   const started = performance.now();
   try {
-    const res = await fetch(`${base}${url}`, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && !form ? { 'Content-Type': 'application/json' } : {}) },
-      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
-      signal: AbortSignal.timeout(timeoutMs),
+    let payload = null;
+    const headers = { Authorization: `Bearer ${token}` };
+    if (form) {
+      const encoded = new Request('http://localhost/', { method: 'POST', body: form });
+      payload = Buffer.from(await encoded.arrayBuffer());
+      headers['Content-Type'] = encoded.headers.get('content-type');
+    } else if (body !== undefined) {
+      payload = Buffer.from(JSON.stringify(body));
+      headers['Content-Type'] = 'application/json';
+    }
+    if (payload) headers['Content-Length'] = String(payload.length);
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request(`${base}${url}`, { method, headers }, (r) => {
+        const chunks = [];
+        r.on('data', (c) => chunks.push(c));
+        r.on('end', () => resolve({ status: r.statusCode, headers: r.headers, buf: Buffer.concat(chunks) }));
+        r.on('error', reject);
+      });
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`)));
+      req.on('error', reject);
+      req.end(payload ?? undefined);
     });
-    const buf = Buffer.from(await res.arrayBuffer());
     const ms = performance.now() - started;
-    const st = res.headers.get('server-timing') || '';
+    const st = String(res.headers['server-timing'] || '');
     const db = /db;dur=([\d.]+);desc="(\d+)"/.exec(st);
     let json = null;
-    if ((res.headers.get('content-type') || '').includes('json')) { try { json = JSON.parse(buf.toString('utf8')); } catch { /* not JSON */ } }
-    return { status: res.status, ms, dbMs: db ? Number(db[1]) : null, queries: db ? Number(db[2]) : null, bytes: buf.length, json, headers: res.headers };
+    if (String(res.headers['content-type'] || '').includes('json')) { try { json = JSON.parse(res.buf.toString('utf8')); } catch { /* not JSON */ } }
+    return { status: res.status, ms, dbMs: db ? Number(db[1]) : null, queries: db ? Number(db[2]) : null, bytes: res.buf.length, json, headers: res.headers };
   } catch (err) {
     return { status: 0, ms: performance.now() - started, dbMs: null, queries: null, bytes: 0, json: null, error: String(err.message || err) };
   }

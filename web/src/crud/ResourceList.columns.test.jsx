@@ -267,3 +267,29 @@ describe('generic list columns', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Columns/ })).toBeInTheDocument());
   });
 });
+
+describe('records named by a date', () => {
+  it('shows a reference to one as a readable date, not the stored form', async () => {
+    const payments = {
+      name: 'payments', label: 'Payment', labelPlural: 'Payments', group: 'Clients', labelField: 'amount_due', writeRoles: ['admin'],
+      fields: [
+        { name: 'amount_due', label: 'Amount due', type: 'decimal', required: true },
+        { name: 'drawdown_id', label: 'Drawdown', type: 'ref', resource: 'drawdowns' },
+      ],
+    };
+    mockFetch({
+      'GET /api/meta/resources': [payments],
+      'GET /api/payments': { rows: [{ id: 1, amount_due: '1000.00', drawdown_id: 5, drawdown_id_label: '2025-09-16' }], total: 1, page: 1, pageSize: 50 },
+      'GET /api/drawdowns/lookup': [],
+    });
+    render(
+      <Providers route="/r/payments">
+        <Routes>
+          <Route path="/r/:resource" element={<ResourceList />} />
+        </Routes>
+      </Providers>,
+    );
+    expect(await screen.findByText('16 Sep 2025')).toBeInTheDocument();
+    expect(screen.queryByText('2025-09-16')).not.toBeInTheDocument();
+  });
+});

@@ -57,6 +57,12 @@ export function formatDate(v) {
   return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
 }
 
+/** Every bare ISO date inside a sentence -> '12 Mar 2026' ('2026-04-01 to 2026-06-30' -> '1 Apr 2026 to 30 Jun 2026'). */
+export function formatDatesInText(v) {
+  if (typeof v !== 'string') return v;
+  return v.replace(/(?<![\w./-])\d{4}-\d{2}-\d{2}(?![\w/-]|\.\w)/g, (iso) => formatDate(iso));
+}
+
 /** Timestamp -> '12 Mar 2026, 14:05' (UTC). */
 export function formatDateTime(v) {
   if (isBlank(v)) return '';

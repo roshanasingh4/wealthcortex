@@ -308,7 +308,7 @@ describe('7. complaints', () => {
 describe('9. large holdings', () => {
   it('lists securities above X% of a portfolio and issuers above Y% of all assets', async () => {
     const s = await largeHoldings(db, ctx);
-    expect(table(s, 0).title).toBe('Securities above 10.00% of a portfolio, 2025-03-31');
+    expect(table(s, 0).title).toBe('Securities above 10.00% of a portfolio, 31 Mar 2025');
     expect(table(s, 0).rows.map((r) => [r.account_code, r.security_name, r.value, r.pct_of_portfolio])).toEqual([
       [b.code, 'Alpha Group 8% 2030', '202000.00', '40.40'], [c.code, 'Beta Ventures', '100000.00', '33.33'],
       [a.code, 'Alpha Industries', '350000.00', '28.20'], [b.code, 'Sample Liquid Fund', '52000.00', '10.40'],
@@ -325,7 +325,7 @@ describe('8. investor disclosure statement', () => {
   it('ties value, flows, holdings, income, fees and performance for one account', async () => {
     const s = await disclosureStatement(db, { accountId: a.id, from: FROM, to: TO });
     expect(s.summary).toEqual({ opening: '1019800.00', inflows: '200000.00', outflows: '50000.00', movement: '71135.00', closing: '1240935.00', income: '2500.00', fees: '6115.00' });
-    expect(s.tables.map((t) => t.title)).toEqual(['Account details', 'Portfolio value', 'Holdings on 2025-03-31', 'Transactions in the period', 'Income received', 'Fees and charges', 'Performance against benchmark']);
+    expect(s.tables.map((t) => t.title)).toEqual(['Account details', 'Portfolio value', 'Holdings on 31 Mar 2025', 'Transactions in the period', 'Income received', 'Fees and charges', 'Performance against benchmark']);
     expect(s.tables[2].rows.map((r) => [r.security_name, r.value, r.weight_pct])).toEqual([['Alpha Industries', '350000.00', '28.20'], ['Cash and bank', '890935.00', '71.80']]);
     expect(s.tables[2].totals).toMatchObject({ value: '1240935.00', weight_pct: '100.00' });
     expect(s.tables[3].rows).toHaveLength(6);

@@ -116,6 +116,32 @@ function sendFile(res, { id, file_name: name, content_type: type, buffer }) {
   res.end(buffer);
 }
 
+/**
+ * A report shown on screen carries at most SCREEN_ROWS table rows: a whole-firm holdings statement at 10,000
+ * accounts is 176,000 rows and 134 MB of JSON, more than a browser can show. The row count, the totals and the
+ * notes are those of the whole report; the downloads (Excel, CSV, PDF) always carry every row.
+ */
+export const SCREEN_ROWS = 10000;
+export function forScreen(result) {
+  let left = SCREEN_ROWS;
+  const cut = new Map();
+  for (const section of result.sections) {
+    if (section.rows.length > left) cut.set(section, { ...section, rows: section.rows.slice(0, left) });
+    left = Math.max(0, left - section.rows.length);
+  }
+  if (!cut.size) return result;
+  const trim = (list) => list.map((section) => cut.get(section) ?? section);
+  const shown = result.sections.reduce((n, section) => n + (cut.get(section) ?? section).rows.length, 0);
+  const n = (v) => Number(v).toLocaleString('en-IN');
+  return {
+    ...result,
+    sections: trim(result.sections),
+    ...(result.groups ? { groups: result.groups.map((g) => ({ ...g, sections: trim(g.sections) })) } : {}),
+    truncated: { shown_rows: shown, row_count: result.row_count },
+    notes: [...result.notes, `Only the first ${n(shown)} lines are shown here. Download the report as Excel, CSV or PDF for all ${n(result.row_count)} rows.`],
+  };
+}
+
 const flat = (source) => Object.fromEntries(Object.entries(source && typeof source === 'object' && !Array.isArray(source) ? source : {}).filter(([, v]) => v === null || typeof v !== 'object'));
 
 export default {
@@ -148,7 +174,7 @@ export default {
     const run = asyncHandler(async (req, res) => {
       const raw = { ...flat(req.query), ...flat(req.body) };
       const format = Array.isArray(req.query.format) || Array.isArray(req.body?.format) ? 'unknown' : raw.format;
-      if (format === undefined || format === null || format === '' || format === 'json') return res.json(await runReport(req.db, req.params.code, raw, req.user));
+      if (format === undefined || format === null || format === '' || format === 'json') return res.json(forScreen(await runReport(req.db, req.params.code, raw, req.user)));
       sendFile(res, await generateRun(req.db, req.params.code, raw, format, req.user));
     });
     router.post('/reports/:code/run', requireRole(...RUN_ROLES), run);

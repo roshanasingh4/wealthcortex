@@ -168,8 +168,18 @@
 .wc-mfa__secret {
   font-family: var(--font-mono);
   font-size: var(--fs-13);
-  color: var(--text-primary);
+  color: var(--text);
   overflow-wrap: anywhere;
+}
+
+/* The key is typed by hand from here, so it wraps instead of being cut with an ellipsis. */
+.wc-mfa__manual .wc-copy {
+  align-items: flex-start;
+}
+
+.wc-mfa__manual .wc-copy__text {
+  overflow: visible;
+  white-space: normal;
 }
 
 .wc-mfa__codes {

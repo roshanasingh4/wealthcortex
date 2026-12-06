@@ -19,6 +19,7 @@ export const READS = [
   { name: 'holdings: one relationship manager', path: (c) => `/valuation/holdings?${qs({ scope_kind: 'relationship_manager', scope_id: c.rmStaffId, consolidate: true })}`, user: 'rm', w: 2 },
   { name: 'holdings: whole firm, consolidated, today', path: () => `/valuation/holdings?${qs({ ...firm, consolidate: true })}`, heavy: true },
   { name: 'holdings: whole firm, a year ago', path: (c) => `/valuation/holdings?${qs({ ...firm, consolidate: true, as_of: c.pastDate })}`, heavy: true },
+  { name: 'holdings: whole firm, a line per account', path: () => `/valuation/holdings?${qs(firm)}`, heavy: true },
   { name: 'valuation summary: whole firm', path: () => `/valuation/summary?${qs(firm)}`, heavy: true },
   { name: 'valuation by account: whole firm', path: () => `/valuation/accounts?${qs(firm)}`, heavy: true },
   { name: 'transactions: one account, first page', path: (c, i) => `/transactions?${qs({ ...acct(c, i), page: 1, pageSize: 50 })}`, w: 12 },

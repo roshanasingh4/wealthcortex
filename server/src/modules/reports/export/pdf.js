@@ -1,5 +1,5 @@
 import PDFDocument from 'pdfkit';
-import { formatCell, formatDateTime, isNumericType, labelledTotals } from '../format.js';
+import { formatCell, formatDatesInText, formatDateTime, isNumericType, labelledTotals } from '../format.js';
 import { sectionTitle } from './csv.js';
 
 const MARGIN = 36;
@@ -100,7 +100,7 @@ export function renderPdf(results, { firmName = '', footer = '' } = {}) {
     doc.font(BOLD).fontSize(15).fillColor(INK);
     text(fit(doc, pdfSafe(result.title), width()), MARGIN, y);
     y += 20;
-    const meta = [result.subtitle, result.coverage_label ? `Coverage: ${result.coverage_label}` : null, `Generated ${formatDateTime(result.generated_at)}`].filter(Boolean).join('  |  ');
+    const meta = [formatDatesInText(result.subtitle), result.coverage_label ? `Coverage: ${result.coverage_label}` : null, `Generated ${formatDateTime(result.generated_at)}`].filter(Boolean).join('  |  ');
     doc.font(FONT).fontSize(8.5).fillColor(MUTED);
     text(fit(doc, pdfSafe(meta), width()), MARGIN, y);
     y += 14;

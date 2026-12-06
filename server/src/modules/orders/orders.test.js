@@ -331,7 +331,8 @@ describe('blocks, deals and allocation', () => {
     expect(log.rows).toHaveLength(6);
     expect(log.rows[0]).toMatchObject({ deal_id: deal1.id, deal_ref: 'NB-7781', deal_status: 'posted', account_code: d1.code, quantity: '51.000000', gross_amount: '5202.0000', broker_name: 'Northfield Broking' });
     const open = await getReport('open-orders').run(db, { accountIds });
-    expect(open.rows.map((r) => r.status)).toEqual(['part_filled', 'part_filled', 'part_filled', 'blocked']);
+    expect(open.rows.map((r) => r.status)).toEqual(['Part filled', 'Part filled', 'Part filled', 'In a block']);
+    expect(open.rows[0]).toMatchObject({ side: expect.stringMatching(/^(Buy|Sell)$/), order_type: expect.stringMatching(/^(Market|Limit)$/) });
     const all = await getReport('order-log').run(db, { accountIds, params: { from: '2000-01-01', to: '2100-01-01' } });
     expect(all.rows).toHaveLength(4);
   });

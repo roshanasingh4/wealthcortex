@@ -68,6 +68,14 @@ const ORDER_COLUMNS = [
   { key: 'reason_name', label: 'Reason', type: 'text' }, { key: 'source', label: 'Source', type: 'text' }, { key: 'batch_id', label: 'Batch', type: 'integer' },
   { key: 'block_id', label: 'Block', type: 'integer' }, { key: 'created_by_name', label: 'Created by', type: 'text' }, { key: 'verified_by_name', label: 'Verified by', type: 'text' },
 ];
+// Reports show words, not the stored codes.
+const ORDER_WORDS = {
+  side: { buy: 'Buy', sell: 'Sell' },
+  order_type: { market: 'Market', limit: 'Limit' },
+  status: { draft: 'Draft', verified: 'Verified', blocked: 'In a block', sent: 'Sent to broker', part_filled: 'Part filled', filled: 'Filled', cancelled: 'Cancelled', rejected: 'Rejected' },
+  source: { manual: 'Entered by hand', rebalance: 'Rebalance', plan: 'Systematic plan' },
+};
+const orderReportRow = (row) => ({ ...row, ...Object.fromEntries(Object.entries(ORDER_WORDS).map(([key, words]) => [key, words[row[key]] ?? row[key]])) });
 const rangeParams = [
   { name: 'from', label: 'From', type: 'date', required: true, default: 'month_start' },
   { name: 'to', label: 'To', type: 'date', required: true, default: 'processing_date' },
@@ -77,7 +85,7 @@ registerReport({
   code: 'order-log', name: 'Order log', category: 'Operations', description: 'Every order raised in the period with its status and fill', params: rangeParams,
   async run(db, { accountIds, params }) {
     const { rows } = await listOrders(db, accountIds, { from: params?.from, to: params?.to, pageSize: 500 });
-    return { title: 'Order log', subtitle: `${params?.from ?? ''} to ${params?.to ?? ''}`, columns: ORDER_COLUMNS, rows: rows.reverse() };
+    return { title: 'Order log', subtitle: `${params?.from ?? ''} to ${params?.to ?? ''}`, columns: ORDER_COLUMNS, rows: rows.reverse().map(orderReportRow) };
   },
 });
 
@@ -85,7 +93,7 @@ registerReport({
   code: 'open-orders', name: 'Open orders', category: 'Operations', description: 'Orders that are not yet filled or cancelled',
   async run(db, { accountIds }) {
     const { rows } = await listOrders(db, accountIds, { status: OPEN_STATUSES.join(','), pageSize: 500 });
-    return { title: 'Open orders', columns: ORDER_COLUMNS, rows: rows.reverse() };
+    return { title: 'Open orders', columns: ORDER_COLUMNS, rows: rows.reverse().map(orderReportRow) };
   },
 });
 

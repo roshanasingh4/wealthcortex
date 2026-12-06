@@ -79,6 +79,8 @@ describe('TransferPage', () => {
     );
     expect(screen.getByRole('heading', { name: 'Transfer between accounts' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Post transfer' })).toBeDisabled();
+    // The busy state goes through the Button's own prop, never as a stray DOM attribute.
+    expect(screen.getByRole('button', { name: 'Post transfer' })).not.toHaveAttribute('loading');
     expect(screen.getByText(/Still needed: Account to transfer from, Account to transfer to, Security, Quantity, Value per unit\./)).toBeInTheDocument();
   });
 

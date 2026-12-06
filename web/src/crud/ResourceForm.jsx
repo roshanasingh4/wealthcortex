@@ -5,7 +5,7 @@ import { ArrowUpRight, SearchX } from 'lucide-react';
 import { api, errorMessage, fieldErrors } from '../lib/api.js';
 import { hasRole, useAuth } from '../lib/auth.jsx';
 import { useFirmContext } from '../lib/firm.jsx';
-import { formatDateTime } from '../lib/format.js';
+import { formatDateTime, formatLabel } from '../lib/format.js';
 import { safeReturnPath } from '../lib/returnTo.js';
 import {
   Banner,
@@ -293,7 +293,7 @@ export function ResourceForm() {
 
   const canWrite = hasRole(user, resource.writeRoles || []);
   const shown = fields.filter((field) => !(isNew && field.readOnly));
-  const title = isNew ? `New ${lower}` : String((row && (row[resource.labelField] ?? row.name ?? row.code)) || `${label} ${id}`);
+  const title = isNew ? `New ${lower}` : String((row && formatLabel(row[resource.labelField] ?? row.name ?? row.code)) || `${label} ${id}`);
 
   // Maker-checker: the last person to change the row may not approve it.
   const status = resource.approval && row ? row.approval_status : null;

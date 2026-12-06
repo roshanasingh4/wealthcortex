@@ -71,6 +71,10 @@ export default {
   Throw `new HttpError(status, code, message, details)`.
 - Lists: `GET /api/<resource>?q=&page=1&pageSize=50&sort=name&dir=asc&<field>=<value>`
   → `{ rows, total, page, pageSize }`. Add `lookup=1` to get `[{ id, label }]` for pickers.
+  Anything a screen asks for must stay bounded at a 10,000-account firm: lists page, pickers search on the server,
+  and work over many accounts reads them in batches, groups rows with a `Map` rather than filtering per account,
+  and never reads a list page by page (docs/performance.md). `test/perf-guard.test.js` counts statements to keep
+  it that way.
 - Single: `GET /api/<resource>/:id`. Create: `POST` → 201 with the row. Update: `PUT /:id`.
   Delete: `DELETE /:id` → 204.
 - Dates are `'YYYY-MM-DD'`. Decimals are strings. Field names are `snake_case` everywhere,

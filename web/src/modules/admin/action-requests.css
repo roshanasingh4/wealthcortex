@@ -5,6 +5,13 @@
   min-width: 0;
 }
 
+/* The action and what it is on stay on one line each where there is room; the reason column takes the rest. */
+@media (min-width: 768px) {
+  .admin-request__what--action {
+    white-space: nowrap;
+  }
+}
+
 .admin-request__what strong {
   font-weight: var(--fw-medium, 500);
 }

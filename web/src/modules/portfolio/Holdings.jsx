@@ -50,7 +50,9 @@ const CSV_COLUMNS = [
 export function HoldingsView({ scope, showAllocation = true }) {
   const coverage = useCoverage();
   const [groupBy, setGroupBy] = useState('asset_class');
-  const [combine, setCombine] = useState(false);
+  // The whole firm starts combined by security: one line per account and security is tens of thousands of lines at a
+  // large firm (docs/performance.md). Any narrower coverage starts with a line per account.
+  const [combine, setCombine] = useState(() => !scope && coverage.scope_kind === 'firm');
   const [position, setPosition] = useState(null);
 
   const where = scope || { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined };

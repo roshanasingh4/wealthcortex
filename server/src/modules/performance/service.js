@@ -15,6 +15,7 @@ import { visibility } from '../../lib/access.js';
 import { addDays, addMonths, addYears, daysBetween, eachDay, fyStart, isDate, isWeekend, monthEnd, monthStart, today } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { ensureParam, getParam } from '../../lib/params.js';
+import { formatDate } from '../reports/format.js';
 import { benchmarkReturn } from '../securities/prices.js';
 import { rebuildDaily } from '../valuation/service.js';
 import {
@@ -506,7 +507,7 @@ async function scheduleLevels(db, segments, dates, calc) {
 const scheduleNotes = async (schedule, calc) => {
   const notes = [];
   if (schedule.changed) {
-    notes.push(`The benchmark changed during the period: ${schedule.segments.map((s, i) => `${s.benchmark?.name ?? 'none'}${i < schedule.segments.length - 1 ? ` up to ${s.to}` : ' after that'}`).join(', then ')}. Each is measured over its own days and the pieces are chain-linked.`);
+    notes.push(`The benchmark changed during the period: ${schedule.segments.map((s, i) => `${s.benchmark?.name ?? 'none'}${i < schedule.segments.length - 1 ? ` up to ${formatDate(s.to)}` : ' after that'}`).join(', then ')}. Each is measured over its own days and the pieces are chain-linked.`);
   }
   for (const s of schedule.segments) {
     if (s.benchmark && await calc.isBlend(s.benchmark.id)) {

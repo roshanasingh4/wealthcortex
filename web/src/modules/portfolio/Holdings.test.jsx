@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { Providers, mockFetch } from '../../test/helpers.jsx';
 import { Holdings } from './Holdings.jsx';
 import { gainPct, holdingsSummary, priceFlag, sortRows, withShare } from './holdingsMath.js';
@@ -49,7 +49,9 @@ const COMBINED = {
 
 const SUMMARY = { as_of: '2026-12-01', rows: PER_ACCOUNT.groups, totals: PER_ACCOUNT.totals };
 
-function setup() {
+// A family's coverage: the whole firm starts combined by security (see the last test).
+function setup({ coverage = { scope_kind: 'family_group', scope_id: 7, scope_label: 'Iyer family' } } = {}) {
+  if (coverage) window.localStorage.setItem('wc_coverage', JSON.stringify(coverage));
   const fetchMock = mockFetch({
     'GET /api/valuation/holdings': (url) => (url.includes('consolidate=true') ? COMBINED : url.includes('group_by=none') ? { ...PER_ACCOUNT, groups: [{ key: 'ALL', label: 'All holdings' }], rows: PER_ACCOUNT.rows.map((r) => ({ ...r, group: 'ALL' })) } : PER_ACCOUNT),
     'GET /api/valuation/summary': SUMMARY,
@@ -66,6 +68,18 @@ const cells = (row) => within(row).getAllByRole('cell').map((c) => c.textContent
 const urls = (fetchMock) => fetchMock.mock.calls.map(([url]) => String(url)).filter((u) => u.includes('/valuation/holdings'));
 
 describe('Holdings', () => {
+  afterEach(() => window.localStorage.removeItem('wc_coverage'));
+
+  it('starts combined by security for the whole firm, and a line per account can still be asked for', async () => {
+    const user = userEvent.setup();
+    const fetchMock = setup({ coverage: null });
+    await screen.findByRole('row', { name: /2 accounts/ });
+    expect(urls(fetchMock)[0]).toContain('consolidate=true');
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    await user.click(screen.getByRole('switch', { name: 'Combine accounts' }));
+    await waitFor(() => expect(urls(fetchMock).at(-1)).not.toContain('consolidate'));
+  });
+
   it('shows the summary strip, with invested cost and gain % worked out from the security rows', async () => {
     setup();
     // Headline cards show whole rupees and keep the exact figure in the title.

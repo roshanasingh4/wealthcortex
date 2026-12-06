@@ -7,6 +7,7 @@ import { badRequest } from '../../http.js';
 import { addDays, daysBetween } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
 import { getParam } from '../../lib/params.js';
+import { formatDate } from '../reports/format.js';
 import { computeReturns, ensureDaily, periodTable, resolveBenchmark } from '../performance/service.js';
 import { benchmarkReturn } from '../securities/index.js';
 import { valuationAsOf } from '../valuation/service.js';
@@ -174,10 +175,10 @@ export async function clientAssetsSummary(db, { accountIds, from, to, strategy_i
   return {
     key: 'client-assets', title: 'Clients and assets',
     tables: [
-      { title: `Clients and assets by client category, ${to}`, columns: columns('Client category'), ...byCategory },
-      { title: `Clients and assets by service type, ${to}`, columns: columns('Service type'), ...byService },
+      { title: `Clients and assets by client category, ${formatDate(to)}`, columns: columns('Client category'), ...byCategory },
+      { title: `Clients and assets by service type, ${formatDate(to)}`, columns: columns('Service type'), ...byService },
       {
-        title: `Assets reconciliation, ${from} to ${to}`,
+        title: `Assets reconciliation, ${formatDate(from)} to ${formatDate(to)}`,
         columns: [col('category', 'Service type'), money('opening', 'Opening assets'), money('inflows', 'Inflows'), money('outflows', 'Outflows'), money('movement', 'Market movement', { signed: true }), money('closing', 'Closing assets')],
         rows: reconRows, totals: reconTotals,
       },
@@ -214,7 +215,7 @@ export async function assetsByCategory(db, { accountIds, to, strategy_id: strate
   return {
     key: 'assets-by-category', title: 'Assets by investment category',
     tables: [{
-      title: `Assets by investment category, ${to}`,
+      title: `Assets by investment category, ${formatDate(to)}`,
       columns: [col('category', 'Investment category'), col('positions', 'Positions', 'integer'), money('value', 'Value'), percent('pct', '% of total')],
       rows, totals: { value: f2(net), pct: net.gt(0) ? '100.00' : null },
     }],
@@ -253,7 +254,7 @@ export async function performanceByStrategy(db, { accountIds, from, to, strategy
   return {
     key: 'performance', title: 'Performance by investment approach',
     tables: [{
-      title: `Performance by strategy against its benchmark, to ${to}`,
+      title: `Performance by strategy against its benchmark, to ${formatDate(to)}`,
       columns: [col('strategy', 'Strategy'), col('measure', 'Measure'), percent('period', `${from} to ${to}`, { signed: true }), ...PERIOD_KEYS.map((k) => percent(k, PERIOD_LABELS[k], { signed: true }))],
       rows,
     }],
@@ -296,8 +297,8 @@ export async function portfolioTurnover(db, { accountIds, from, to, strategy_id:
   return {
     key: 'turnover', title: 'Portfolio turnover',
     tables: [
-      { title: `Turnover by strategy, ${from} to ${to}`, columns: [col('strategy', 'Strategy'), col('accounts', 'Accounts', 'integer'), ...figures], rows: strategyRows, totals: totalsOf(strategyRows) },
-      { title: `Turnover by account, ${from} to ${to}`, columns: [col('account_code', 'Account'), col('account_name', 'Name'), col('strategy', 'Strategy'), ...figures], rows: accountRows.map(({ strategy_id: _s, ...r }) => r), totals: totalsOf(accountRows) },
+      { title: `Turnover by strategy, ${formatDate(from)} to ${formatDate(to)}`, columns: [col('strategy', 'Strategy'), col('accounts', 'Accounts', 'integer'), ...figures], rows: strategyRows, totals: totalsOf(strategyRows) },
+      { title: `Turnover by account, ${formatDate(from)} to ${formatDate(to)}`, columns: [col('account_code', 'Account'), col('account_name', 'Name'), col('strategy', 'Strategy'), ...figures], rows: accountRows.map(({ strategy_id: _s, ...r }) => r), totals: totalsOf(accountRows) },
     ],
     notes: [
       'Turnover = the lesser of purchases and sales in the period / average assets, shown as a percent. It is not annualized.',
@@ -348,7 +349,7 @@ export async function feesAndExpenses(db, { accountIds, from, to, strategy_id: s
   return {
     key: 'fees-expenses', title: 'Fees and expenses charged',
     tables: [
-      { title: `Fees and expenses by strategy, ${from} to ${to}`, columns: [col('strategy', 'Strategy'), money('average_assets', 'Average assets'), ...labels.map(([k, l]) => money(k, l))], rows: amountRows, totals: amountTotals },
+      { title: `Fees and expenses by strategy, ${formatDate(from)} to ${formatDate(to)}`, columns: [col('strategy', 'Strategy'), money('average_assets', 'Average assets'), ...labels.map(([k, l]) => money(k, l))], rows: amountRows, totals: amountTotals },
       { title: 'As a percent of average assets', columns: [col('strategy', 'Strategy'), money('average_assets', 'Average assets'), ...labels.map(([k, l]) => percent(k, l))], rows: amountRows.map(pctRow), totals: pctRow({ strategy: '', ...amountTotals }) },
     ],
     notes: [
@@ -389,17 +390,17 @@ export async function relatedParties(db, { accountIds, from, to, strategy_id: st
     key: 'related-parties', title: 'Related parties and brokers',
     tables: [
       {
-        title: `Holdings in related-party securities, ${to}`,
+        title: `Holdings in related-party securities, ${formatDate(to)}`,
         columns: [col('account_code', 'Account'), col('account_name', 'Name'), col('security_name', 'Security'), col('relationship', 'Relationship'), col('quantity', 'Quantity', 'quantity'), money('value', 'Value'), percent('pct_of_portfolio', '% of portfolio')],
         rows: holdingRows, totals: { value: f2(sumOf(holdingRows, 'value')), pct_of_portfolio: ratioPct(sumOf(holdingRows, 'value'), totalAssets) },
       },
       {
-        title: `Transactions in related-party securities, ${from} to ${to}`,
+        title: `Transactions in related-party securities, ${formatDate(from)} to ${formatDate(to)}`,
         columns: [col('trade_date', 'Date', 'date'), col('account_code', 'Account'), col('security_name', 'Security'), col('relationship', 'Relationship'), col('type_name', 'Transaction'), col('quantity', 'Quantity', 'quantity'), money('gross_amount', 'Amount')],
         rows: txns.map((t) => ({ ...t, relationship: relation.get(t.security_id), gross_amount: f2(t.gross_amount) })), totals: { gross_amount: f2(sumOf(txns, 'gross_amount')) },
       },
       {
-        title: `Brokerage paid by broker, ${from} to ${to}`,
+        title: `Brokerage paid by broker, ${formatDate(from)} to ${formatDate(to)}`,
         columns: [col('broker', 'Broker'), col('trades', 'Trades', 'integer'), money('traded_value', 'Value traded'), money('brokerage', 'Brokerage'), percent('pct', '% of brokerage')],
         rows: brokers.map((b, i) => ({ ...b, traded_value: f2(b.traded_value), brokerage: f2(b.brokerage), pct: brokerPcts[i] })),
         totals: { trades: brokers.reduce((n, b) => n + b.trades, 0), traded_value: f2(sumOf(brokers, 'traded_value')), brokerage: f2(sumOf(brokers, 'brokerage')), pct: sumOf(brokers, 'brokerage').gt(0) ? '100.00' : null },
@@ -443,12 +444,12 @@ export async function complaintsSummary(db, { from, to, strategy_id: strategyId 
     key: 'complaints', title: 'Complaints',
     tables: [
       {
-        title: `Complaints register summary, ${from} to ${to}`,
+        title: `Complaints register summary, ${formatDate(from)} to ${formatDate(to)}`,
         columns: [col('category', 'Category'), col('opening', 'Pending at start', 'integer'), col('received', 'Received', 'integer'), col('resolved', 'Resolved', 'integer'), col('closing', 'Pending at end', 'integer'), col('average_days', 'Average days to resolve', 'quantity')],
         rows: shown, totals: { opening: t.opening, received: t.received, resolved: t.resolved, closing: t.closing, average_days: avgDays(t.days, t.resolved) },
       },
       {
-        title: `Complaints pending on ${to}`,
+        title: `Complaints pending on ${formatDate(to)}`,
         columns: [col('received_date', 'Received', 'date'), col('complainant_name', 'Complainant'), col('account_code', 'Account'), col('category', 'Category'), col('days_open', 'Days open', 'integer'), col('age', 'Age')],
         rows: pending,
       },
@@ -487,8 +488,8 @@ export async function largeHoldings(db, { accountIds, to, strategy_id: strategyI
   return {
     key: 'large-holdings', title: 'Large holdings and concentration',
     tables: [
-      { title: `Securities above ${limitX.toFixed(2)}% of a portfolio, ${to}`, columns: [col('account_code', 'Account'), col('account_name', 'Name'), col('security_name', 'Security'), money('value', 'Value'), percent('pct_of_portfolio', '% of portfolio')], rows: big },
-      { title: `Issuers above ${limitY.toFixed(2)}% of all assets, ${to}`, columns: [col('issuer', 'Issuer'), col('securities', 'Securities', 'integer'), col('accounts', 'Accounts', 'integer'), money('value', 'Value'), percent('pct_of_assets', '% of all assets')], rows: issuerRows },
+      { title: `Securities above ${limitX.toFixed(2)}% of a portfolio, ${formatDate(to)}`, columns: [col('account_code', 'Account'), col('account_name', 'Name'), col('security_name', 'Security'), money('value', 'Value'), percent('pct_of_portfolio', '% of portfolio')], rows: big },
+      { title: `Issuers above ${limitY.toFixed(2)}% of all assets, ${formatDate(to)}`, columns: [col('issuer', 'Issuer'), col('securities', 'Securities', 'integer'), col('accounts', 'Accounts', 'integer'), money('value', 'Value'), percent('pct_of_assets', '% of all assets')], rows: issuerRows },
     ],
     notes: [`A portfolio is one account; all assets are the net value of every account in the selection (${f2(total)}). A security with no issuer recorded is treated as its own issuer.`],
   };
@@ -542,7 +543,7 @@ export async function aifFundSummary(db, { to, strategy_id: strategyId = null, v
     key: 'aif-summary', title: 'Alternative fund summary',
     tables: [
       {
-        title: `Corpus, commitments and net assets, ${to}`,
+        title: `Corpus, commitments and net assets, ${formatDate(to)}`,
         columns: [col('fund', 'Fund'), money('corpus', 'Corpus (commitments)'), money('drawn', 'Drawn'), money('received', 'Received'), money('undrawn', 'Undrawn'), money('investments', 'Investments'), money('net_assets', 'Net assets'),
           col('units', 'Units', 'quantity'), col('nav_per_unit', 'NAV per unit', 'price'), col('nav_date', 'NAV date', 'date'), col('investors', 'Investors', 'integer')],
         rows: summary,
@@ -619,7 +620,7 @@ export async function disclosureStatement(db, { accountId, from, to, disclaimer 
         ],
       },
       {
-        title: `Holdings on ${to}`,
+        title: `Holdings on ${formatDate(to)}`,
         columns: [col('security_name', 'Security'), col('asset_class', 'Asset class'), col('quantity', 'Quantity', 'quantity'), money('cost', 'Cost'), col('price', 'Price', 'price'), money('value', 'Value'), percent('weight_pct', 'Weight')],
         rows: holdingRows, totals: { cost: f2(sumOf(holdingRows, 'cost')), value: f2(net), weight_pct: net.gt(0) ? '100.00' : null },
       },

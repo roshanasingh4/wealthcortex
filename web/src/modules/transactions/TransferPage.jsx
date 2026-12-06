@@ -117,7 +117,7 @@ export function TransferPage() {
           <LinkButton to="/transactions" variant="secondary">
             Cancel
           </LinkButton>
-          <Button type="submit" variant="primary" icon={ArrowRightLeft} loading={save.isPending} disabled={missing.length > 0 || Boolean(sameAccount)}>
+          <Button type="submit" variant="primary" icon={ArrowRightLeft} busy={save.isPending} disabled={missing.length > 0 || Boolean(sameAccount)}>
             Post transfer
           </Button>
         </FormActions>

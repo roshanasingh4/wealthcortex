@@ -130,6 +130,17 @@ describe('TransactionForm', () => {
     expect(screen.getByLabelText(/^Quantity/)).toHaveAttribute('aria-invalid', 'true');
   });
 
+  it('clears the message under a field once that field is changed', async () => {
+    const user = userEvent.setup();
+    setup({ 'POST /api/transactions': [422, { error: { code: 'business_rule', message: 'Quantity must be greater than zero', details: [{ path: 'quantity', message: 'Must be greater than zero' }] } }] });
+    await user.type(await screen.findByLabelText(/^Quantity/), '0');
+    await user.click(screen.getByRole('button', { name: 'Save transaction' }));
+    expect(await screen.findByText('Must be greater than zero')).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/^Quantity/), '5');
+    expect(screen.queryByText('Must be greater than zero')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^Quantity/)).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
   it('"Save and add another" keeps the account, date and broker and clears the rest', async () => {
     const user = userEvent.setup();
     const fetchMock = setup({ 'GET /api/brokers': [{ id: 3, label: 'Northfield Broking' }] });

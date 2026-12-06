@@ -282,14 +282,30 @@ firm, not separation between firms (security.md, "Per-client isolation").
 
 ## 7. Sizing
 
-See [docs/performance.md](performance.md) for measured figures (users, accounts, transactions per server
-size) and for PostgreSQL settings. Until you have measured your own load, things that do not depend on those
-figures:
+[performance.md](performance.md) has the measurements, how they were made and how to repeat them on your own
+hardware. Measured on one 18-core machine with PostgreSQL 16 at its default settings on the same machine:
 
-- The application is one Node.js process and uses one CPU core for request handling; large reports and
-  day-end processing run in the same process. It holds at most 10 database connections.
+| Firm | Database | Busy screens, one user | Whole-firm screens | One business day of daily processing |
+|---|---:|---:|---:|---:|
+| 500 accounts, 3 years of history | 1.3 GB | under 60 ms | 0.1 to 0.5 s; returns of every account 1.4 s | 2.7 s |
+| 2,000 accounts, 4 years | 7 GB | under 120 ms | 0.3 to 2 s; returns of every account 5.8 s | 12.4 s |
+| 10,000 accounts, 5 years | 48 GB | under 250 ms | 2 to 7 s; returns of every account 31 s | 103 s |
+
+Starting points (**extrapolated** from those figures, not measured on such servers): for up to 2,000 accounts an
+application server with 2 vCPU and 4 GB and a database with 4 vCPU, 16 GB and 60 GB of SSD; for 10,000 accounts
+4 vCPU and 6 GB for the application and 8 vCPU, 32 to 64 GB and 250 GB of SSD for the database. Plan about 1 MB of
+database per account per year of history, three times that for the write-ahead log and a backup. The PostgreSQL
+settings to start from are in performance.md, "Sizing".
+
+Things that hold whatever the size:
+
+- The application is one Node.js process and uses one CPU core for request handling; large reports and day-end
+  processing run in the same process, so a firm-wide fee run or a whole-firm return calculation slows everybody
+  else while it runs: schedule them out of hours. It holds at most `PG_POOL_MAX` database connections (default 20);
+  pool size and timeouts are set in the environment (`.env.example`, "Database").
 - Uploads, imports and generated reports are held in memory while they are processed and are stored in the
-  database, so database storage grows with documents and stored reports as well as with transactions.
+  database, so database storage grows with documents and stored reports as well as with transactions. PDF and
+  spreadsheet reports are limited to 20,000 and 100,000 rows; larger ones are downloaded as CSV.
 - Sign-in rate limits and the report scheduler live inside the process. Run **one application container per
   firm**; several behind a load balancer would each count rate limits separately and each run the schedules.
 - Give the database fast storage and plan disk for the data, the write-ahead log and at least one backup.

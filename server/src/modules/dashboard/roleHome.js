@@ -15,6 +15,7 @@ import { badRequest, forbidden } from '../../http.js';
 import { visibility } from '../../lib/access.js';
 import { addDays, today } from '../../lib/dates.js';
 import { D, ZERO } from '../../lib/money.js';
+import { formatDate } from '../reports/format.js';
 import { findStalePrices } from '../securities/prices.js';
 import { summary } from './service.js';
 
@@ -100,7 +101,7 @@ async function operationsHome(ctx) {
     const late = await optionalFunction('backdatedEntries', ctx);
     if (late) {
       const found = await late(db).catch(() => null);
-      if (found) t.card('needs_recalculation', 'Closed days needing recalculation', found.dates.length, { link: '/processing', hint: found.earliest_date ? `From ${found.earliest_date}` : 'None' });
+      if (found) t.card('needs_recalculation', 'Closed days needing recalculation', found.dates.length, { link: '/processing', hint: found.earliest_date ? `From ${formatDate(found.earliest_date)}` : 'None' });
     }
     t.card('pending_imports', 'Import batches to approve or post', await t.count('import_batch',
       "t.status in ('validated', 'pending_approval', 'approved') and not exists (select 1 from import_template it where it.code = t.template_code and it.target = 'statement')"),

@@ -95,6 +95,24 @@ export function formatDate(value) {
   return `${Number(match[3])} ${month} ${match[1]}`;
 }
 
+/**
+ * A record's name as text. Some records are named by a date (a price, a drawdown); a bare
+ * 'YYYY-MM-DD' is shown as '12 Mar 2026', anything else is returned unchanged.
+ */
+export function formatLabel(value) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value);
+  return value;
+}
+
+/**
+ * Bare 'YYYY-MM-DD' dates inside a sentence ('2026-04-01 to 2026-06-30') shown as '1 Apr 2026'.
+ * A date that is part of a name or a file ('statement-2026-12-04.csv') is left as it is.
+ */
+export function formatDatesInText(text) {
+  if (typeof text !== 'string') return text;
+  return text.replace(/(?<![\w./-])\d{4}-\d{2}-\d{2}(?![\w/-]|\.\w)/g, (iso) => formatDate(iso));
+}
+
 /** ISO timestamp → '12 Mar 2026, 14:05' in the user's local time. */
 export function formatDateTime(value) {
   if (isBlank(value)) return EMPTY;

@@ -158,7 +158,16 @@ export function TransactionForm() {
   const allTypes = types.data || [];
   const type = allTypes.find((t) => t.code === typeCode) || null;
   const familyTypes = typesForFamily(allTypes, familyId);
-  const set = (patch) => setValues((v) => ({ ...v, ...patch }));
+  // Changing a field clears the message that was shown under it.
+  const set = (patch) => {
+    setValues((v) => ({ ...v, ...patch }));
+    setErrors((current) => {
+      if (!Object.keys(patch).some((key) => current[key])) return current;
+      const next = { ...current };
+      for (const key of Object.keys(patch)) delete next[key];
+      return next;
+    });
+  };
 
   // Amend: load the original into the form once.
   const loaded = useRef(false);

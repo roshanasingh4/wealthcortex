@@ -124,6 +124,20 @@
   cursor: not-allowed;
 }
 
+/* A disabled button keeps its own text colour under the pointer (the plain hover rule above
+   would turn primary text dark on its dark fill). */
+.wc-btn--primary:is(:disabled, [aria-disabled='true']) {
+  color: var(--primary-text);
+}
+
+.wc-btn--danger:is(:disabled, [aria-disabled='true']) {
+  color: var(--negative);
+}
+
+.wc-btn--danger-solid:is(:disabled, [aria-disabled='true']) {
+  color: var(--negative-solid-text);
+}
+
 .wc-btn.is-busy {
   opacity: 0.8;
   cursor: progress;

@@ -255,6 +255,18 @@
   white-space: normal;
 }
 
+/* A table wider than the screen keeps its empty or error message in view: the message is
+   as wide as the visible part of the table and stays put while the columns scroll. */
+.wc-table-wrap:has(> .wc-table > tbody > .wc-table__state:not(.wc-table__state--hidden)) {
+  container-type: inline-size;
+}
+
+.wc-table__state > td > * {
+  position: sticky;
+  left: var(--space-2);
+  max-width: calc(100cqi - 2 * var(--space-2));
+}
+
 .wc-table__state--hidden > td {
   height: 0;
   padding: 0;

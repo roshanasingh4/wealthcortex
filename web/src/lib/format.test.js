@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY, formatDate, formatMoney, formatPct, formatQty, humanize, signClass } from './format.js';
+import { EMPTY, formatDate, formatDatesInText, formatLabel, formatMoney, formatPct, formatQty, humanize, signClass } from './format.js';
 
 describe('formatMoney', () => {
   it('groups digits the Indian way with two decimals', () => {
@@ -105,5 +105,27 @@ describe('humanize', () => {
   it('makes sentence case from snake case', () => {
     expect(humanize('awaiting_approval')).toBe('Awaiting approval');
     expect(humanize('')).toBe('');
+  });
+});
+
+describe('formatLabel', () => {
+  it('shows a record named by a bare date as a readable date', () => {
+    expect(formatLabel('2025-09-16')).toBe('16 Sep 2025');
+  });
+  it('leaves other names, and dates inside a name, unchanged', () => {
+    expect(formatLabel('Sharma family')).toBe('Sharma family');
+    expect(formatLabel('364-Day Treasury Bill (2027-05-03)')).toBe('364-Day Treasury Bill (2027-05-03)');
+    expect(formatLabel(undefined)).toBeUndefined();
+  });
+});
+
+describe('formatDatesInText', () => {
+  it('shows bare dates in a sentence readably', () => {
+    expect(formatDatesInText('2026-04-01 to 2026-12-04. Time-weighted')).toBe('1 Apr 2026 to 4 Dec 2026. Time-weighted');
+    expect(formatDatesInText('As of 2026-12-04')).toBe('As of 4 Dec 2026');
+  });
+  it('leaves dates inside file names and codes alone', () => {
+    expect(formatDatesInText('Uploaded bank-balances-2026-12-04.csv')).toBe('Uploaded bank-balances-2026-12-04.csv');
+    expect(formatDatesInText(null)).toBeNull();
   });
 });

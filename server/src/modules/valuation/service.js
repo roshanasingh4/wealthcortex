@@ -254,6 +254,8 @@ async function replaceDays(db, table, range, days, storedDays) {
   }
 }
 
+const UNSET = Symbol('unset');
+
 async function rebuildChunk(db, accountIds, from, to) {
   const [lotEvents, cashEvents, otherEvents, accrualRows, flowRows, expenseRows, purchasedRows] = await inOrder([
     () => many(db, `
@@ -311,11 +313,13 @@ async function rebuildChunk(db, accountIds, from, to) {
   ]) : [[], [], []];
   const multiplier = new Map(secRows.map((s) => [s.id, multiplierOf(s.family, s.multiplier)]));
   // price changes per date: Map date -> [[security_id, close]]; a later row for the same day wins.
+  // Each price is read into a Decimal once for the chunk and shared by every account that holds the security.
   const priceOn = new Map();
   for (const p of rangePrices) {
     if (!priceOn.has(p.date)) priceOn.set(p.date, []);
-    priceOn.get(p.date).push([p.security_id, p.close]);
+    priceOn.get(p.date).push([p.security_id, { close: p.close, date: p.date, d: D(p.close) }]);
   }
+  const opening = openingPrices.map((p) => [p.security_id, { close: p.close, date: p.date, d: D(p.close) }]);
 
   const lots = byAccount(lotEvents);
   const cash = byAccount(cashEvents);
@@ -366,20 +370,29 @@ async function rebuildChunk(db, accountIds, from, to) {
     const flowOn = new Map((flows.get(accountId) ?? []).map((r) => [r.date, r.amount]));
     const expenseOn = new Map((expenses.get(accountId) ?? []).map((r) => [r.date, r.amount]));
     const price = new Map(); // security_id -> { close, date }
-    for (const p of openingPrices) price.set(p.security_id, { close: p.close, date: p.date });
+    for (const [sid, px] of opening) price.set(sid, px);
 
     for (const day of days) {
       for (const fn of events.get(day) ?? []) fn();
-      for (const [sid, close] of priceOn.get(day) ?? []) price.set(sid, { close, date: day });
+      for (const [sid, px] of priceOn.get(day) ?? []) price.set(sid, px);
       let marketValue = ZERO;
       let bought = ZERO;
       for (const [sid, p] of pos) {
         if (p.q.isZero()) continue;
         const px = price.get(sid);
-        const { market_value: mv, unrealized_gain: ug } = valuePosition(p.q, p.c, px ? px.close : null, multiplier.get(sid) ?? 1);
-        marketValue = marketValue.plus(mv);
+        // Most days repeat yesterday's quantity and cost, and a weekend or holiday its price too: the value and the
+        // text of a position are worked out again only when one of them has changed (Decimals are immutable, so a
+        // change is a new object). The rows are the same as valuing every position every day.
+        let k = p.k;
+        if (!k || k.q !== p.q || k.c !== p.c) k = p.k = { q: p.q, c: p.c, qs: f6(p.q), cs: f4(p.c), px: UNSET, a: UNSET, b: UNSET };
+        if (k.px !== px) {
+          const { market_value: mv, unrealized_gain: ug } = valuePosition(p.q, p.c, px ? px.d : null, multiplier.get(sid) ?? 1);
+          Object.assign(k, { px, mv, mvs: f4(mv), ugs: f4(ug) });
+        }
+        if (k.a !== p.accrued || k.b !== p.bought) Object.assign(k, { a: p.accrued, b: p.bought, as: f4(p.accrued.plus(p.bought)) });
+        marketValue = marketValue.plus(k.mv);
         bought = bought.plus(p.bought);
-        positionRows.push([accountId, sid, day, f6(p.q), f6(p.q), f4(p.c), px ? px.close : null, px ? px.date : null, f4(mv), f4(p.accrued.plus(p.bought)), f4(ug)]);
+        positionRows.push([accountId, sid, day, k.qs, k.qs, k.cs, px ? px.close : null, px ? px.date : null, k.mvs, k.as, k.ugs]);
       }
       const accrued = s.accrued.plus(bought);
       const net = marketValue.plus(s.cash).plus(accrued).plus(s.other).minus(s.payables);
