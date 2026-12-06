@@ -90,12 +90,13 @@ export async function valuationAsOf(db, accountIds, asOf) {
     with pos as (
       select l.account_id, l.security_id,
         sum((case when l.side = 'short' then -1 else 1 end) * (l.quantity_open - coalesce(c.quantity, 0))) as quantity,
-        sum((case when l.side = 'short' then -1 else 1 end) * (l.cost_total - coalesce(c.amount, 0))) as cost
+        sum((case when l.side = 'short' then -1 else 1 end) * (l.cost_total - coalesce(case when l.side = 'short' then c.proceeds else c.cost end, 0))) as cost
       from tax_lot l
-      left join lateral (
-        select sum(c.quantity) as quantity, sum(case when l.side = 'short' then c.proceeds else c.cost end) as amount
-        from lot_closure c where c.tax_lot_id = l.id and c.close_date <= $2
-      ) c on true
+      -- Closures summed per lot in one pass (a hash join for many accounts) rather than one probe per lot.
+      left join (
+        select c.tax_lot_id, sum(c.quantity) as quantity, sum(c.cost) as cost, sum(c.proceeds) as proceeds
+        from lot_closure c where c.account_id = any($1) and c.close_date <= $2 group by c.tax_lot_id
+      ) c on c.tax_lot_id = l.id
       where l.account_id = any($1) and l.open_date <= $2
       group by l.account_id, l.security_id
       having sum(l.quantity_open - coalesce(c.quantity, 0)) <> 0

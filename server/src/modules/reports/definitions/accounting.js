@@ -23,14 +23,10 @@ registerReport({
     { name: 'family', label: 'Transaction family', type: 'select', options: TXN_FAMILIES.map((f) => ({ value: f, label: humanize(f) })) },
     { name: 'type', label: 'Transaction type code', type: 'text', help: 'For example BUY, SELL or DIVIDEND' }],
   async run(db, { accountIds, params }) {
-    const rows = [];
-    for (let page = 1; accountIds.length; page += 1) {
-      const res = await listTransactions(db, accountIds, {
-        from: params.from, to: params.to, family: params.family, type: params.type, status: 'posted', sort: 'trade_date', dir: 'asc', page, pageSize: 500,
-      });
-      rows.push(...res.rows);
-      if (rows.length >= res.total || !res.rows.length) break;
-    }
+    // Every row in one statement: reading it 500 at a time cost a count and a growing offset per page.
+    const rows = accountIds.length ? (await listTransactions(db, accountIds, {
+      from: params.from, to: params.to, family: params.family, type: params.type, status: 'posted', sort: 'trade_date', dir: 'asc',
+    }, { all: true })).rows : [];
     const out = rows.map((t) => ({
       txn_id: t.id, date: t.trade_date, settle_date: t.settle_date, account_code: t.account_code, type_code: t.type_code, type_name: t.type_name,
       security_name: t.security_name, quantity: D(t.quantity).isZero() ? null : t.quantity, price: D(t.price).isZero() ? null : t.price,

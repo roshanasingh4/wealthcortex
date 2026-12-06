@@ -57,7 +57,9 @@ export default {
   095-096 feeds, 097-098 regulatory formats, 099 parallel run, 100 performance-fee mark per unit and
   holding-period classes, 101-102 performance indexes, 103-111 feature depth across modules
   (transactions, masters, corporate actions, fees and funds, composites, reconciliation, alerts and tasks,
-  operations). The file names in `server/migrations` are the record; take the next free number.
+  operations), 112 fund expenses and scheduled pack retries, 113 rebalance gain estimates, 114 parameter changes with a
+  second approver. The file names in `server/migrations` are the record;
+  take the next free number.
 - Financial rows are never deleted. Reverse them with a linked row.
 
 ### HTTP conventions

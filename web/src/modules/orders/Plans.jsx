@@ -21,22 +21,31 @@ const FREQUENCIES = [{ value: 'monthly', label: 'Monthly' }, { value: 'quarterly
 const WRITE_ROLES = ['admin', 'operations', 'fund_manager', 'relationship_manager'];
 const trim = (v) => (v === null || v === undefined ? '' : String(v).includes('.') ? String(v).replace(/0+$/, '').replace(/\.$/, '') : String(v));
 
+/** The request body for a plan form. Exported for tests. */
+export function planBody(v) {
+  return {
+    account_id: v.account_id, kind: v.kind, security_id: v.security_id, target_security_id: v.kind === 'stp' ? v.target_security_id : null, amount: v.amount, frequency: v.frequency,
+    day_of_month: v.frequency === 'weekly' ? null : v.day_of_month || null, start_date: v.start_date, end_date: v.end_date || null, note: v.note || null,
+    max_installments: v.max_installments || null, skip_installments: v.skip_installments || 0,
+  };
+}
+
 function PlanDialog({ plan, onClose, onDone }) {
   const toast = useToast();
   const coverage = useCoverage();
   const [v, setV] = useState(() => (plan
-    ? { ...plan, amount: trim(plan.amount), day_of_month: plan.day_of_month ? String(plan.day_of_month) : '', end_date: plan.end_date || '', note: plan.note || '' }
-    : { account_id: coverage.scope_kind === 'account' ? coverage.scope_id : null, kind: 'sip', security_id: null, target_security_id: null, amount: '', frequency: 'monthly', day_of_month: '', start_date: today(), end_date: '', note: '' }));
+    ? {
+      ...plan, amount: trim(plan.amount), day_of_month: plan.day_of_month ? String(plan.day_of_month) : '', end_date: plan.end_date || '', note: plan.note || '',
+      max_installments: plan.max_installments ? String(plan.max_installments) : '', skip_installments: plan.skip_installments ? String(plan.skip_installments) : '',
+    }
+    : {
+      account_id: coverage.scope_kind === 'account' ? coverage.scope_id : null, kind: 'sip', security_id: null, target_security_id: null, amount: '', frequency: 'monthly', day_of_month: '',
+      start_date: today(), end_date: '', note: '', max_installments: '', skip_installments: '',
+    }));
   const [errors, setErrors] = useState({});
   const set = (patch) => setV((current) => ({ ...current, ...patch }));
   const save = useMutation({
-    mutationFn: () => {
-      const body = {
-        account_id: v.account_id, kind: v.kind, security_id: v.security_id, target_security_id: v.kind === 'stp' ? v.target_security_id : null, amount: v.amount, frequency: v.frequency,
-        day_of_month: v.frequency === 'weekly' ? null : v.day_of_month || null, start_date: v.start_date, end_date: v.end_date || null, note: v.note || null,
-      };
-      return plan ? api.put(`/systematic-plans/${plan.id}`, body) : api.post('/systematic-plans', body);
-    },
+    mutationFn: () => (plan ? api.put(`/systematic-plans/${plan.id}`, planBody(v)) : api.post('/systematic-plans', planBody(v))),
     onSuccess: (saved) => {
       toast.success(saved?.next_run_date ? `Plan saved. Next run on ${formatDate(saved.next_run_date)}` : 'Plan saved');
       onDone();
@@ -95,6 +104,13 @@ function PlanDialog({ plan, onClose, onDone }) {
           </Field>
           <Field label="End date" optional error={errors.end_date} help="Leave empty for a plan that runs until it is paused.">
             <DateInput value={v.end_date} onChange={(end_date) => set({ end_date })} />
+          </Field>
+          <Field label="Number of instalments" optional error={errors.max_installments}
+            help={plan?.installments_done ? `${plan.installments_done} done so far. The plan completes after this many.` : 'The plan completes after this many. Leave empty to run until the end date.'}>
+            <NumberInput value={v.max_installments} onChange={(max_installments) => set({ max_installments })} integer allowNegative={false} />
+          </Field>
+          <Field label="Instalments to skip" optional error={errors.skip_installments} help="The coming instalments that should not be ordered, for example 1 to skip the next one. The plan carries on after them.">
+            <NumberInput value={v.skip_installments} onChange={(skip_installments) => set({ skip_installments })} integer allowNegative={false} />
           </Field>
           <Field label="Note" optional span="full">
             <Textarea value={v.note} onChange={(note) => set({ note })} rows={2} />
@@ -161,6 +177,10 @@ export function Plans() {
           { key: 'next_run_date', label: 'Next run', format: 'date', width: 110 },
           { key: 'last_run_date', label: 'Last run', format: 'date', width: 110, hideBelow: 1100 },
           { key: 'end_date', label: 'Ends', format: 'date', width: 110, hideBelow: 1100 },
+          {
+            key: 'installments_done', label: 'Instalments', width: 120, hideBelow: 1100,
+            render: (row) => [row.max_installments ? `${row.installments_done ?? 0} of ${row.max_installments}` : String(row.installments_done ?? 0), Number(row.skip_installments) ? `${row.skip_installments} to skip` : null].filter(Boolean).join(', '),
+          },
           { key: 'status', label: 'Status', width: 120, render: (row) => <TradeStatus status={row.status} /> },
         ]}
         rows={plans.data?.rows}

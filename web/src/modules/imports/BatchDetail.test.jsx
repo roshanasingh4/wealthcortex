@@ -71,6 +71,8 @@ describe('batchActions', () => {
     expect(consequence('delete_posted', batch({ posted_rows: 3 }))).toMatch(/^Each of the 3 transactions this batch posted is reversed with a linked entry/);
     expect(consequence('delete_posted', batch({ template_target: 'master', posted_rows: 1 }))).toMatch(/The 1 record this batch created/);
     expect(consequence('discard', batch())).toMatch(/^Nothing from this batch has been posted/);
+    expect(consequence('post', batch({ template_target: 'deal', valid_rows: 2, error_rows: 0 }))).toMatch(/^2 fills will be entered as deals on their blocks/);
+    expect(consequence('delete_posted', batch({ template_target: 'deal', posted_rows: 1 }))).toMatch(/^Each of the 1 deal this batch entered is cancelled/);
   });
 });
 

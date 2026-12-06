@@ -118,10 +118,11 @@ Rules for `run`:
 | `GET /api/report-packs`, `GET /api/report-packs/:id` | any | Packs with their ordered `items: [{ position, report_code, report_name, params, available }]` |
 | `POST /api/report-packs`, `PUT /api/report-packs/:id`, `DELETE …` | admin, operations, relationship_manager, fund_manager, compliance | Body `{ name, description?, active?, items: [{ report_code, params }] }`; `PUT` replaces the items in the order given. 400 with `details` paths like `items.1.params.top_n` |
 | `POST /api/report-packs/:id/run` | admin, operations, relationship_manager, fund_manager, compliance (and every report's role) | Body `{ scope_kind, scope_id, output }`. `merged`: one PDF with every report for the coverage. `per_account`: one merged PDF per account in the coverage. 201 `{ output, runs: [{ id, file_name, coverage_label, account_id? }], run_ids }`; fetch the files from the library |
-| `GET /api/report-schedules`, `GET …/:id` | admin, operations | Schedules with `report_name` or `pack_name`, `coverage_label`, `last_run_at`, `last_status`, `last_error`, `next_run_at` |
+| `GET /api/report-schedules`, `GET …/:id` | admin, operations | Schedules with `report_name` or `pack_name`, `coverage_label`, `last_run_at`, `last_status` (`done`, `failed`, `retrying`), `last_error`, `next_run_at`, `attempts` |
+| `GET /api/report-schedules/:id/runs` | admin, operations | The delivery log: `{ schedule_id, attempts, last_status, next_run_at, rows: [{ id, code, title, status, format, file_name, file_size, row_count, coverage_label, error, started_at, finished_at, duration_ms }], totals: { done, failed } }`, newest first, at most 200, without file bytes |
 | `POST /api/report-schedules`, `PUT …/:id`, `DELETE …/:id` | admin, operations | Body `{ name, report_code \| report_pack_id, params?, scope_kind, scope_id, frequency, run_day, format, output, active }` |
 | `POST /api/report-schedules/:id/pause`, `…/resume` | admin, operations | Sets `active`; a paused schedule has no `next_run_at` |
-| `POST /api/report-schedules/run-due` | admin, operations | Runs every active schedule due now. `{ job_run_id, due, succeeded, failed, runs: [{ schedule_id, name, status, run_ids, error }] }` |
+| `POST /api/report-schedules/run-due` | admin, operations | Runs every active schedule due now. `{ job_run_id, due, succeeded, failed, retrying, runs: [{ schedule_id, name, status, run_ids, error, attempt, retry_at, files?, failed_account_ids? }] }` (see "Retries") |
 
 Errors follow the usual shape: 400 `validation` with one `details` entry per bad parameter, 403 when the
 report is restricted to other roles, 404 for an unknown report, run, pack or schedule.
@@ -172,7 +173,19 @@ report is restricted to other roles, 404 for an unknown report, run, pack or sch
 ## Behaviour to know
 
 - **Validation happens before anything is stored.** A download with a bad parameter returns 400 and leaves
-  no `report_run`. Scheduled runs that fail are stored with `status = 'failed'` and the error.
+  no `report_run`. Scheduled runs that fail are stored with `status = 'failed'` and the error, packs included
+  (one failed run per account file that could not be produced), so the delivery log shows every attempt.
+- **Retries.** A scheduled run that fails unexpectedly (not one of our own refusals, such as an owner who may no
+  longer run the report) is tried again after `report_schedule_retry_minutes` (30), at most
+  `report_schedule_retries` (2) times, and never later than the schedule's next regular run (`retryPlan`). While it
+  waits the schedule shows `last_status = 'retrying'` and `attempts`; success or giving up resets `attempts` to 0.
+- **Packs with one file per account** run unattended keep going past an account whose file cannot be produced:
+  the others are stored, the failure is recorded for that account, and the schedule counts as failed (or
+  retrying) with a message naming how many accounts failed and the first reason. A retry produces only the
+  accounts that failed (`report_schedule.retry_account_ids`, migration 112), so nobody gets a second copy. Run
+  by hand (`POST /report-packs/:id/run`) a pack still stops at the first failure. Each account's reports are
+  rendered and stored before the next account is worked on, so memory holds one account's file at a time; a
+  merged pack holds the whole coverage's results until its single PDF is written.
 - **Files are kept in the database** (`report_run.file`, `bytea`). Nothing prunes the library; delete runs
   from the screen or with the route.
 - **Formats.** PDF: A4, landscape when any table has more than six columns; firm name (first `firm` row),
@@ -258,12 +271,18 @@ mergeBySecurity(rows)                 // one line per security across accounts
 | | `portfolio-summary` | `as_of` | One line per account |
 | | `top-holdings` | `as_of`, `top_n` | Cash is not ranked but is part of the weight base |
 | | `whole-wealth` | `as_of` | Adds `held_away_asset` rows (valued on or before the date) of the owners in the coverage |
+| | `client-statement` | `from`, `to`, `transactions`, `lots`, `performance` | The client's statement for a period in one document: movement of value (opening + capital in − capital out + realized gains + income − tax deducted − fees and expenses + change in unrealized gains and accruals = closing), holdings, allocation, transactions, realized and unrealized gains, income, fees and expenses, returns against the benchmark, and the firm's closing note (parameter `client_statement_disclaimer`). Every section is built from the same books as the single reports and agrees with them (tested) |
+| | `allocation-by-classification` | `as_of`, `dimension_id`, `detail` | Weights by any classification dimension, using the value in force on the date |
+| | `concentration` | `as_of`, `top_n` (20), `limit_pct` (10) | Holdings ranked by weight with a running total, those above the limit flagged, and concentration measures (`concentrationMeasures`) |
+| | `settled-holdings` | `as_of`, `unsettled_only` | Trade-date holdings and cash next to settled ones: quantities to receive or deliver, money to come in or go out |
 | Accounting | `transaction-statement` | `from` (month start), `to`, `family`, `type` | Posted transactions only |
 | | `bank-book` | `from` (month start), `to` | One section per account with opening and closing balance |
 | | `security-ledger` | `from`, `to`, `security_id` | |
 | | `capital-register` | `from`, `to` | |
 | | `open-lots` | `as_of` | |
 | | `trial-balance` | `as_of` | |
+| | `trial-balance-movement` | `from`, `to` | Opening, debits, credits and closing per ledger account; each pair of columns balances |
+| | `general-ledger` | `from` (month start), `to`, `ledger` | Entries with a running balance that ends on the trial balance figure |
 | | `profit-loss` | `from`, `to` | |
 | | `balance-sheet` | `as_of` | Investments at cost, market value in a footnote |
 | | `brokerage-summary` | `from`, `to` | By `txn.broker_id`; purchases and sales that moved cash |
@@ -272,6 +291,8 @@ mergeBySecurity(rows)                 // one line per security across accounts
 | | `dividend-statement`, `interest-statement` | `from`, `to` | |
 | | `expense-statement` | `from`, `to` | With a summary by kind |
 | | `tds-summary` | `from`, `to` | Tax deducted on income plus `TDS` transactions |
+| | `capital-gains-tax-statement` | `from` (financial year start), `to`, `detail` (`lots`, `summary`) | Realized gains by financial year (April to March), asset class and term; by the five advance-tax periods of a year; by security; and every lot. Each view adds up to the same totals; the short or long term of a closure is the one the posting engine stored (`termOf`) |
+| | `income-statement` | `from`, `to`, `basis` (`receipt`, `accrual`) | By security with tax deducted. Accrual = received + accrued and unreceived at the end − accrued at the start |
 | | `lots-turning-long-term` | `as_of`, `days` (90) | "Long term on" is `longTermOn` of the shared holding-period rule (`transactions/README.md`); lots that are never long term are left out, and a note says which periods apply |
 | Fixed income | `fixed-income-portfolio` | `as_of` | Debt, deposit and discounted holdings with yield to maturity |
 | | `maturity-ladder` | `as_of` | Buckets by maturity year |

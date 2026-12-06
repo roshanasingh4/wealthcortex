@@ -27,6 +27,13 @@ export function WeightBar({ value, scale = 100, tone = 'current' }) {
 }
 
 /** One account's proposal: a row per security, the cash line, and a checkbox on every line that has a trade. */
+const nonZero = (v) => v !== null && v !== undefined && Number(v) !== 0;
+/** "1,040.00 short term, 2,080.00 long term" for the gains a sale would realise, or null when there are none. Exported for tests. */
+export function gainText(short, long) {
+  const parts = [nonZero(short) ? `${formatMoney(short)} short term` : null, nonZero(long) ? `${formatMoney(long)} long term` : null].filter(Boolean);
+  return parts.length ? parts.join(', ') : null;
+}
+
 export function ProposalTable({ account, excluded, onToggle, readOnly = false }) {
   const cash = account.cash;
   const rows = [
@@ -42,7 +49,8 @@ export function ProposalTable({ account, excluded, onToggle, readOnly = false })
     `Turnover ${pct(t.turnover_pct)}`,
     `Cash ${formatMoney(t.cash_before)} to ${formatMoney(t.cash_after)}`,
     trades.length ? (kept === trades.length || readOnly ? plural(trades.length, 'trade') : `${kept} of ${plural(trades.length, 'trade')}`) : 'No trades',
-  ].join(' · ');
+    gainText(t.est_gain_short, t.est_gain_long) ? `Gains ${gainText(t.est_gain_short, t.est_gain_long)}` : null,
+  ].filter(Boolean).join(' · ');
   return (
     <section className="models-account" aria-label={`Proposal for ${account.account_code}`}>
       <Collapsible
@@ -87,6 +95,10 @@ export function ProposalTable({ account, excluded, onToggle, readOnly = false })
               ) : <span className="muted">No trade</span>),
             },
             { key: 'trade_value', label: 'Trade value', format: 'money', width: 130 },
+            {
+              key: 'est_gain', label: 'Est. gain', width: 170, hideBelow: 1100, wrap: true,
+              render: (row) => (row.trade_side === 'sell' && (row.est_gain_short !== null && row.est_gain_short !== undefined) ? <span className="num">{gainText(row.est_gain_short, row.est_gain_long) || 'None'}</span> : null),
+            },
           ]}
           rows={rows}
           maxHeight="none"
@@ -155,6 +167,9 @@ export function RunView({ run, canWrite, onDiscarded, onOrdersCreated, secondary
         <MetricCard label="Sells" value={<span title={formatMoney(totals.sell_value)}>{whole(totals.sell_value)}</span>} />
         <MetricCard label="Buys" value={<span title={formatMoney(totals.buy_value)}>{whole(totals.buy_value)}</span>} />
         <MetricCard label="Cash after" value={<span title={formatMoney(totals.cash_after)}>{whole(totals.cash_after)}</span>} hint={`${whole(totals.cash_before)} before · after estimated charges`} />
+        {nonZero(totals.est_gain_short) || nonZero(totals.est_gain_long) ? (
+          <MetricCard label="Short-term gains" value={<span title={formatMoney(totals.est_gain_short)}>{whole(totals.est_gain_short)}</span>} hint={`${whole(totals.est_gain_long)} long term · estimated, before charges`} />
+        ) : null}
       </MetricRow>
       {skipped.length ? (
         <Collapsible variant="card" title={`${plural(skipped.length, 'account')} left out`} description="They have no approved model or still have open orders" defaultOpen={skipped.length <= 3}>

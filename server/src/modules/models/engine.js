@@ -1,13 +1,17 @@
 // Pure rebalancing arithmetic: no database, no clock.
 //
 // portfolio: { cash, positions: [{ security_id, security_name, quantity, price?, multiplier?, security_family, lot_size?,
-//              sector, asset_class_id, asset_class, security_type_id, issuer_id }] }
+//              sector, asset_class_id, asset_class, security_type_id, issuer_id,
+//              lots?: [{ acquired_date, open_date, quantity, cost, term: 'short' | 'long', long_term_on }] }] }
+//            `lots` (open long lots, with the term each has on the trade date) let the engine estimate the gains a sale
+//            realises and, with `avoid_short_term_gains`, hold a sale back to what realises no net short-term gain.
 // model:     { lines: [{ line_kind: 'security' | 'asset_class' | 'sector' | 'cash', security_id?, asset_class_id?, sector?,
 //              weight_pct, min_pct?, max_pct?, label?, ...the position fields above for a security that is not held }] }
 // prices:    Map or object of security_id -> price; a position's own `price` is used when the map has none.
 
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { frozenQuantity, grouped, plain, restriction } from '../constraints/evaluator.js';
+import { selectLots } from '../transactions/engine.js';
 
 export const CASH_MODES = ['to_model', 'keep_current', 'fully_invest', 'specified_pct'];
 export const RESTRICTED_WEIGHT_MODES = ['cash', 'spread'];
@@ -26,6 +30,8 @@ export const DEFAULT_OPTIONS = {
   charges_pct: 0, // estimated charges, percent of trade value
   sides: 'both', // both | buys_only | sells_only
   rules: [], // constraint rules that apply to the account: no_buy, no_sell and freeze_quantity are respected
+  avoid_short_term_gains: false, // limit each sale to what realises no net short-term gain (needs positions' lots)
+  lot_method: 'fifo', // the account's lot method, deciding which lots a sale closes: fifo | lifo | highest_cost | average
 };
 
 const HUNDRED = new Decimal(100);
@@ -45,6 +51,61 @@ function stepOf(meta) {
 const floorTo = (q, step) => q.div(step).toDecimalPlaces(10).floor().times(step);
 const ceilTo = (q, step) => q.div(step).toDecimalPlaces(10).ceil().times(step);
 const nearestTo = (q, step) => q.div(step).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(step);
+
+// ---- lots: realised gains and the quantity that can be sold without a short-term gain ----
+
+/** The lots in the shape selectLots takes; lots of zero quantity are left out. */
+function engineLots(lots) {
+  return (lots || []).map((l, i) => ({
+    ...l, quantity_remaining: D(l.quantity), cost_remaining: D(l.cost), open_date: l.open_date ?? l.acquired_date, open_txn_id: l.open_txn_id ?? i,
+  })).filter((l) => l.quantity_remaining.gt(0));
+}
+const unitCost = (lot) => lot.cost_remaining.div(lot.quantity_remaining);
+
+/**
+ * Gains a sale of `quantity` at `unit` (per unit, before charges) would realise, by term, with the lots the account's
+ * lot method closes. Exported for tests. @returns { short: Decimal, long: Decimal }
+ */
+export function saleGains(lots, quantity, unit, method = 'fifo') {
+  const out = { short: ZERO, long: ZERO };
+  for (const { lot, quantity: q } of selectLots(engineLots(lots), D(quantity), method)) {
+    const key = lot.term === 'long' ? 'long' : 'short';
+    out[key] = out[key].plus(q.times(D(unit).minus(unitCost(lot))));
+  }
+  return out;
+}
+
+/**
+ * The most that can be sold at `unit` without realising a net short-term gain. Lots are closed in the order of the
+ * account's lot method; short-term losses on lots closed earlier make room for short-term gains on later ones, and
+ * long-term lots are free. With the average method every sale takes a share of every lot, so it is all or nothing.
+ * Exported for tests. @returns { quantity: Decimal, blocking: lot | null } (blocking: the first lot that stops it)
+ */
+export function shortGainFreeQuantity(lots, unit, method = 'fifo') {
+  const open = engineLots(lots);
+  const total = open.reduce((s, l) => s.plus(l.quantity_remaining), ZERO);
+  const gainOf = (lot) => D(unit).minus(unitCost(lot));
+  if (method === 'average') {
+    const shortGain = open.filter((l) => l.term !== 'long').reduce((s, l) => s.plus(l.quantity_remaining.times(gainOf(l))), ZERO);
+    const blocking = open.find((l) => l.term !== 'long' && gainOf(l).gt(0)) ?? null;
+    return shortGain.gt(0) ? { quantity: ZERO, blocking } : { quantity: total, blocking: null };
+  }
+  let free = ZERO;
+  let net = ZERO; // net short-term gain so far (zero or negative)
+  for (const { lot, quantity: q } of selectLots(open, total, method)) {
+    const g = gainOf(lot);
+    if (lot.term === 'long' || !g.gt(0)) {
+      free = free.plus(q);
+      if (lot.term !== 'long') net = net.plus(q.times(g));
+      continue;
+    }
+    const room = net.lt(0) ? Decimal.min(q, net.neg().div(g)) : ZERO;
+    free = free.plus(room);
+    net = net.plus(room.times(g));
+    if (room.lt(q)) return { quantity: free, blocking: lot };
+  }
+  return { quantity: free, blocking: null };
+}
 
 function buildRows(portfolio, prices) {
   const rows = new Map();
@@ -235,6 +296,16 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
         if (!qty.gt(0)) { line.skipped = `${plain(frozen, 6)} are frozen and may not be sold`; continue; }
         line.note = `Limited to ${plain(qty, 6)}: ${plain(frozen, 6)} are frozen`;
       }
+      if (opt.avoid_short_term_gains && Array.isArray(r.meta.lots) && r.meta.lots.length) {
+        const { quantity: room, blocking } = shortGainFreeQuantity(r.meta.lots, r.unit, opt.lot_method);
+        const free = floorTo(room, step);
+        if (qty.gt(free)) {
+          const when = blocking ? ` on units bought on ${blocking.acquired_date}${blocking.long_term_on ? ` (long term from ${blocking.long_term_on})` : ''}` : '';
+          if (!free.gt(0)) { line.skipped = `Selling would realise a short-term gain${when}`; continue; }
+          qty = free;
+          line.note = [line.note, `Limited to ${plain(qty, 6)}: selling more would realise a short-term gain${when}`].filter(Boolean).join('. ');
+        }
+      }
     } else qty = floorTo(diff.div(r.unit), step);
     if (!qty.gt(0)) { line.skipped = step.eq(1) || step.lt(1) ? 'Smaller than one unit' : `Smaller than one lot of ${plain(step, 6)}`; continue; }
     line.side = side;
@@ -266,7 +337,7 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       for (const l of buys) {
         const qty = floorTo(l.qty.times(spendable).div(buysCost), stepOf(l.row.meta));
         if (!qty.gt(0)) { drop(l, 'No cash left for this buy once the others are scaled down'); continue; }
-        if (!qty.eq(l.qty)) l.note = 'Scaled down to the cash available';
+        if (!qty.eq(l.qty)) l.note = l.note ? `${l.note}. Scaled down to the cash available` : 'Scaled down to the cash available';
         l.qty = qty;
         l.value = qty.times(l.row.unit);
         const why = tooSmall(l);
@@ -280,6 +351,8 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
   const estCharges = sellValue.plus(buyValue).times(charges);
   const cashAfter = cash.plus(sellValue).minus(buyValue).minus(estCharges);
   let absDrift = currentCashPct.minus(cashTargetPct).abs();
+  let gainShort = ZERO;
+  let gainLong = ZERO;
   const out = lines
     .sort((a, b) => Number(b.row.in_model) - Number(a.row.in_model) || b.target_pct.cmp(a.target_pct) || b.row.value.cmp(a.row.value) || a.row.security_id - b.row.security_id)
     .map((l) => {
@@ -288,12 +361,15 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       const postQty = r.quantity.plus(l.qty.times(sign));
       const postValue = r.value.plus(l.value.times(sign));
       absDrift = absDrift.plus(l.drift.abs());
+      const gains = l.side === 'sell' && Array.isArray(r.meta.lots) && r.meta.lots.length ? saleGains(r.meta.lots, l.qty, r.unit, opt.lot_method) : null;
+      if (gains) { gainShort = gainShort.plus(gains.short); gainLong = gainLong.plus(gains.long); }
       return {
         security_id: r.security_id, security_name: r.meta.security_name ?? null, security_code: r.meta.security_code ?? null, label: r.via ?? null, in_model: r.in_model,
         current_qty: f6(r.quantity), price: r.price ? f6(r.price) : null, current_value: f4(r.value), current_pct: f4(l.current_pct),
         target_pct: f4(l.target_pct), target_value: f4(l.target_value), drift_pct: f4(l.drift),
         trade_side: l.side, trade_qty: l.side ? f6(l.qty) : null, trade_value: l.side ? f4(l.value) : null,
         post_qty: f6(postQty), post_value: f4(postValue), post_pct: f4(pct(postValue)), note: l.note, skipped_reason: l.skipped,
+        est_gain_short: gains ? f4(gains.short) : null, est_gain_long: gains ? f4(gains.long) : null,
       };
     });
   for (const u of unresolved) {
@@ -316,6 +392,7 @@ export function rebalance(portfolio, model, prices = {}, options = {}) {
       cash_before: f4(cash), cash_after: f4(cashAfter), cash_before_pct: f4(currentCashPct), cash_after_pct: f4(pct(cashAfter)), target_cash_pct: f4(cashTargetPct),
       trades: out.filter((l) => l.trade_side).length, skipped: out.filter((l) => l.skipped_reason).length, total_abs_drift_pct: f4(absDrift),
       cash_floor: cashFloorApplied ? f4(cashFloor) : null,
+      est_gain_short: f4(gainShort), est_gain_long: f4(gainLong),
     },
   };
 }

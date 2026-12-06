@@ -3,6 +3,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Providers, mockFetch } from '../../test/helpers.jsx';
 import { orderBody } from './NewOrderDialog.jsx';
+import { outsideLimit } from './Blocks.jsx';
+import { planBody } from './Plans.jsx';
 import { OrderBook } from './OrderBook.jsx';
 import { CheckResult } from './util.jsx';
 
@@ -59,6 +61,29 @@ describe('orderBody', () => {
     expect(orderBody({ ...base, quantity: '10' })).toEqual({ account_id: 1, security_id: 2, side: 'buy', quantity: '10', order_type: 'market', limit_price: null, reason_id: null, note: null });
     expect(orderBody({ ...base, basis: 'amount', amount: '5000', quantity: '10' })).toMatchObject({ amount: '5000' });
     expect(orderBody({ ...base, basis: 'amount', amount: '5000', quantity: '10' }).quantity).toBeUndefined();
+    expect(orderBody({ ...base, quantity: '10', valid_until: '2026-04-30' }).valid_until).toBe('2026-04-30');
+    expect(orderBody({ ...base, quantity: '10', valid_until: '' })).not.toHaveProperty('valid_until');
+  });
+});
+
+describe('planBody', () => {
+  it('sends the number of instalments and the instalments to skip, empty as none', () => {
+    const v = { account_id: 1, kind: 'sip', security_id: 2, target_security_id: 3, amount: '5000', frequency: 'weekly', day_of_month: '5', start_date: '2026-01-01', end_date: '', note: '', max_installments: '', skip_installments: '' };
+    expect(planBody(v)).toMatchObject({ target_security_id: null, day_of_month: null, end_date: null, max_installments: null, skip_installments: 0 });
+    expect(planBody({ ...v, max_installments: '12', skip_installments: '1' })).toMatchObject({ max_installments: '12', skip_installments: '1' });
+  });
+});
+
+describe('outsideLimit', () => {
+  it('is the costly side of a limit: above it for a buy, below it for a sell', () => {
+    const buy = { order_type: 'limit', side: 'buy', limit_price: '100.0000' };
+    expect(outsideLimit(buy, '100.5')).toBe(true);
+    expect(outsideLimit(buy, '100')).toBe(false);
+    expect(outsideLimit(buy, '99.75')).toBe(false);
+    expect(outsideLimit({ ...buy, side: 'sell' }, '99.75')).toBe(true);
+    expect(outsideLimit({ ...buy, side: 'sell' }, '100.5')).toBe(false);
+    expect(outsideLimit({ order_type: 'market', side: 'buy', limit_price: null }, '500')).toBe(false);
+    expect(outsideLimit(buy, '')).toBe(false);
   });
 });
 

@@ -101,16 +101,28 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
         const runAs = publicUser(owner);
         const coverage = { scope_kind: s.scope_kind, scope_id: s.scope_id };
         if (s.report_pack_id) {
-          entry.run_ids = (await generatePackRuns(db, s.report_pack_id, { ...coverage, output: s.output }, runAs, { scheduleId: s.id })).map((r) => r.id);
+          // A retry of a pack per account produces only the accounts that failed last time.
+          const retryOnly = s.attempts > 0 && s.output === 'per_account' && Array.isArray(s.retry_account_ids) ? s.retry_account_ids.map(Number) : undefined;
+          const produced = await generatePackRuns(db, s.report_pack_id, { ...coverage, output: s.output }, runAs, { scheduleId: s.id, recordFailure: true, accountIds: retryOnly });
+          const failures = produced.filter((r) => r.status === 'failed');
+          entry.run_ids = produced.filter((r) => r.status !== 'failed').map((r) => r.id);
+          entry.files = entry.run_ids.length;
+          if (failures.length) {
+            entry.failed_account_ids = failures.map((r) => r.account_id);
+            const message = `${failures.length} of ${produced.length} account files could not be produced. First: ${failures[0].coverage_label}: ${failures[0].error}`;
+            throw failures.every((r) => r.cause instanceof ScheduleError || (Number(r.cause?.status) >= 400 && Number(r.cause?.status) < 500))
+              ? Object.assign(new ScheduleError(message), { partial: true })
+              : Object.assign(new Error(message), { partial: true });
+          }
         } else {
           const run = await generateRun(db, s.report_code, { ...s.params, ...coverage }, s.format, runAs, { scheduleId: s.id, recordFailure: true });
           entry.run_ids = [run.id];
         }
       } catch (err) {
         entry.status = 'failed';
-        entry.error = err instanceof ScheduleError ? err.message : publicError(err);
+        entry.error = err instanceof ScheduleError || err?.partial ? err.message : publicError(err);
         const expected = err instanceof ScheduleError || (Number(err?.status) >= 400 && Number(err?.status) < 500);
-        if (!expected) console.error(`report schedule ${s.id}: ${err?.stack || err}`);
+        if (!expected && !err?.partial) console.error(`report schedule ${s.id}: ${err?.stack || err}`);
         plan = retryPlan({ expected }, s.attempts ?? 0, policy, now, next);
         if (plan.retry) {
           entry.status = 'retrying';
@@ -118,9 +130,10 @@ export async function runDueSchedules(db, now = new Date(), user = null) {
         }
       }
       // A retry brings the next run forward; anything else leaves it on the regular date set when the schedule was claimed.
+      // A retry of a pack per account remembers which accounts to produce again; anything else forgets.
       await db.query(`update report_schedule set last_run_at = $2, last_status = $3, last_error = $4, attempts = $5,
-        next_run_at = case when $6::timestamptz is not null and active then $6 else next_run_at end, updated_at = now() where id = $1`,
-      [s.id, now, entry.status, entry.error, plan.retry ? (s.attempts ?? 0) + 1 : 0, plan.at]);
+        next_run_at = case when $6::timestamptz is not null and active then $6 else next_run_at end, retry_account_ids = $7, updated_at = now() where id = $1`,
+      [s.id, now, entry.status, entry.error, plan.retry ? (s.attempts ?? 0) + 1 : 0, plan.at, plan.retry && entry.failed_account_ids?.length ? entry.failed_account_ids : null]);
       runs.push(entry);
     }
     const summary = { due: runs.length, succeeded: runs.filter((r) => r.status === 'done').length, failed: runs.filter((r) => r.status === 'failed').length, retrying: runs.filter((r) => r.status === 'retrying').length, runs };

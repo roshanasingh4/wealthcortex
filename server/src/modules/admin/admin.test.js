@@ -195,6 +195,9 @@ describe('administration', () => {
 
 describe('security posture', () => {
   it('summarises the settings for an administrator only, without any secret', async () => {
+    // Start from the shipped settings: a test file run earlier may have left two-step sign-in required.
+    await query("update parameter set value = '' where key = 'mfa_required_roles'");
+    await query("update parameter set value = 'true' where key = 'second_approval_required'");
     const admin = await api();
     const ops = await loginAs('operations');
     expect((await ops.get('/api/admin/security-posture')).status).toBe(403);

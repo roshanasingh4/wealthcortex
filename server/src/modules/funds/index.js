@@ -5,7 +5,9 @@ import { asyncHandler, badRequest, notFound } from '../../http.js';
 import { assertAccountVisible, filterVisible } from '../../lib/access.js';
 import { isDate } from '../../lib/dates.js';
 import { submitAction } from '../../lib/secondApproval.js';
+import { withTx } from '../../db.js';
 import { DISTRIBUTION_PAY, NAV_SUPERSEDE, registerFundActions } from './actions.js';
+import { cancelExpensePayment, getExpense, listExpenses, payExpense, saveExpense } from './expenses.js';
 import './reports.js';
 import {
   assertFundVisible, allotPending, cancelDistribution, cancelUnitTxn, checkFund, commitmentStatus, computeNav, declareDistribution, fundInvestors, fundSummary, fundVisible, getDistribution, getFund,
@@ -14,6 +16,7 @@ import {
 } from './service.js';
 
 export * from './service.js';
+export { expensesPayable } from './expenses.js';
 export * as calc from './calc.js';
 export { FUND_REPORT_CODES, statementSections } from './reports.js';
 
@@ -172,6 +175,37 @@ export default {
       const accountId = Number(req.params.accountId) || 0;
       await assertAccountVisible(req.db, req.user, accountId, 'Account');
       res.json({ rows: await investorHoldings(req.db, accountId) });
+    }));
+
+    // Fund expenses accrued into the NAV, and payments against them (expenses.js)
+    const EXPENSE_FIELDS = ['name', 'basis', 'annual_amount', 'rate_pct', 'accrue_from', 'accrue_to', 'notes'];
+    router.get('/funds/:id/expenses', asyncHandler(async (req, res) => {
+      const fund = await wholeFund(req);
+      res.json(await listExpenses(req.db, fund.id, dateParam(req.query.as_of, 'as_of') ?? await processingDate(req.db)));
+    }));
+    router.post('/funds/:id/expenses', requireRole(...NAV_WRITE), asyncHandler(async (req, res) => {
+      const fund = await wholeFund(req);
+      res.status(201).json(await withTx((tx) => saveExpense(tx, fund, pick(req.body, EXPENSE_FIELDS), req.user)));
+    }));
+    router.put('/funds/:id/expenses/:expenseId', requireRole(...NAV_WRITE), asyncHandler(async (req, res) => {
+      const fund = await wholeFund(req);
+      res.json(await withTx((tx) => saveExpense(tx, fund, pick(req.body, EXPENSE_FIELDS), req.user, req.params.expenseId)));
+    }));
+    router.post('/funds/:id/expenses/:expenseId/payments', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const fund = await wholeFund(req);
+      res.status(201).json(await withTx(async (tx) => {
+        const expense = await getExpense(tx, req.params.expenseId, true);
+        if (expense.fund_id !== fund.id) throw notFound('Expense');
+        return payExpense(tx, fund, expense, pick(req.body, ['date', 'amount', 'narration']), req.user);
+      }));
+    }));
+    router.post('/funds/:id/expense-payments/:paymentId/cancel', requireRole(...WRITE), asyncHandler(async (req, res) => {
+      const fund = await wholeFund(req);
+      res.json(await withTx(async (tx) => {
+        const owner = await tx.query('select e.fund_id from fund_expense_payment p join fund_expense e on e.id = p.fund_expense_id where p.id = $1', [Number(req.params.paymentId) || 0]);
+        if (owner.rows[0]?.fund_id !== fund.id) throw notFound('Payment');
+        return cancelExpensePayment(tx, req.params.paymentId, req.body?.reason, req.user);
+      }));
     }));
 
     // Distributions (each is about every holder of the fund)

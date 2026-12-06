@@ -16,6 +16,8 @@ import {
   getBlock, getDeal, getOrder, listBlocks, listOrders, overrideOrder, postDeal, previewAllocation, previewOrders, recheckOrders, sendBlock, updateOrder, verifyOrders,
 } from './service.js';
 import { dealTicketPdf } from './ticket.js';
+// The executions import template (broker fills against sent blocks) registers itself with the import framework.
+import './executions.js';
 
 export * from './service.js';
 export * from './plans.js';

@@ -4,7 +4,7 @@ import { api, errorMessage, fieldErrors } from '../../lib/api.js';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatMoney } from '../../lib/format.js';
 import { ShieldCheck } from 'lucide-react';
-import { Banner, Button, Dialog, Field, FormGrid, NumberInput, RefPicker, SegmentedControl, Select, Spinner, Textarea, useToast } from '../../ui';
+import { Banner, Button, DateInput, Dialog, Field, FormGrid, NumberInput, RefPicker, SegmentedControl, Select, Spinner, Textarea, useToast } from '../../ui';
 import { CheckResult, useDebounced } from './util.jsx';
 import './orders.css';
 
@@ -17,6 +17,7 @@ export function orderBody(v) {
   return {
     account_id: v.account_id, security_id: v.security_id, side: v.side, ...(v.basis === 'amount' ? { amount: v.amount } : { quantity: v.quantity }),
     order_type: v.order_type, limit_price: v.order_type === 'limit' ? v.limit_price : null, reason_id: v.reason_id || null, note: v.note || null,
+    ...(v.valid_until ? { valid_until: v.valid_until } : {}),
   };
 }
 
@@ -26,7 +27,7 @@ export function NewOrderDialog({ onClose, onCreated }) {
   const coverage = useCoverage();
   const [v, setV] = useState({
     account_id: coverage.scope_kind === 'account' ? coverage.scope_id : null, security_id: null, side: 'buy', basis: 'quantity', quantity: '', amount: '',
-    order_type: 'market', limit_price: '', reason_id: '', note: '',
+    order_type: 'market', limit_price: '', reason_id: '', note: '', valid_until: '',
   });
   const [errors, setErrors] = useState({});
   const set = (patch) => setV((current) => ({ ...current, ...patch }));
@@ -109,7 +110,10 @@ export function NewOrderDialog({ onClose, onCreated }) {
               <NumberInput value={v.limit_price} onChange={(limit_price) => set({ limit_price })} allowNegative={false} />
             </Field>
           ) : null}
-          <Field label="Reason" optional error={errors.reason_id} span={v.order_type === 'limit' ? 'full' : undefined}>
+          <Field label="Good until" optional help="The order is cancelled at the start of the next business day after this date. Leave empty for no end." error={errors.valid_until}>
+            <DateInput value={v.valid_until} onChange={(valid_until) => set({ valid_until })} />
+          </Field>
+          <Field label="Reason" optional error={errors.reason_id} span={v.order_type === 'limit' ? undefined : 'full'}>
             <Select value={v.reason_id} onChange={(reason_id) => set({ reason_id })} placeholder="Choose a reason" options={(reasons.data || []).map((r) => ({ value: String(r.id), label: r.name }))} />
           </Field>
           <Field label="Note" optional span="full">

@@ -235,7 +235,7 @@ export async function performanceByStrategy(db, { accountIds, from, to, strategy
     const ids = g.accounts.map((a) => a.id);
     const table = await periodTable(db, ids, to, { method: 'twr_daily' });
     const openDate = addDays(from, -1);
-    const period = (await computeReturns(db, ids, { from: openDate, to, method: 'twr_daily' })).total;
+    const period = (await computeReturns(db, ids, { from: openDate, to, method: 'twr_daily', totalOnly: true })).total;
     const benchmark = await resolveBenchmark(db, ids, to);
     const bmPeriod = benchmark ? await benchmarkReturn(db, benchmark.id, openDate, to).catch(() => null) : null;
     const by = new Map(table.periods.map((p) => [p.key, p]));

@@ -118,7 +118,13 @@ export async function ensureDaily(db, accountIds, from, to, { refresh = false } 
     }
     return starts;
   };
-  if (!refresh && (await plan(db)).size === 0) return { rebuilt: 0 };
+  if (!refresh) {
+    // The usual case, everything there, in one count: the key (account_id, date) is unique, so a count of every
+    // account times every day means no day is missing. A count per account (the plan) is ten times the work.
+    const { n } = await one(db, 'select count(*)::bigint as n from account_value_daily where account_id = any($1) and date between $2 and $3', [accountIds, from, to]);
+    if (Number(n) === new Set(accountIds).size * expected) return { rebuilt: 0 };
+    if ((await plan(db)).size === 0) return { rebuilt: 0 };
+  }
   return inTx(db, async (tx) => {
     // One rebuild at a time: two requests filling the same range would collide on the primary key.
     await tx.query("select pg_advisory_xact_lock(hashtext('wc_performance_ensure_daily'))");
@@ -209,9 +215,9 @@ export function calcPeriod(days, method) {
         break;
       }
       default: {
-        const t = twrDaily(days);
+        const t = twrDaily(days, { series: false });
         ret = t.return;
-        flagged = t.days.filter((d) => d.flagged && !d.empty).length;
+        flagged = t.flaggedLive;
       }
     }
   }
@@ -291,11 +297,14 @@ function checkRange(from, to) {
   if (from > to) throw badRequest('from must not be after to', [{ path: 'from', message: 'After to' }]);
 }
 
+/** Accounts whose daily values computeReturns reads at a time. */
+const RETURNS_CHUNK = 250;
+
 /**
  * Return for one period, per account and for the accounts together.
  * The total is computed on summed values and flows (it is not an average of the account returns).
  *
- * @param opts { from, to, method = default_return_method, beforeExpenses = false }
+ * @param opts { from, to, method = default_return_method, beforeExpenses = false, totalOnly = false (rows left empty) }
  * @returns {
  *   from, to, method, before_expenses, annualize_after_days,
  *   rows: [{ account_id, account_code, account_name, begin_value, end_value, net_flow, expenses, gain, days,
@@ -305,27 +314,35 @@ function checkRange(from, to) {
  *   threshold; `return_pct` is the figure to show (annualized when there is one). `flagged_days` counts days on
  *   which a TWR could not be computed (no capital at the start of the day).
  */
-export async function computeReturns(db, accountIds, { from, to, method, beforeExpenses = false } = {}) {
+export async function computeReturns(db, accountIds, { from, to, method, beforeExpenses = false, totalOnly = false } = {}) {
   checkRange(from, to);
   const m = await resolveMethod(db, method);
   const threshold = await annualizeThreshold(db);
   await ensureDaily(db, accountIds, from, to);
   const meta = await accountMeta(db, accountIds);
-  const byAccount = await loadByAccount(db, accountIds, from, to);
   const totals = new Map();
   const one1 = (byDate, startDate) => {
     const x = measure(byDate, from, to, m);
     const days = effectiveDays(x.from, x.to, startDate);
     return { ...shape(beforeExpenses ? x.gross : x.net, m, days, threshold), ...bothBases(x, m, days, threshold), measured_from: x.from, measured_to: x.to };
   };
-  const rows = meta.map((a) => {
-    const mine = byAccount.get(a.id) ?? new Map();
-    for (const [date, r] of mine) {
-      const t = totals.get(date);
-      totals.set(date, t ? { value: t.value.plus(r.value), flow: t.flow.plus(r.flow), expenses: t.expenses.plus(r.expenses) } : r);
+  // The daily values are read a few hundred accounts at a time, so memory stays flat however many accounts there are
+  // (the whole firm over years is millions of rows).
+  const rows = [];
+  // Only the accounts together: summed by the database (the same sums), no per-account return worked out.
+  if (totalOnly) for (const [date, t] of await loadTotals(db, meta.map((a) => a.id), from, to)) totals.set(date, t);
+  for (let i = 0; i < (totalOnly ? 0 : meta.length); i += RETURNS_CHUNK) {
+    const part = meta.slice(i, i + RETURNS_CHUNK);
+    const byAccount = await loadByAccount(db, part.map((a) => a.id), from, to);
+    for (const a of part) {
+      const mine = byAccount.get(a.id) ?? new Map();
+      for (const [date, r] of mine) {
+        const t = totals.get(date);
+        totals.set(date, t ? { value: t.value.plus(r.value), flow: t.flow.plus(r.flow), expenses: t.expenses.plus(r.expenses) } : r);
+      }
+      rows.push({ account_id: a.id, account_code: a.code, account_name: a.name, ...one1(mine, a.start_date) });
     }
-    return { account_id: a.id, account_code: a.code, account_name: a.name, ...one1(mine, a.start_date) };
-  });
+  }
   const total = one1(totals, earliest(meta.map((a) => a.start_date)));
   return { from, to, method: m, before_expenses: !!beforeExpenses, annualize_after_days: threshold, rows, total };
 }

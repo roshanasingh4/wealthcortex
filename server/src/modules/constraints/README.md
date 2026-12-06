@@ -17,11 +17,18 @@ import { evaluate, applicableRules, simulate, restriction, frozenQuantity } from
 - `constraint_rule`: `scope_kind` (`account | family_group | strategy | firm`), `scope_id`, `kind`,
   `target_kind` (`security | sector | asset_class | security_type | issuer | none`), `target_id` or
   `target_text` (sector name), `limit_value`, `limit_unit` (`pct | amount | count`, set from the kind),
-  `severity` (`error | warning`), `valid_from`, `valid_to`, `note`, `active`, maker-checker columns.
+  `severity` (`error | warning`), `cure_days` (days a breach may run before it is overdue; null = no period;
+  refused on rules that only stop trades), `valid_from`, `valid_to`, `note`, `active`, maker-checker columns.
 - `constraint_breach`: `rule_id`, `account_id`, `date`, `context` (`pre_trade | post_trade`), `actual`,
   `limit_value`, `detail` jsonb (`message`, `messages`, `subject_name`, `security_id`), `status`
   (`open | approved | resolved`), `approved_by`, `approved_at`, `resolved_at`, `note`. One live
-  (open or approved) post-trade breach per rule and account (partial unique index).
+  (open or approved) post-trade breach per rule and account (partial unique index). Since migration 109 also
+  `first_date` (first seen), `cause` (`trade` when the account traded since the previous review, else `market`:
+  an active versus a passive breach), `cure_by` (`first_date + cure_days`), `worst_actual`, `approved_actual` and
+  `approved_until` (what an exception covers), `reason_code` (a key of `BREACH_REASONS`).
+- `constraint_breach_event`: the history of a breach, one row per step (`opened`, `measured`, `worsened`,
+  `reopened`, `approved`, `resolved`, `cleared`) with the figure and limit of the day. A review writes at most one
+  measurement per breach and day, so rerunning a day does not duplicate it.
 
 ## Rule kinds
 
@@ -36,6 +43,11 @@ import { evaluate, applicableRules, simulate, restriction, frozenQuantity } from
 | `min_cash_pct`, `min_cash_amount` | none | % / amount | cash is below it |
 | `freeze_quantity` | security | count | a sale would leave fewer units than the frozen quantity |
 | `max_order_value` | none | amount | one proposed trade is worth more |
+| `max_order_pct` | none | % | one proposed trade is worth more than this share of the portfolio |
+| `max_security_type_pct` | security type | % | the type's total is above it |
+| `min_security_pct` | security | % | the holding is below it (not held counts as 0) |
+| `min_positions` | none | count | fewer securities are held |
+| `max_cash_pct` | none | % | cash is above it |
 
 Only rules that are `active`, `approval_status = 'approved'` and inside `valid_from`..`valid_to` are used.
 Firm, strategy and family-group rules reach every account under them. When several rules have the same
@@ -79,10 +91,12 @@ checkAccount(db, accountId, asOf, proposedTrades = [])
 // Throws 404 for an unknown account, 400 for an unknown security, 422 when a trade cannot be valued.
 
 reviewAll(db, date, user = null)
-// -> { job_run_id, date, accounts, rules, violations, opened, updated, resolved }
-// Evaluates every active, approved account on `date`. A new violation opens a breach, a continuing one has its
-// figures and date refreshed (an approved exception stays approved), a live breach that no longer applies is
-// resolved with a note. Records job_run 'constraint_review'. Idempotent. Run it inside withTx.
+// -> { job_run_id, date, accounts, rules, violations, opened, updated, resolved, reopened, overdue }
+// Evaluates every active, approved account on `date`. A new violation opens a breach (first_date, cause, cure_by),
+// a continuing one has its figures and date refreshed and its worst figure kept. An approved exception stays
+// approved unless its approved_until has passed or the figure is now further out than the one approved: then it
+// is open again ('reopened'). A live breach that no longer applies is resolved with a note ('cleared'). Every
+// step goes to constraint_breach_event. Records job_run 'constraint_review'. Idempotent. Run it inside withTx.
 // The daily processing module can call this after the day is processed.
 
 accountContexts(db, accountIds, asOf)
@@ -94,8 +108,12 @@ listRules(db, filters)                 // every rule, same extra fields; filters
 securityMeta(db, securityIds)          // Map(id -> classification incl. security_family, issuer, multiplier, lot_size, active)
 enrichTrades(db, trades, asOf)         // adds classification and price to proposed trades
 recordPreTradeException(db, { rule_id, account_id, date, actual, limit, detail, note }, user)  // an approved pre_trade breach row
-listBreaches(db, accountIds, filters)  // { rows, total, page, pageSize }; filters status, context, account_id, rule_id, from, to
-decideBreach(db, breachId, 'approve' | 'resolve', note, user)   // note required; approve only from open
+listBreaches(db, accountIds, filters)  // { rows, total, page, pageSize }; filters status, context, account_id, rule_id, from, to,
+                                       // cause, overdue; each row with limit_unit, cure_days, overdue, days_open
+decideBreach(db, breachId, 'approve' | 'resolve', note, user, { reason_code?, approved_until? })
+                                       // note required; approve only from open; records approved_actual and an event
+breachHistory(db, breachId)            // { breach, events } oldest first
+breachAgeing(db, accountIds)           // { open, approved, overdue, due_soon, by_cause: { trade, market }, by_age: { '0-7', '8-30', '31-90', '90+' } }
 normalizeRule(db, data, existing)      // the validation behind the CRUD resource
 businessDate(db, value, path = 'as_of') // a request date, else firm.processing_date, else today
 ```
@@ -112,7 +130,10 @@ businessDate(db, value, path = 'as_of') // a request date, else firm.processing_
 | `POST /api/constraints/review` `{ date? }` | compliance, operations | `reviewAll` summary |
 | `GET /api/constraints/breaches?status&context&account_id&rule_id&from&to` + coverage | any | `{ rows, total, page, pageSize }` with `account_code`, `kind`, `sentence`, `message` |
 | `GET /api/constraints/breaches/summary` + coverage | any | `{ open, approved, resolved }` |
-| `POST /api/constraints/breaches/:id/approve`, `…/resolve` `{ note }` | compliance | The breach row. 400 without a note, 422 from the wrong status |
+| `POST /api/constraints/breaches/:id/approve`, `…/resolve` `{ note, reason_code?, approved_until? }` | compliance | The breach row. 400 without a note, with an unknown reason, or with an end date before the breach date; 422 from the wrong status |
+| `GET /api/constraints/breaches/reasons` | any | `[{ code, name }]` |
+| `GET /api/constraints/breaches/ageing` + coverage | any | `breachAgeing` |
+| `GET /api/constraints/breaches/:id/history` | any | `breachHistory`; 404 outside the user's coverage |
 
 `as_of` and `date` default to the firm's processing date, then today.
 

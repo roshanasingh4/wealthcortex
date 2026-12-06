@@ -61,9 +61,12 @@ async function portfolioSubjects(db, rule, date, accounts, cache) {
     if (c.type === 'value_change_pct') then = new Map((await valuation(db, ids, from, cache)).accounts.map((a) => [a.account_id, D(a.net_value)]));
   }
   const byAccount = new Map(core.accounts.map((a) => [a.account_id, a]));
+  // Holdings grouped by account in one pass (filtering every holding for each account was quadratic for a firm).
+  const holdingsOf = new Map();
+  for (const h of core.holdings) (holdingsOf.get(h.account_id) ?? holdingsOf.set(h.account_id, []).get(h.account_id)).push(h);
   const subjects = accounts.map((a) => {
     const v = byAccount.get(a.id);
-    const holdings = core.holdings.filter((h) => h.account_id === a.id);
+    const holdings = holdingsOf.get(a.id) ?? [];
     return {
       account_id: a.id, label: label(a), net_value: v.net_value, cash: v.cash, cost: v.cost,
       unrealized_gain: sumOf(holdings, 'unrealized_gain').toFixed(4), holdings,

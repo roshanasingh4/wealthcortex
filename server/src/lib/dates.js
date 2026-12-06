@@ -26,8 +26,12 @@ export const addYears = (s, n) => addMonths(s, n * 12);
 export const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / 86400000);
 
 export function eachDay(from, to) {
+  // One Date stepped forward a day at a time (the same strings as addDays(d, 1) in a loop, without a new Date
+  // per day: performance reads call this once per account).
   const out = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
+  if (!(from <= to)) return out;
+  const d = toDate(from);
+  for (let s = from; s <= to; d.setUTCDate(d.getUTCDate() + 1), s = fmt(d)) out.push(s);
   return out;
 }
 

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { query, withTx } from '../../db.js';
-import { api, loginAs, makeAccount, makeOwner, resetDb, seedBasics } from '../../../test/helpers.js';
+import { api, loginAs, makeAccount, makeOwner, postTxn, resetDb, seedBasics } from '../../../test/helpers.js';
 import { getReport } from '../../lib/reports.js';
 import { makeRule } from '../constraints/factories.js';
 import { buy, fundedAccount, pricedSecurity } from '../orders/factories.js';
@@ -340,5 +340,107 @@ describe('drift, tools and reports', () => {
     // equity 60% over X 50,000 and Y 40,000: X 33,333.33 (sell 167), Y 26,666.67 (sell 67); nothing is held in Utilities
     expect(tradesOf(acc)).toEqual({ 'Alpha Industries': 'sell 167', 'Beta Finance': 'sell 67' });
     expect(acc.lines.find((l) => l.security_id === null)).toMatchObject({ label: 'Utilities sector', target_pct: '30.000000', skipped_reason: 'Nothing is held in Utilities sector; choose securities for this part of the model' });
+  });
+});
+
+describe('rebalance: substitutes, a cash floor and open orders', () => {
+  let acct; let w; let sub; let firstRun;
+  const preview = async (o = {}, asOf = '2025-03-31') => (await manager.post('/api/rebalance/preview', { scope_kind: 'account', scope_id: acct.id, as_of: asOf, options: o })).body;
+
+  beforeAll(async () => {
+    w = await pricedSecurity(25, { name: 'Delta Substitute', sector: 'Energy' });
+    acct = await standardAccount({ name: 'Substitute Account' });
+    const body = {
+      code: 'SUBM', name: 'Model with a substitute',
+      versions: [{ effective_date: '2025-01-01', lines: [{ security_id: x.id, weight_pct: '40' }, { security_id: y.id, weight_pct: '40' }, { security_id: z.id, weight_pct: '15', substitute_security_id: w.id }, cashLine('5')] }],
+    };
+    // The substitute must be another security, and not one the version already holds.
+    const same = await manager.post('/api/models', { ...body, versions: [{ ...body.versions[0], lines: body.versions[0].lines.map((l, i) => (i === 2 ? { ...l, substitute_security_id: z.id } : l)) }] });
+    expect(same.body.error.details).toMatchObject([{ path: 'versions.0.lines.2.substitute_security_id', message: 'Must be a different security' }]);
+    const inside = await manager.post('/api/models', { ...body, versions: [{ ...body.versions[0], lines: body.versions[0].lines.map((l, i) => (i === 2 ? { ...l, substitute_security_id: x.id } : l)) }] });
+    expect(inside.body.error.details).toMatchObject([{ path: 'versions.0.lines.2.substitute_security_id' }]);
+    sub = (await manager.post('/api/models', body)).body;
+    expect(sub.versions[0].lines[2]).toMatchObject({ substitute_security_id: w.id, substitute_security_name: 'Delta Substitute' });
+    await checker.post(`/api/models/${sub.id}/approve`);
+    await manager.post('/api/model-assignments', { model_id: sub.id, scope_kind: 'account', scope_id: acct.id, valid_from: '2025-01-01' });
+    await makeRule({ kind: 'no_buy', scope_kind: 'account', scope_id: acct.id, target_kind: 'security', target_id: z.id, limit_value: null, limit_unit: null });
+  });
+
+  it('buys the substitute of a model security the account may not buy, while the substitute is active', async () => {
+    firstRun = await preview();
+    const [acc] = firstRun.accounts;
+    // X sells 100 (9,975 after charges). Spendable 10,000 + 9,975 - 5,000 = 14,975. The substitute takes Z's 15%:
+    // 600 x 25 x 1.0025 = 15,037.50 wanted, so 600 x 14,975 / 15,037.50 = 597.5 -> 597 units.
+    expect(tradesOf(acc)).toEqual({ 'Alpha Industries': 'sell 100', 'Delta Substitute': 'buy 597' });
+    expect(acc.lines.find((l) => l.security_name === 'Gamma Energy')).toMatchObject({ trade_side: null, skipped_reason: 'On the no-buy list; Delta Substitute is bought in its place' });
+    expect(acc.lines.find((l) => l.security_name === 'Delta Substitute').note).toBe('Substitute for Gamma Energy, which is on the no-buy list. Scaled down to the cash available');
+
+    // An inactive substitute is not offered: Z's weight stays in cash.
+    await query('update security set active = false where id = $1', [w.id]);
+    const noSub = (await preview()).accounts[0];
+    await query('update security set active = true where id = $1', [w.id]);
+    expect(tradesOf(noSub)).toEqual({ 'Alpha Industries': 'sell 100' });
+    expect(noSub.lines.find((l) => l.security_name === 'Gamma Energy').skipped_reason).toBe('On the no-buy list');
+  });
+
+  it('keeps the cash floor asked for and reports it', async () => {
+    const run = await preview({ min_cash_amount: 8000, drift_threshold_rel: 1, min_trade_units: 1, restricted_weight: 'spread' });
+    expect(run.params.options).toMatchObject({ min_cash_amount: '8000', restricted_weight: 'spread' });
+    expect(run.accounts[0].cash.target_pct).toBe('8.0000');
+    expect(run.accounts[0].totals.cash_floor).toBe('8000.0000');
+    expect((await manager.post('/api/rebalance/preview', { scope_kind: 'account', scope_id: acct.id, options: { restricted_weight: 'elsewhere' } })).body.error.details)
+      .toMatchObject([{ path: 'options.restricted_weight' }]);
+  });
+
+  it('counts open orders as dealt when asked to include such accounts, so nothing is proposed twice', async () => {
+    const made = await manager.post(`/api/rebalance/runs/${firstRun.id}/create-orders`, {});
+    expect(made.status).toBe(201);
+    expect((await preview()).summary.skipped_accounts).toMatchObject([{ account_id: acct.id }]);
+    const [acc] = (await preview({ include_accounts_with_open_orders: true })).accounts;
+    expect(acc.totals.open_orders).toBe(2);
+    // With the sale of 100 X and the purchase of 597 of the substitute counted, X is on target and the substitute
+    // short by 3 units (75 of 15,000); the cash left after the 5% target buys none of them once charges are added.
+    const trades = tradesOf(acc);
+    expect(trades['Alpha Industries']).toBeUndefined();
+    expect(Number((trades['Delta Substitute'] ?? 'buy 0').split(' ')[1])).toBeLessThan(5);
+  });
+});
+
+describe('rebalance: realised gains and short-term gains held back', () => {
+  let acct;
+  const xLine = (run) => run.accounts[0].lines.find((l) => l.security_name === 'Alpha Industries');
+
+  beforeAll(async () => {
+    // 100 X bought at 60 in June 2023 (long term by March 2025) and 400 X at 80 in January 2025 (short term),
+    // 200 Y at 200. Cash 1,00,000 - 6,000 - 32,000 - 40,000 = 22,000. At X 100 the account is worth 1,12,000.
+    acct = await makeAccount({ name: 'Tax Aware Account', inception_date: '2023-01-01' });
+    await postTxn({ account_id: acct.id, type: 'DEPOSIT', trade_date: '2023-05-01', gross_amount: '100000' });
+    await buy(acct, x, 100, 60, '2023-06-01');
+    await buy(acct, x, 400, 80, '2025-01-03');
+    await buy(acct, y, 200, 200, '2025-01-03');
+    await manager.post('/api/model-assignments', { model_id: model.id, scope_kind: 'account', scope_id: acct.id, valid_from: '2023-01-01' });
+  });
+  const preview = async (o = {}) => (await manager.post('/api/rebalance/preview', { scope_kind: 'account', scope_id: acct.id, as_of: '2025-03-31', options: o })).body;
+
+  it('estimates the gain of each sale by term with the account\'s lot method, and keeps it on the proposal', async () => {
+    // X target 40% of 1,12,000 = 44,800: sell 5,200 = 52 units. FIFO closes the 2023 lot: 52 x (100 - 60) = 2,080 long term.
+    const run = await preview();
+    expect(xLine(run)).toMatchObject({ trade_side: 'sell', trade_qty: '52.000000', est_gain_long: '2080.0000', est_gain_short: '0.0000' });
+    expect(run.summary.totals).toMatchObject({ est_gain_long: '2080.0000', est_gain_short: '0.0000' });
+    expect(run.params.options).not.toHaveProperty('lot_method');
+    // LIFO closes the 2025 lot: 52 x (100 - 80) = 1,040 short term.
+    await query("update account set lot_method = 'lifo' where id = $1", [acct.id]);
+    expect(xLine(await preview())).toMatchObject({ trade_qty: '52.000000', est_gain_short: '1040.0000', est_gain_long: '0.0000' });
+  });
+
+  it('with the option on, does not sell what would realise a short-term gain', async () => {
+    // LIFO: the 2025 lot comes first and is at a gain, so nothing is sold; the note says when it turns long term.
+    const held = xLine(await preview({ avoid_short_term_gains: true }));
+    expect(held).toMatchObject({ trade_side: null, skipped_reason: 'Selling would realise a short-term gain on units bought on 2025-01-03 (long term from 2026-01-04)' });
+    // FIFO: the 52 come from the 2023 lot, so the sale goes ahead.
+    await query("update account set lot_method = 'fifo' where id = $1", [acct.id]);
+    const run = await preview({ avoid_short_term_gains: true });
+    expect(xLine(run)).toMatchObject({ trade_side: 'sell', trade_qty: '52.000000' });
+    expect(run.params.options.avoid_short_term_gains).toBe(true);
   });
 });

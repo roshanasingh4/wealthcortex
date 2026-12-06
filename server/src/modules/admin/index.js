@@ -13,6 +13,7 @@ import { pendingRequestCount, registerActionRequestRoutes } from '../../lib/seco
 import { registerPostureRoutes } from './posture.js';
 import { registerUserSecurityRoutes } from './userSecurity.js';
 import { registerReviewRoutes } from './reviews.js';
+import { assertDirectChangeAllowed, registerParameterChange, registerParameterChangeRoutes } from './parameterChanges.js';
 
 const adminOnly = requireRole('admin');
 const USER_COLS = 'id, login, name, email, roles, staff_id, active, failed_logins, locked_until, last_login_at, created_at';
@@ -77,7 +78,11 @@ const resources = [
     // Only `value` can be written; it must suit the parameter's type.
     async beforeSave(db, data, { existing }) {
       if (!existing) throw rule('Parameters are created by the system and cannot be added here');
-      if (Object.prototype.hasOwnProperty.call(data, 'value')) data.value = checkParameterValue(existing, data.value);
+      if (Object.prototype.hasOwnProperty.call(data, 'value')) {
+        data.value = checkParameterValue(existing, data.value);
+        // While parameter changes need a second approver, a direct save is refused (parameterChanges.js).
+        await assertDirectChangeAllowed(db, existing, data.value);
+      }
     },
   },
   {
@@ -318,6 +323,11 @@ function register(router) {
 
   // What the firm's security settings come to, for the administrator (posture.js).
   registerPostureRoutes(router);
+
+  // Asking for a parameter change that a second person approves (parameterChanges.js).
+  registerParameterChangeRoutes(router);
 }
+
+registerParameterChange(checkParameterValue);
 
 export default { name: 'admin', resources, register };

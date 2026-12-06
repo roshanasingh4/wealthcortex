@@ -26,7 +26,106 @@ const PERIOD = [
 ];
 const AS_OF = [{ name: 'as_of', label: 'As of', type: 'date', required: true, default: 'processing_date' }];
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthLabel = (date) => `${MONTHS[Number(date.slice(5, 7)) - 1]} ${date.slice(0, 4)}`;
+
+/**
+ * The tax register of fee documents, month by month (pure). An invoice counts in the month of its date, a credit note
+ * in the month of its own date and a cancelled invoice once more, negative, in the month it was cancelled, because
+ * that is when each changes the tax owed.
+ * @param docs [{ kind: 'invoice'|'credit_note'|'cancellation', number, date, account_code, account_name, reference?,
+ *   tax_rate_pct, taxable, tax, total }] - amounts as positive decimal strings; credit notes and cancellations are
+ *   turned negative here
+ * @returns { rows (month headings, documents, month subtotals), months: [{ month, documents, taxable, tax, total }],
+ *   totals: { taxable, tax, total } } - the months add up to the totals, and the documents of a month to its subtotal
+ */
+export function taxRegister(docs) {
+  const KIND = { invoice: 'Invoice', credit_note: 'Credit note', cancellation: 'Invoice cancelled' };
+  const signed = docs.map((d) => {
+    const sign = d.kind === 'invoice' ? 1 : -1;
+    return { ...d, kind_label: KIND[d.kind], taxable: s4(D(d.taxable).times(sign)), tax: s4(D(d.tax).times(sign)), total: s4(D(d.total).times(sign)) };
+  }).sort((a, b) => a.date.localeCompare(b.date) || String(a.number).localeCompare(String(b.number)) || a.kind.localeCompare(b.kind));
+  const rows = [];
+  const months = [];
+  for (const doc of signed) {
+    const month = doc.date.slice(0, 7);
+    if (months[months.length - 1]?.key !== month) {
+      if (months.length) rows.push(subtotalRow(months[months.length - 1]));
+      months.push({ key: month, month: monthLabel(doc.date), documents: 0, docs: [] });
+      rows.push({ number: monthLabel(doc.date), _style: 'heading' });
+    }
+    const m = months[months.length - 1];
+    m.documents += 1;
+    m.docs.push(doc);
+    rows.push(doc);
+  }
+  if (months.length) rows.push(subtotalRow(months[months.length - 1]));
+  return {
+    rows,
+    months: months.map((m) => ({ month: m.month, documents: m.documents, taxable: total(m.docs, 'taxable'), tax: total(m.docs, 'tax'), total: total(m.docs, 'total') })),
+    totals: { taxable: total(signed, 'taxable'), tax: total(signed, 'tax'), total: total(signed, 'total') },
+  };
+}
+function subtotalRow(m) {
+  return { number: `Total for ${m.month}`, taxable: total(m.docs, 'taxable'), tax: total(m.docs, 'tax'), total: total(m.docs, 'total'), _style: 'subtotal' };
+}
+
+/** Fee documents that change the tax owed in a period, for taxRegister. */
+async function taxDocuments(db, accountIds, from, to) {
+  return many(db, `
+    select 'invoice' as kind, i.number, i.invoice_date as date, a.code as account_code, a.name as account_name, null as reference,
+      i.tax_rate_pct, i.subtotal as taxable, i.tax, i.total
+    from invoice i join account a on a.id = i.account_id
+    where i.account_id = any($1) and i.posted_at is not null and i.status in ('posted', 'cancelled') and i.invoice_date between $2 and $3
+    union all
+    select 'credit_note', c.number, c.date, a.code, a.name, i.number, i.tax_rate_pct, c.amount, c.tax, c.total
+    from credit_note c join invoice i on i.id = c.invoice_id join account a on a.id = i.account_id
+    where i.account_id = any($1) and c.date between $2 and $3
+    union all
+    select 'cancellation', i.number, r.cancelled_at::date, a.code, a.name, i.number, i.tax_rate_pct, i.subtotal, i.tax, i.total
+    from invoice i join fee_run r on r.id = i.fee_run_id join account a on a.id = i.account_id
+    where i.account_id = any($1) and i.posted_at is not null and i.status = 'cancelled' and r.cancelled_at is not null
+      and r.cancelled_at::date between $2 and $3`, [accountIds, from, to]);
+}
+
 export function registerFeeReports() {
+  registerReport({
+    code: 'fee-tax-register', name: 'Fee tax register', category: 'Fees',
+    description: 'Tax charged on fees month by month: invoices posted, credit notes and cancelled invoices, each in the month it changes the tax owed',
+    params: PERIOD,
+    async run(db, { accountIds, params }) {
+      const { from, to } = range(params);
+      const reg = taxRegister(await taxDocuments(db, accountIds, from, to));
+      return {
+        title: 'Fee tax register', subtitle: `${formatDate(from)} to ${formatDate(to)}`,
+        sections: [
+          {
+            title: 'Documents',
+            columns: [
+              { key: 'number', label: 'Document', type: 'text' }, { key: 'kind_label', label: 'Kind', type: 'text' }, { key: 'date', label: 'Date', type: 'date' },
+              { key: 'reference', label: 'Against invoice', type: 'text' }, { key: 'account_code', label: 'Account', type: 'text' }, { key: 'account_name', label: 'Name', type: 'text' },
+              { key: 'tax_rate_pct', label: 'Tax rate %', type: 'percent' }, { key: 'taxable', label: 'Taxable value', type: 'money' }, { key: 'tax', label: 'Tax', type: 'money' },
+              { key: 'total', label: 'Total', type: 'money' },
+            ],
+            rows: reg.rows, totals: reg.totals,
+          },
+          {
+            title: 'By month',
+            columns: [
+              { key: 'month', label: 'Month', type: 'text' }, { key: 'documents', label: 'Documents', type: 'integer' }, { key: 'taxable', label: 'Taxable value', type: 'money' },
+              { key: 'tax', label: 'Tax', type: 'money' }, { key: 'total', label: 'Total', type: 'money' },
+            ],
+            rows: reg.months, totals: reg.totals,
+          },
+        ],
+        notes: [
+          'An invoice counts when it is posted, in the month of its date; drafts are left out. A credit note counts in the month of its own date. An invoice whose run was cancelled after posting appears again, negative, in the month of the cancellation.',
+          'One tax rate per invoice; there is no split by place of supply.',
+        ],
+      };
+    },
+  });
+
   registerReport({
     code: 'fee-register', name: 'Fee register', category: 'Fees', description: 'Every invoice dated in the period with its fee, tax and total',
     params: [...PERIOD, { name: 'status', label: 'Status', type: 'select', options: ['draft', 'approved', 'posted', 'cancelled'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) })) }],

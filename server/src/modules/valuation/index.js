@@ -112,8 +112,10 @@ export function holdingsView(core, { groupBy = 'asset_class', consolidate = fals
     for (const r of rows) r.weight_pct = pct(D(r.market_value).plus(D(r.accrued_income)), totalNet);
   } else {
     rows = [];
+    const holdingsOf = new Map(); // by account, in one pass
+    for (const h of core.holdings) (holdingsOf.get(h.account_id) ?? holdingsOf.set(h.account_id, []).get(h.account_id)).push(h);
     for (const acc of core.accounts) {
-      rows.push(...core.holdings.filter((h) => h.account_id === acc.account_id));
+      rows.push(...(holdingsOf.get(acc.account_id) ?? []));
       const extra = [syntheticRow(acc, 'CASH', 'Cash', acc.cash)];
       if (!D(acc.other_assets).isZero()) extra.push(syntheticRow(acc, 'OTHER_ASSETS', 'Margin and application money', acc.other_assets));
       for (const r of extra) r.weight_pct = pct(r.market_value, acc.net_value);

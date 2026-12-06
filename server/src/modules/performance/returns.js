@@ -89,21 +89,28 @@ export function linkReturns(returns) {
  * the final payout shows as its true cost instead of as a loss of everything that was left.
  *
  * @param days [{ date, value, flow, addBack? }] in date order
- * @returns { return: Decimal, index: Decimal (base 100), days: [{ date, open, flow, close, return, index, flagged, empty }], flagged: [date] }
+ * @param opts { base = 100, series = true (false: only the return and the flags, no index or per-day rows) }
+ * @returns { return: Decimal, index: Decimal (base 100; null without series), days: [{ date, open, flow, close, return, index, flagged, empty }],
+ *   flagged: [date], flaggedLive: number of flagged days that were not empty }
  */
-export function twrDaily(days, { base = 100 } = {}) {
+export function twrDaily(days, { base = 100, series = true } = {}) {
   const out = [];
   const flagged = [];
   let index = D(base);
   let linked = ONE;
+  let flaggedLive = 0; // flagged days that were not empty
   for (let i = 1; i < (days?.length ?? 0); i += 1) {
     const d = dayReturn(days[i - 1].value, days[i].flow, days[i].value, days[i].addBack);
-    if (d.flagged) flagged.push(days[i].date);
-    linked = linked.times(ONE.plus(d.return));
-    index = index.times(ONE.plus(d.return));
-    out.push({ date: days[i].date, open: d.open, flow: d.flow, close: d.close, return: d.return, index, flagged: d.flagged, empty: d.empty });
+    if (d.flagged) { flagged.push(days[i].date); if (!d.empty) flaggedLive += 1; }
+    const growth = ONE.plus(d.return);
+    linked = linked.times(growth);
+    // `series: false` (only the period's return is wanted): no index and no per-day rows, half the multiplications.
+    if (series) {
+      index = index.times(growth);
+      out.push({ date: days[i].date, open: d.open, flow: d.flow, close: d.close, return: d.return, index, flagged: d.flagged, empty: d.empty });
+    }
   }
-  return { return: linked.minus(ONE), index, days: out, flagged };
+  return { return: linked.minus(ONE), index: series ? index : null, days: out, flagged, flaggedLive };
 }
 
 /**

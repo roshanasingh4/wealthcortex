@@ -216,6 +216,7 @@ registerReport({
     rows.push({ line: 'Cash and bank', amount: s.cash }, { line: 'Accrued income', amount: s.accrued }, { line: 'Margin and application money', amount: s.other_assets });
     rows.push({ line: 'Total assets', amount: s.total_assets, _style: 'subtotal' });
     rows.push({ line: 'Liabilities', _style: 'heading' }, { line: 'Expenses and fees payable', amount: s.payables }, { line: 'Subscription money awaiting units', amount: s.subscriptions_awaiting_units });
+    if (!D(s.expenses_payable).isZero()) rows.push({ line: 'Fund expenses accrued, not yet paid', amount: s.expenses_payable });
     rows.push({ line: 'Total liabilities', amount: s.total_liabilities, _style: 'subtotal' }, { line: 'Net assets', amount: s.net_assets, _style: 'subtotal' });
     return {
       title: `Net asset statement: ${s.fund.name}`, subtitle: `As of ${params.as_of}`,

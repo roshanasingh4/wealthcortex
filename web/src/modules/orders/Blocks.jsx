@@ -7,7 +7,7 @@ import { formatDate, formatDateTime, formatMoney, formatQty, today } from '../..
 import { Ban, Blocks as BlocksIcon, Download, FileText, MoreHorizontal, Plus, Receipt, SearchX, Send, Split } from 'lucide-react';
 import {
   Banner, Button, Card, CardBody, CardHeader, DataTable, DateInput, Dialog, DropdownMenu, EmptyState, ErrorState, Field, FilterBar, FilterChip, FormGrid, IconButton, KeyValue, LinkButton, MenuItem, MenuSeparator,
-  MetricCard, MetricRow, NumberInput, PageHeader, ProgressBar, SkeletonTable, TextInput, useToast,
+  MetricCard, MetricRow, NumberInput, PageHeader, ProgressBar, SkeletonTable, TextInput, Textarea, useToast,
 } from '../../ui';
 import { ReasonDialog } from './OrderBook.jsx';
 import { DEAL_ROLES, SideBadge, TradeStatus, orderSize, sideLabel } from './util.jsx';
@@ -17,6 +17,15 @@ const blockSize = (b) => (b.basis === 'amount' ? `${formatMoney(b.total_amount)}
 /** Filled and total of a block in the unit it was placed in, as numbers for the bar only. */
 const fillOf = (b) => (b.basis === 'amount' ? { value: Number(b.filled_amount) || 0, max: Number(b.total_amount) || 0 } : { value: Number(b.filled_quantity) || 0, max: Number(b.total_quantity) || 0 });
 const UNPOSTED = ['entered', 'allocated'];
+/** Whether a deal price is on the costly side of its block's limit: above it for a buy, below it for a sell. Exported for tests. */
+export function outsideLimit(block, price) {
+  if (block.order_type !== 'limit' || block.limit_price === null || block.limit_price === undefined || !/^\d+(\.\d+)?$/.test(String(price ?? ''))) return false;
+  const p = Number(price);
+  const limit = Number(block.limit_price);
+  return block.side === 'buy' ? p > limit : p < limit;
+}
+const INTEREST_FAMILIES = ['debt', 'discounted'];
+
 const trimZeros = (v) => (v === null || v === undefined ? '' : String(v).includes('.') ? String(v).replace(/0+$/, '').replace(/\.$/, '') : String(v));
 
 /** Blocks sent, or to be sent, to brokers. */
@@ -75,11 +84,15 @@ export function Blocks() {
 
 function DealDialog({ block, onClose, onDone }) {
   const toast = useToast();
-  const [v, setV] = useState({ trade_date: today(), settle_date: '', quantity: block.basis === 'quantity' ? trimZeros(block.open_quantity) : '', price: trimZeros(block.limit_price), brokerage: '', taxes: '', other_charges: '', deal_ref: '' });
+  const [v, setV] = useState({ trade_date: today(), settle_date: '', quantity: block.basis === 'quantity' ? trimZeros(block.open_quantity) : '', price: trimZeros(block.limit_price), brokerage: '', taxes: '', other_charges: '', accrued_interest: '', outside_limit_reason: '', deal_ref: '' });
+  const bearsInterest = INTEREST_FAMILIES.includes(block.security_family);
+  const outside = outsideLimit(block, v.price);
   const [errors, setErrors] = useState({});
   const set = (patch) => setV((current) => ({ ...current, ...patch }));
   const enter = useMutation({
-    mutationFn: () => api.post(`/orders/blocks/${block.id}/deals`, { ...v, settle_date: v.settle_date || null }),
+    mutationFn: () => api.post(`/orders/blocks/${block.id}/deals`, {
+      ...v, settle_date: v.settle_date || null, accrued_interest: bearsInterest ? v.accrued_interest : undefined, outside_limit_reason: outside ? v.outside_limit_reason.trim() || undefined : undefined,
+    }),
     onSuccess: () => {
       toast.success('Deal entered');
       onDone();
@@ -115,7 +128,18 @@ function DealDialog({ block, onClose, onDone }) {
           <Field label="Brokerage" error={errors.brokerage}><NumberInput value={v.brokerage} onChange={(brokerage) => set({ brokerage })} allowNegative={false} /></Field>
           <Field label="Taxes" error={errors.taxes}><NumberInput value={v.taxes} onChange={(taxes) => set({ taxes })} allowNegative={false} /></Field>
           <Field label="Other charges" error={errors.other_charges}><NumberInput value={v.other_charges} onChange={(other_charges) => set({ other_charges })} allowNegative={false} /></Field>
+          {bearsInterest ? (
+            <Field label="Accrued interest" optional help="Shared over the accounts like a charge." error={errors.accrued_interest}>
+              <NumberInput value={v.accrued_interest} onChange={(accrued_interest) => set({ accrued_interest })} allowNegative={false} />
+            </Field>
+          ) : null}
           <Field label="Broker reference" optional><TextInput value={v.deal_ref} onChange={(deal_ref) => set({ deal_ref })} /></Field>
+          {outside || errors.outside_limit_reason ? (
+            <Field label="Why the price outside the limit was accepted" required span="full" error={errors.outside_limit_reason}
+              help={`The price is ${block.side === 'buy' ? 'above' : 'below'} the block's limit of ${formatMoney(block.limit_price, { decimals: 4 })}.`}>
+              <Textarea value={v.outside_limit_reason} onChange={(outside_limit_reason) => set({ outside_limit_reason })} rows={2} />
+            </Field>
+          ) : null}
         </FormGrid>
       </form>
     </Dialog>
@@ -223,7 +247,9 @@ function DealCard({ deal, canDeal, onAllocate, onTicket, onCancel }) {
           <div><dt>Gross</dt><dd className="num">{formatMoney(deal.gross_amount)}</dd></div>
           <div><dt>Brokerage</dt><dd className="num">{formatMoney(deal.brokerage)}</dd></div>
           <div><dt>Taxes</dt><dd className="num">{formatMoney(deal.taxes)}</dd></div>
+          {Number(deal.accrued_interest) > 0 ? <div><dt>Accrued interest</dt><dd className="num">{formatMoney(deal.accrued_interest)}</dd></div> : null}
         </dl>
+        {deal.outside_limit_reason ? <p className="orders-note">Outside the limit: {deal.outside_limit_reason}</p> : null}
       </CardBody>
       {cancelled ? null : (
         <div className="orders-deal__allocation">

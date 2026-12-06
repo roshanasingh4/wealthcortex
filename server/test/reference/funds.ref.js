@@ -25,7 +25,7 @@
 //     equalisation between investors) is NOT claimed anywhere in the funds module or its README, and
 //     there is no reference for it: not supported.
 
-import { Q, q } from './returns.ref.js';
+import { Q, q, shiftDate } from './returns.ref.js';
 
 const ZERO = q(0);
 const dir = (rounding) => (rounding === 'down' ? 'down' : 'half_up');
@@ -137,4 +137,27 @@ export function refAllocate(netAssets, classes, days) {
     }
     return { id: c.id, net_assets: net.toFixed(4) };
   });
+}
+
+/**
+ * A fund expense accrued up to a date, asked day by day: for every calendar day from the first day to the earlier of
+ * the end date and `upTo` (both included), add a 365th of the annual amount, or a 365th of rate % of the base of the
+ * day, the base being the latest one dated strictly before the day (none: nothing that day). Exact fractions,
+ * rounded half up to 2 decimals at the end.
+ */
+export function refExpenseAccrued(expense, upTo, bases = []) {
+  let total = ZERO;
+  let days = 0;
+  let without = 0;
+  for (let d = expense.accrue_from; d <= upTo && (!expense.accrue_to || d <= expense.accrue_to); d = shiftDate(d, 1)) {
+    days += 1;
+    if (expense.basis === 'fixed') {
+      total = total.add(q(expense.annual_amount).div(365));
+      continue;
+    }
+    const before = bases.filter((b) => b.date < d).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    if (!before) { without += 1; continue; }
+    total = total.add(q(before.net_assets).mul(expense.rate_pct).div(100).div(365));
+  }
+  return { accrued: total.toFixed(2), days, days_without_base: without };
 }

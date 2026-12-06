@@ -106,7 +106,7 @@ row an error (used for "this reference is already in the books; the row will be 
 | `transactions` | transaction | `postTransaction`, `source: 'import'`, `batch_id`; rows sorted by trade date then row number |
 | `opening_holdings` | transaction | `SEC_IN` with `cost_override` = total cost and `acquired_date` |
 | `opening_cash` | transaction | `DEPOSIT` (a negative amount: `WITHDRAWAL`) |
-| `transactions` (levies) | transaction | Optional columns `stt`, `stamp_duty` and `gst` are parts of `taxes`: with no total on the row the taxes are their sum, with one it must cover them (the rest is other levies). A heading "Stamp duty" maps to `stamp_duty`, no longer to other charges |
+| `transactions` (levies) | transaction | Optional columns `stt`, `stamp_duty` and `gst` are parts of `taxes`: with no total on the row the taxes are their sum, with one it must cover them (the rest is other levies). A heading "Stamp duty" maps to `stamp_duty`, no longer to other charges. `stt_treatment` (`cost` or `expense`, also read from "Tax treatment") books the row's transaction tax into the lot's cost or as an expense; empty means the account's own setting, and a treatment on a row with no tax is refused |
 | `dividends_interest` | transaction | `DIVIDEND` / `INTEREST`; amount is gross, `tds` goes to `taxes` |
 | `capital_flows` | transaction | `DEPOSIT` for amount in, `WITHDRAWAL` for amount out |
 | `corporate_actions` | corporate_action | draft rows in `corporate_action`, only if that table exists |
@@ -116,7 +116,8 @@ row an error (used for "this reference is already in the books; the row will be 
 | `account_custody` | master | upsert by (account, client id) |
 
 The reconciliation module adds `custodian_holdings`, `bank_balances` and
-`custodian_transactions` (target `statement`, never posted).
+`custodian_transactions` (target `statement`, never posted). The orders module adds `executions` (target `deal`):
+broker fills against sent blocks, each entered, allocated and posted as a deal (see the orders README).
 
 Behaviour worth knowing:
 

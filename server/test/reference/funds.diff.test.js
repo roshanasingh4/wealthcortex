@@ -12,11 +12,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  allocateClasses, costOfUnits, distributionPayout, holdingValue, investorXirr, navPerUnit, positions, redemptionProceeds, roundUnits, unitRollForward,
+  allocateClasses, costOfUnits, distributionPayout, expenseAccrued, holdingValue, investorXirr, navPerUnit, positions, redemptionProceeds, roundUnits, unitRollForward,
   unitsAllotted, unitsForAmount,
 } from '../../src/modules/funds/calc.js';
 import {
-  refAllocate, refDistribution, refHoldingValue, refNav, refPositions, refRedemption, refRollForward, refUnitsAllotted, refUnitsForAmount,
+  refAllocate, refDistribution, refExpenseAccrued, refHoldingValue, refNav, refPositions, refRedemption, refRollForward, refUnitsAllotted, refUnitsForAmount,
 } from './funds.ref.js';
 import { Q, q, refXirrRoots, shiftDate } from './returns.ref.js';
 import { scenarios } from './rng.js';
@@ -289,5 +289,41 @@ describe(`differential: investor money-weighted return (${N} scenarios, 1e-7)`, 
       expect(Math.abs(Number(prod.rate_pct) - rate * 100) <= 0.000051, `percent ${prod.rate_pct} against rate ${prod.rate}, seed ${seed}`).toBe(true);
     });
     expect(solved).toBeGreaterThan(N * 0.8);
+  }, 120000);
+});
+
+describe('worked examples: fund expenses accrued into the NAV', () => {
+  it('a fixed amount a year and a percentage of the net assets of the latest NAV before each day', () => {
+    const audit = { basis: 'fixed', annual_amount: '36500', accrue_from: '2025-04-02' };
+    // 10 days x 100
+    expect(expenseAccrued(audit, '2025-04-11')).toEqual({ accrued: '1000.00', days: 10, days_without_base: 0 });
+    expect(refExpenseAccrued(audit, '2025-04-11')).toEqual({ accrued: '1000.00', days: 10, days_without_base: 0 });
+    // 0.73% a year: 10 days on 36,50,000 then 10 days on 36,48,284.5 -> 1,459.6569
+    const trustee = { basis: 'pct_net_assets', rate_pct: '0.73', accrue_from: '2025-04-02' };
+    const bases = [{ date: '2025-04-01', net_assets: '3650000' }, { date: '2025-04-11', net_assets: '3648284.5' }];
+    expect(expenseAccrued(trustee, '2025-04-21', bases).accrued).toBe('1459.66');
+    expect(refExpenseAccrued(trustee, '2025-04-21', bases).accrued).toBe('1459.66');
+  });
+});
+
+describe(`differential: fund expenses (${N} scenarios, identical strings)`, () => {
+  it('the segment sum equals the day-by-day sum, with and without an end date and bases', () => {
+    scenarios(N, (r, seed) => {
+      const from = r.date('2020-01-01', '2025-12-31');
+      const expense = r.chance(0.4)
+        ? { basis: 'fixed', annual_amount: r.decimal(0, 5000000, r.pick([0, 2, 4])), accrue_from: from }
+        : { basis: 'pct_net_assets', rate_pct: r.decimal(0, 3, r.pick([2, 4, 6])), accrue_from: from };
+      if (r.chance(0.3)) expense.accrue_to = shiftDate(from, r.int(0, 400));
+      const upTo = shiftDate(from, r.int(-5, 800));
+      const bases = [];
+      let d = shiftDate(from, -r.int(0, 60));
+      for (let i = r.int(0, 25); i > 0; i -= 1) {
+        bases.push({ date: d, net_assets: r.decimal(0, 900000000, r.pick([2, 4])) });
+        d = shiftDate(d, r.int(1, 45));
+      }
+      const prod = expenseAccrued(expense, upTo, bases);
+      const ref = refExpenseAccrued(expense, upTo, bases);
+      expect(prod, `seed ${seed}`).toEqual(ref);
+    });
   }, 120000);
 });

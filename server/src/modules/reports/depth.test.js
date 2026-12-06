@@ -432,6 +432,68 @@ describe('scheduled reports that fail', () => {
     await query("update parameter set value = '2' where key = 'report_schedule_retries'");
     expect((await client.get('/api/report-schedules/999999/runs')).status).toBe(404);
   });
+
+  it('a pack with one file per account keeps going past an account that fails, and the retry produces only that one', async () => {
+    let failing = s.b.id;
+    registerReport({
+      code: 'test-per-account', name: 'Per account check', category: 'Operations', description: 'Fails for one account',
+      async run(_db, { accountIds }) {
+        if (accountIds.includes(failing)) throw new Error('lost the connection');
+        return { title: 'Per account check', columns: [{ key: 'a', label: 'Accounts', type: 'text' }], rows: [{ a: String(accountIds.length) }] };
+      },
+    });
+    const client = await api();
+    const pack = await client.post('/api/report-packs', { name: 'Family letters', items: [{ report_code: 'test-per-account' }] });
+    expect(pack.status).toBe(201);
+    const created = await client.post('/api/report-schedules', { name: 'Family letters monthly', report_pack_id: pack.body.id, output: 'per_account', frequency: 'daily', ...FAMILY });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+    await query("update report_schedule set next_run_at = now() + interval '1 day' where id <> $1", [id]);
+    await query("update report_schedule set next_run_at = now() - interval '1 minute' where id = $1", [id]);
+
+    const first = await runDueSchedules(db, new Date('2030-02-10T05:00:00Z'), client.user);
+    expect(first.runs[0]).toMatchObject({ status: 'retrying', attempt: 1, files: 1, failed_account_ids: [s.b.id] });
+    expect(first.runs[0].error).toBe(`1 of 2 account files could not be produced. First: ${s.b.code} - ${s.b.name}: The report could not be produced`);
+    expect(first.runs[0].run_ids).toHaveLength(1);
+    expect((await query('select retry_account_ids from report_schedule where id = $1', [id])).rows[0].retry_account_ids.map(Number)).toEqual([s.b.id]);
+
+    // the retry produces the account that failed, and not again the one already produced
+    failing = null;
+    await query("update report_schedule set next_run_at = now() - interval '1 minute' where id = $1", [id]);
+    const second = await runDueSchedules(db, new Date('2030-02-10T05:31:00Z'), client.user);
+    expect(second.runs[0]).toMatchObject({ status: 'done', attempt: 2, files: 1 });
+    expect((await query('select attempts, retry_account_ids from report_schedule where id = $1', [id])).rows[0]).toEqual({ attempts: 0, retry_account_ids: null });
+
+    const history = (await client.get(`/api/report-schedules/${id}/runs`)).body;
+    expect(history.totals).toEqual({ done: 2, failed: 1 });
+    const byAccount = history.rows.map((r) => [r.status, r.coverage_label]);
+    expect(byAccount.filter(([st]) => st === 'done').map(([, l]) => l).sort()).toEqual([`${s.a.code} - ${s.a.name}`, `${s.b.code} - ${s.b.name}`].sort());
+    expect(history.rows.find((r) => r.status === 'failed')).toMatchObject({ coverage_label: `${s.b.code} - ${s.b.name}`, error: 'The report could not be produced' });
+
+    // run by hand, a pack still stops at the first failure
+    failing = s.a.id;
+    const byHand = await client.post(`/api/report-packs/${pack.body.id}/run`, { ...FAMILY, output: 'per_account' });
+    expect(byHand.status).toBe(500);
+  });
+
+  it('a merged pack that fails is recorded in the schedule history', async () => {
+    registerReport({
+      code: 'test-merged-broken', name: 'Always broken', category: 'Operations', description: 'Fails', coverage: false,
+      async run() { throw new Error('disk full'); },
+    });
+    const client = await api();
+    const pack = await client.post('/api/report-packs', { name: 'Broken pack', items: [{ report_code: 'test-merged-broken' }] });
+    const created = await client.post('/api/report-schedules', { name: 'Broken pack nightly', report_pack_id: pack.body.id, output: 'merged', frequency: 'daily' });
+    const id = created.body.id;
+    await query("update report_schedule set next_run_at = now() + interval '1 day' where id <> $1", [id]);
+    await query("update report_schedule set next_run_at = now() - interval '1 minute' where id = $1", [id]);
+    const out = await runDueSchedules(db, new Date('2030-03-10T05:00:00Z'), client.user);
+    expect(out.runs[0]).toMatchObject({ status: 'retrying', error: 'The report could not be produced' });
+    const history = (await client.get(`/api/report-schedules/${id}/runs`)).body;
+    expect(history.rows).toHaveLength(1);
+    expect(history.rows[0]).toMatchObject({ status: 'failed', title: 'Broken pack', error: 'The report could not be produced' });
+    expect((await query('select retry_account_ids from report_schedule where id = $1', [id])).rows[0].retry_account_ids).toBeNull();
+  });
 });
 
 describe('ledger reports', () => {

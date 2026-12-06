@@ -200,7 +200,13 @@ export async function savePack(db, id, { name, description = null, active = true
  * Run a pack for a coverage and store the output in the library.
  *   output 'merged'      one PDF holding every report of the pack for the whole coverage
  *   output 'per_account' one merged PDF per account in the coverage, stored as separate runs
- * @returns [{ id, file_name, account_id? }]
+ * @param extra { scheduleId, recordFailure, accountIds }
+ *   recordFailure (unattended runs): a file that cannot be produced is stored as a failed run with the reason; with
+ *     per_account the other accounts are still produced and the failures come back in the list (status 'failed'),
+ *     with merged the error is rethrown after it is recorded. Without it the first failure is thrown.
+ *   accountIds (per_account only): produce the files of these accounts of the coverage only (a retry of the ones
+ *     that failed).
+ * @returns [{ id, file_name, coverage_label, account_id?, status?, error? }]
  */
 export async function generatePackRuns(db, packId, { scope_kind: scopeKind = 'firm', scope_id: scopeId = null, output = 'merged' } = {}, user = null, extra = {}) {
   if (typeof output !== 'string' || !['merged', 'per_account'].includes(output)) throw badRequest('output must be merged or per_account', [{ path: 'output', message: 'Unknown output' }]);
@@ -221,7 +227,8 @@ export async function generatePackRuns(db, packId, { scope_kind: scopeKind = 'fi
     const ids = chosen.accountIds;
     if (!ids.length) throw badRequest('There are no accounts in this coverage');
     if (ids.length > MAX_PACK_TARGETS) throw badRequest(`This would produce ${ids.length} files. Choose a coverage of at most ${MAX_PACK_TARGETS} accounts.`, [{ path: 'scope_id', message: 'Too many accounts' }]);
-    for (const a of await many(db, 'select id, code, name from account where id = any($1) order by code', [ids])) {
+    const only = Array.isArray(extra.accountIds) ? ids.filter((id) => extra.accountIds.includes(id)) : ids;
+    for (const a of await many(db, 'select id, code, name from account where id = any($1) order by code', [only])) {
       targets.push({ scope_kind: 'account', scope_id: a.id, label: `${a.code} - ${a.name}`, account_id: a.id, code: a.code });
     }
   }
@@ -229,9 +236,26 @@ export async function generatePackRuns(db, packId, { scope_kind: scopeKind = 'fi
   const out = [];
   for (const target of targets) {
     const started = new Date();
+    // One target at a time: its results and file are dropped before the next is worked on, so a pack over many
+    // accounts holds one account's reports in memory, not all of them.
     const results = [];
-    for (const item of pack.items) results.push(await runReport(db, item.report_code, { ...item.params, scope_kind: target.scope_kind, scope_id: target.scope_id }, user));
-    const buffer = await exportReport(results, 'pdf', ctx);
+    let buffer;
+    try {
+      for (const item of pack.items) results.push(await runReport(db, item.report_code, { ...item.params, scope_kind: target.scope_kind, scope_id: target.scope_id }, user));
+      buffer = await exportReport(results, 'pdf', ctx);
+    } catch (err) {
+      if (!extra.recordFailure) throw err;
+      const finished = new Date();
+      const { id: failedId } = await insertRun(db, {
+        code: `pack:${pack.id}`, title: pack.name, params: JSON.stringify({ output, reports: pack.items.map((i) => i.report_code) }),
+        scope_kind: target.scope_kind, scope_id: target.scope_id, coverage_label: target.label, requested_by: user?.id ?? null, created_by: user?.id ?? null,
+        report_pack_id: pack.id, report_schedule_id: extra.scheduleId ?? null, account_ids: target.account_id ? [target.account_id] : [], status: 'failed', format: 'pdf',
+        error: publicError(err), started_at: started, finished_at: finished, duration_ms: finished - started,
+      });
+      if (output === 'merged') throw err;
+      out.push({ id: failedId, file_name: null, coverage_label: target.label, account_id: target.account_id, status: 'failed', error: publicError(err), cause: err });
+      continue;
+    }
     const finished = new Date();
     const name = `${[slug(pack.name), slug(target.code ?? target.label), finished.toISOString().slice(0, 10)].filter(Boolean).join('_')}.pdf`;
     // Every account any of the reports was about; null as soon as one of them is firm-wide.

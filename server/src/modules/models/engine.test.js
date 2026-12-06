@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { raiseCashPlan, rebalance, validateLines } from './engine.js';
+import { raiseCashPlan, rebalance, saleGains, shortGainFreeQuantity, validateLines } from './engine.js';
 
 // Portfolio worth 1,00,000: X 500 @ 100 = 50,000, Y 200 @ 200 = 40,000, cash 10,000. Z (not held) is priced at 50.
 // Model: X 40%, Y 40%, Z 15%, cash 5%.
@@ -284,5 +284,68 @@ describe('rebalance: bands, floors, restricted weight and substitutes', () => {
     const both = run({ rules: [...rules, { kind: 'no_buy', target_kind: 'security', target_id: 5 }] }, withSub);
     expect(line(both, 'Z Ltd').skipped_reason).toBe('On the no-buy list');
     expect(line(both, 'V Fund')).toBeUndefined();
+  });
+});
+
+describe('rebalance: realised gains and avoiding short-term gains', () => {
+  // X is priced at 100. Lot A: 60 units bought 2024-01-10 for 9,000 (150 each), long term, at a loss of 50 a unit.
+  // Lot B: 40 units bought 2025-02-01 for 6,000 (150 each), short term, at a loss of 50. Lot C: 400 units bought
+  // 2025-03-01 for 32,000 (80 each), short term, at a gain of 20; long term from 2026-03-02.
+  const A = { acquired_date: '2024-01-10', quantity: '60', cost: '9000', term: 'long', long_term_on: '2025-01-11' };
+  const B = { acquired_date: '2025-02-01', quantity: '40', cost: '6000', term: 'short', long_term_on: '2026-02-02' };
+  const C = { acquired_date: '2025-03-01', quantity: '400', cost: '32000', term: 'short', long_term_on: '2026-03-02' };
+  const withLots = (lots) => ({ cash: '10000', positions: [{ ...X, quantity: '500', lots }, { ...Y, quantity: '200' }] });
+  const plainGains = (g) => ({ short: g.short.toFixed(2), long: g.long.toFixed(2) });
+
+  it('works out the gains a sale realises with the lots the lot method closes', () => {
+    // FIFO 150: A 60 x -50 = -3,000 long; B 40 x -50 = -2,000 and C 50 x 20 = 1,000 short -> -1,000 short.
+    expect(plainGains(saleGains([A, B, C], '150', '100', 'fifo'))).toEqual({ short: '-1000.00', long: '-3000.00' });
+    // LIFO 150: all from C, 150 x 20 = 3,000 short.
+    expect(plainGains(saleGains([A, B, C], '150', '100', 'lifo'))).toEqual({ short: '3000.00', long: '0.00' });
+    // Average 250 of 500: half of each lot. A 30 x -50 = -1,500 long; B 20 x -50 + C 200 x 20 = 3,000 short.
+    expect(plainGains(saleGains([A, B, C], '250', '100', 'average'))).toEqual({ short: '3000.00', long: '-1500.00' });
+  });
+
+  it('finds the most that can be sold without a net short-term gain', () => {
+    // FIFO: A (long) 60, B (short loss, -2,000) 40, then C's gain of 20 a unit uses up the 2,000: 100 more. 200 in all.
+    expect(shortGainFreeQuantity([A, B, C], '100', 'fifo')).toMatchObject({ quantity: expect.anything(), blocking: C });
+    expect(shortGainFreeQuantity([A, B, C], '100', 'fifo').quantity.toFixed()).toBe('200');
+    expect(shortGainFreeQuantity([A, B, C], '100', 'highest_cost').quantity.toFixed()).toBe('200'); // A and B cost more than C
+    expect(shortGainFreeQuantity([A, B, C], '100', 'lifo').quantity.toFixed()).toBe('0'); // C comes first
+    // Average: the short-term lots net to 8,000 - 2,000 = 6,000 of gain, so nothing; without C everything.
+    expect(shortGainFreeQuantity([A, B, C], '100', 'average').quantity.toFixed()).toBe('0');
+    expect(shortGainFreeQuantity([A, B], '100', 'average').quantity.toFixed()).toBe('100');
+    // At 70 every lot is at a loss: all 500.
+    expect(shortGainFreeQuantity([A, B, C], '70', 'lifo')).toMatchObject({ blocking: null });
+    expect(shortGainFreeQuantity([A, B, C], '70', 'lifo').quantity.toFixed()).toBe('500');
+  });
+
+  it('reports the estimated gains of each sale and in total, whether or not they are avoided', () => {
+    const r = run({}, model, withLots([A, B, C]));
+    // the sale of 100 takes A and B (FIFO): -3,000 long, -2,000 short
+    expect(line(r, 'X Ltd')).toMatchObject({ trade_qty: '100.000000', est_gain_short: '-2000.0000', est_gain_long: '-3000.0000' });
+    expect(r.totals).toMatchObject({ est_gain_short: '-2000.0000', est_gain_long: '-3000.0000' });
+    expect(line(r, 'Z Ltd')).toMatchObject({ est_gain_short: null, est_gain_long: null }); // a buy
+    // LIFO: the 100 come from C, 2,000 short-term gain
+    expect(run({ lot_method: 'lifo' }, model, withLots([A, B, C])).totals).toMatchObject({ est_gain_short: '2000.0000', est_gain_long: '0.0000' });
+    // without lots nothing is estimated
+    expect(run().totals).toMatchObject({ est_gain_short: '0.0000', est_gain_long: '0.0000' });
+  });
+
+  it('holds a sale back to what realises no net short-term gain, and says until when', () => {
+    // FIFO with A and B: 200 could go, so the sale of 100 is untouched.
+    expect(trades(run({ avoid_short_term_gains: true }, model, withLots([A, B, C])))).toEqual({ 'X Ltd': 'sell 100 = 10000', 'Z Ltd': 'buy 300 = 15000' });
+    // Lots A and C only (C 440 units for 35,200): only A's 60 can go. Then 10,000 + 6,000 - 5,000 = 11,000 is free for Z:
+    // 300 x 11,000 / 15,000 = 220 shares.
+    const C2 = { ...C, quantity: '440', cost: '35200' };
+    const limited = run({ avoid_short_term_gains: true }, model, withLots([A, C2]));
+    expect(line(limited, 'X Ltd')).toMatchObject({
+      trade_side: 'sell', trade_qty: '60.000000', est_gain_long: '-3000.0000', est_gain_short: '0.0000',
+      note: 'Limited to 60: selling more would realise a short-term gain on units bought on 2025-03-01 (long term from 2026-03-02)',
+    });
+    expect(trades(limited)).toEqual({ 'X Ltd': 'sell 60 = 6000', 'Z Ltd': 'buy 220 = 11000' });
+    // LIFO: C comes first, so nothing is sold.
+    const none = run({ avoid_short_term_gains: true, lot_method: 'lifo' }, model, withLots([A, B, C]));
+    expect(line(none, 'X Ltd')).toMatchObject({ trade_side: null, skipped_reason: 'Selling would realise a short-term gain on units bought on 2025-03-01 (long term from 2026-03-02)' });
   });
 });

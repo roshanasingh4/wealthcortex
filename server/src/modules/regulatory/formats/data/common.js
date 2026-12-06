@@ -105,7 +105,7 @@ export async function twrrPeriods(db, accounts, to, keys, { annualised = true, s
     const from = starts[key](to, inception);
     out[key] = null;
     if (!ids.length || !from || !first || from < first || from >= to) continue;
-    const total = (await computeReturns(db, ids, { from, to, method: 'twr_daily' })).total;
+    const total = (await computeReturns(db, ids, { from, to, method: 'twr_daily', totalOnly: true })).total;
     out[key] = pct2(annualised ? annualise(total.return, daysBetween(from, to)) : total.return);
   }
   return out;

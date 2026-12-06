@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Layers, OctagonX, Play, Plus, ScanSearch, SearchX, ShieldCheck, TriangleAlert, Users, Wallet } from 'lucide-react';
+import { Building2, CalendarClock, CircleCheck, History, Layers, OctagonX, Play, Plus, ScanSearch, SearchX, ShieldCheck, TrendingDown, TriangleAlert, Users, Wallet } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { useCoverage } from '../../lib/coverage.jsx';
 import { formatDate, formatMoney, formatPct, formatQty } from '../../lib/format.js';
 import {
-  Badge, Banner, Button, Card, DataTable, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, PageHeader, ProgressBar,
-  RefPicker, Section, Skeleton, SkeletonTable, StatusBadge, Tabs, Textarea, useToast,
+  Badge, Banner, Button, Card, DataTable, DateInput, Dialog, EmptyState, ErrorState, Field, FilterBar, FilterChip, MetricCard, MetricRow, PageHeader, ProgressBar,
+  RefPicker, Section, Select, Skeleton, SkeletonTable, StatusBadge, Tabs, Textarea, Timeline, useToast,
 } from '../../ui';
 import { RuleEditor } from './RuleEditor.jsx';
 import { RULE_KINDS } from './sentence.js';
@@ -107,12 +107,22 @@ function Rules() {
 const BREACH_TONE = { open: 'negative', approved: 'neutral', resolved: 'positive' };
 const BREACH_LABEL = { open: 'Open', approved: 'Approved exception', resolved: 'Resolved' };
 
+/** The request body for a decision on a breach: the note, and the reason and end date only when given. Exported for tests. */
+export function decisionBody(action, { note, reason_code: reasonCode, approved_until: until }) {
+  const body = { note: note.trim() };
+  if (reasonCode) body.reason_code = reasonCode;
+  if (action === 'approve' && until) body.approved_until = until;
+  return body;
+}
+
 function DecideDialog({ breach, action, onClose, onDone }) {
   const toast = useToast();
-  const [note, setNote] = useState('');
+  const [form, setForm] = useState({ note: '', reason_code: '', approved_until: '' });
+  const set = (patch) => setForm((current) => ({ ...current, ...patch }));
   const approve = action === 'approve';
+  const reasons = useQuery({ queryKey: ['constraints', 'breach-reasons'], queryFn: () => api.get('/constraints/breaches/reasons'), staleTime: Infinity });
   const decide = useMutation({
-    mutationFn: () => api.post(`/constraints/breaches/${breach.id}/${action}`, { note: note.trim() }),
+    mutationFn: () => api.post(`/constraints/breaches/${breach.id}/${action}`, decisionBody(action, form)),
     onSuccess: () => {
       toast.success(approve ? 'Breach approved as an exception' : 'Breach resolved');
       onDone();
@@ -126,11 +136,11 @@ function DecideDialog({ breach, action, onClose, onDone }) {
       onClose={onClose}
       size="md"
       title={approve ? 'Approve as an exception' : 'Resolve breach'}
-      description={approve ? 'The account may stay outside the rule. The breach stays on record.' : 'The account is back inside the rule.'}
+      description={approve ? 'The account may stay outside the rule, up to the figure measured now. The breach stays on record and opens again if it gets worse or the exception runs out.' : 'The account is back inside the rule.'}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => decide.mutate()} disabled={!note.trim()} busy={decide.isPending}>
+          <Button variant="primary" onClick={() => decide.mutate()} disabled={!form.note.trim()} busy={decide.isPending}>
             {approve ? 'Approve exception' : 'Resolve breach'}
           </Button>
         </>
@@ -141,11 +151,78 @@ function DecideDialog({ breach, action, onClose, onDone }) {
           <span className="constraints-quote__account">{breach.account_code}</span>
           {breach.message || breach.sentence}
         </p>
+        <Field label="Reason">
+          <Select value={form.reason_code} onChange={(reason_code) => set({ reason_code })} placeholder="Choose a reason" options={(reasons.data || []).map((r) => ({ value: r.code, label: r.name }))} />
+        </Field>
+        {approve ? (
+          <Field label="Exception runs until" help="Leave empty for no end date. The first review after this date opens the breach again.">
+            <DateInput value={form.approved_until} onChange={(approved_until) => set({ approved_until })} min={breach.date} />
+          </Field>
+        ) : null}
         <Field label="Note" required help={approve ? 'Why the account may stay outside the rule.' : 'What was done to bring the account back inside the rule.'}>
-          <Textarea value={note} onChange={setNote} rows={3} />
+          <Textarea value={form.note} onChange={(note) => set({ note })} rows={3} />
         </Field>
       </div>
     </Dialog>
+  );
+}
+
+const EVENT_LABEL = {
+  opened: 'Found in review', measured: 'Measured again', worsened: 'Got worse', reopened: 'Opened again', approved: 'Approved as an exception', resolved: 'Resolved', cleared: 'Back inside the limit',
+};
+const EVENT_TONE = { opened: 'negative', worsened: 'negative', reopened: 'negative', approved: 'warning', resolved: 'positive', cleared: 'positive' };
+
+/** The steps one breach went through, oldest first. */
+function HistoryDialog({ breach, onClose }) {
+  const history = useQuery({ queryKey: ['constraints', 'breach-history', breach.id], queryFn: () => api.get(`/constraints/breaches/${breach.id}/history`) });
+  const unit = history.data?.breach?.limit_unit;
+  return (
+    <Dialog open onClose={onClose} size="md" title="Breach history" description={`${breach.account_code}: ${breach.message || breach.sentence}`}>
+      {history.isPending ? <Skeleton height={120} /> : history.error ? <ErrorState error={history.error} onRetry={history.refetch} /> : (
+        <Timeline
+          label="Steps of this breach"
+          items={history.data.events.map((e) => ({
+            id: e.id,
+            title: EVENT_LABEL[e.event] || e.event,
+            tone: EVENT_TONE[e.event],
+            time: formatDate(e.date),
+            actor: e.by_name || undefined,
+            description: [e.actual !== null && e.actual !== undefined ? `Measured ${inUnit(e.actual, unit)} against a limit of ${inUnit(e.limit_value, unit)}` : null, e.note].filter(Boolean).join('. ') || undefined,
+          }))}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+const CAUSE_LABEL = { trade: 'After a trade', market: 'Market movement' };
+
+/** When a breach was first found, how long it has run and by when it must be cured. */
+function BreachAge({ row }) {
+  const days = Number(row.days_open);
+  return (
+    <span className="constraints-account">
+      <span>{formatDate(row.first_date || row.date)}</span>
+      <span className="constraints-rule__note">
+        {row.context === 'pre_trade' ? 'Before a trade' : [CAUSE_LABEL[row.cause] || 'In review', Number.isFinite(days) && row.status !== 'resolved' ? `${days} ${days === 1 ? 'day' : 'days'} open` : null].filter(Boolean).join(' · ')}
+      </span>
+      {row.overdue ? <Badge tone="negative" dot>Overdue since {formatDate(row.cure_by)}</Badge> : row.cure_by && row.status === 'open' ? <span className="constraints-rule__note">Cure by {formatDate(row.cure_by)}</span> : null}
+      {row.status === 'approved' && row.approved_until ? <span className="constraints-rule__note">Exception until {formatDate(row.approved_until)}</span> : null}
+    </span>
+  );
+}
+
+function BreachAgeing({ params }) {
+  const ageing = useQuery({ queryKey: ['constraints', 'breaches', 'ageing', params], queryFn: () => api.get('/constraints/breaches/ageing', params) });
+  const d = ageing.data;
+  const older = d ? d.by_age['31-90'] + d.by_age['90+'] : 0;
+  return (
+    <MetricRow>
+      <MetricCard label="Open" icon={OctagonX} loading={ageing.isPending} value={d ? String(d.open) : '–'} hint={d ? `${d.by_cause.trade} after a trade, ${d.by_cause.market} from market movement` : undefined} />
+      <MetricCard label="Past their cure date" icon={CalendarClock} tone={d?.overdue ? 'negative' : undefined} loading={ageing.isPending} value={d ? String(d.overdue) : '–'} hint={d ? `${d.due_soon} due within 7 days` : undefined} />
+      <MetricCard label="Open over 30 days" icon={TrendingDown} loading={ageing.isPending} value={d ? String(older) : '–'} hint={d ? `${d.by_age['90+']} over 90 days` : undefined} />
+      <MetricCard label="Approved exceptions" icon={CircleCheck} loading={ageing.isPending} value={d ? String(d.approved) : '–'} />
+    </MetricRow>
   );
 }
 
@@ -158,14 +235,18 @@ function Breaches() {
   const canRun = hasRole(user, 'admin', 'compliance', 'operations');
   const reviewPermission = usePermission('constraints.review');
   const [status, setStatus] = useState('open');
+  const [cause, setCause] = useState('');
+  const [overdue, setOverdue] = useState(false);
   const [deciding, setDeciding] = useState(null);
-  const params = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined, status };
+  const [viewing, setViewing] = useState(null);
+  const scope = { scope_kind: coverage.scope_kind, scope_id: coverage.scope_id ?? undefined };
+  const params = { ...scope, status, cause: cause || undefined, overdue: overdue ? 1 : undefined };
   const breaches = useQuery({ queryKey: ['constraints', 'breaches', params], queryFn: () => api.get('/constraints/breaches', params) });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['constraints', 'breaches'] });
   const review = useMutation({
     mutationFn: () => api.post('/constraints/review', { date: coverage.as_of || undefined }),
     onSuccess: (r) => {
-      toast.success(`Review run for ${formatDate(r.date)}: ${r.accounts} accounts checked, ${r.opened} opened, ${r.updated} still in breach, ${r.resolved} resolved`);
+      toast.success(`Review run for ${formatDate(r.date)}: ${r.accounts} accounts checked, ${r.opened} opened, ${r.updated} still in breach, ${r.resolved} resolved${r.reopened ? `, ${r.reopened} opened again` : ''}${r.overdue ? `; ${r.overdue} past their cure date` : ''}`);
       refresh();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -178,6 +259,7 @@ function Breaches() {
 
   return (
     <>
+      <BreachAgeing params={scope} />
       <FilterBar aria-label="Filters" actions={runReview}>
         <FilterChip
           label="Status"
@@ -185,6 +267,8 @@ function Breaches() {
           onChange={setStatus}
           options={[{ value: 'open', label: 'Open' }, { value: 'approved', label: 'Approved exceptions' }, { value: 'resolved', label: 'Resolved' }]}
         />
+        <FilterChip label="Cause" value={cause} onChange={setCause} onClear={() => setCause('')} options={[{ value: 'trade', label: 'After a trade' }, { value: 'market', label: 'Market movement' }]} />
+        <FilterChip label="Past cure date" pressed={overdue} onToggle={setOverdue} />
         <span className="constraints-coverage">{coverage.scope_label}</span>
       </FilterBar>
       <DataTable
@@ -211,15 +295,7 @@ function Breaches() {
               </span>
             ),
           },
-          {
-            key: 'date', label: 'Found', width: 140,
-            render: (row) => (
-              <span className="constraints-account">
-                <span>{formatDate(row.date)}</span>
-                <span className="constraints-rule__note">{row.context === 'pre_trade' ? 'Before a trade' : 'In review'}</span>
-              </span>
-            ),
-          },
+          { key: 'date', label: 'Found', width: 190, render: (row) => <BreachAge row={row} /> },
           { key: 'status', label: 'Status', width: 160, render: (row) => <StatusBadge status={row.status} tone={BREACH_TONE[row.status]} label={BREACH_LABEL[row.status]} /> },
         ]}
         rows={breaches.data?.rows}
@@ -229,14 +305,13 @@ function Breaches() {
         maxHeight="none"
         // An inbox: what to do with each breach is on show, not found by hovering.
         actionsAlwaysVisible
-        rowActions={canDecide
-          ? (row) => (
+        rowActions={(row) => (
               <>
-                {row.status === 'open' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'approve' })} aria-label={`Approve the breach on ${row.account_code} as an exception`}>Approve</Button> : null}
-                {row.status !== 'resolved' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'resolve' })} aria-label={`Resolve the breach on ${row.account_code}`}>Resolve</Button> : null}
+                <Button size="sm" variant="ghost" icon={History} onClick={() => setViewing(row)} aria-label={`History of the breach on ${row.account_code}`}>History</Button>
+                {canDecide && row.status === 'open' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'approve' })} aria-label={`Approve the breach on ${row.account_code} as an exception`}>Approve</Button> : null}
+                {canDecide && row.status !== 'resolved' ? <Button size="sm" onClick={() => setDeciding({ breach: row, action: 'resolve' })} aria-label={`Resolve the breach on ${row.account_code}`}>Resolve</Button> : null}
               </>
-            )
-          : undefined}
+            )}
         empty={{
           icon: ShieldCheck,
           title: status === 'open' ? 'No open breaches' : 'No breaches with this status',
@@ -244,6 +319,7 @@ function Breaches() {
         }}
       />
       {deciding ? <DecideDialog {...deciding} onClose={() => setDeciding(null)} onDone={refresh} /> : null}
+      {viewing ? <HistoryDialog breach={viewing} onClose={() => setViewing(null)} /> : null}
     </>
   );
 }

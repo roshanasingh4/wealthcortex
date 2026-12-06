@@ -265,8 +265,16 @@ CRUD resources (hidden from the navigation; the screens above replace them): `fe
 (keeps `account.fee_template_id` in sync).
 
 Reports (category "Fees"): `fee-register`, `accrued-fees`, `fees-due`, `annual-billing-summary`,
-`distributor-share`, `fee-calculation-detail`. Runs and accrual runs record a `job_run` row
+`distributor-share`, `fee-calculation-detail`, `fee-tax-register`. Runs and accrual runs record a `job_run` row
 (`fee_run`, `fee_accrual`).
+
+`fee-tax-register` (`from`, `to`) is the register for a tax return: every document that changes the tax owed, in
+the month it does so. A posted invoice counts in the month of its date (drafts are left out), a credit note in the
+month of its own date (negative), and an invoice whose run was cancelled after posting once more, negative, on the
+day of the cancellation (`fee_run.cancelled_at`, the database server's date). Sections: the documents with a heading
+and subtotal per month, and a summary by month; both add up to the period's totals (`taxRegister`, pure, tested in
+`taxRegister.test.js`). The `fee-register` lists invoices by invoice date with what was credited against them,
+whenever it was credited, so it is not the figure to file.
 
 ## Tables (migration 020)
 

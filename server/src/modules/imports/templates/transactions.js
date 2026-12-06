@@ -153,6 +153,10 @@ transactionTemplate({
     amount('stt', 'Securities transaction tax', { aliases: ['stt', 'ctt', 'transaction tax', 'securities transaction tax'], example: '25.14' }),
     amount('stamp_duty', 'Stamp duty', { aliases: ['stamp duty', 'stamp', 'stamp charges'], example: '0.54' }),
     amount('gst', 'GST', { aliases: ['gst', 'gst on brokerage', 'service tax', 'igst', 'cgst sgst'], example: '4.52' }),
+    // How the transaction tax is booked: into the cost of the lot, or as an expense. Empty = the account's own setting.
+    col('stt_treatment', 'Transaction tax treatment', 'select', {
+      options: [{ value: 'cost', label: 'Cost' }, { value: 'expense', label: 'Expense' }], aliases: ['stt treatment', 'tax treatment', 'stt as'], example: 'cost',
+    }),
     amount('other_charges', 'Other charges', { aliases: ['charges', 'other charge'], example: '0' }),
     amount('accrued_interest', 'Accrued interest', { example: '' }),
     amount('net_amount', 'Net amount', { aliases: ['net', 'settlement amount'], example: '25195.34' }),
@@ -169,6 +173,7 @@ transactionTemplate({
       if (sum.gt(D(p.taxes))) out.push({ path: 'taxes', message: `Less than the transaction tax, stamp duty and GST on this row (${sum.toFixed(2)}). Leave it empty to use their sum` });
     }
     if (p.settle_date && p.settle_date < p.trade_date) out.push({ path: 'settle_date', message: 'Cannot be before the trade date' });
+    if (has(p.stt_treatment) && !has(p.stt) && !has(p.taxes)) out.push({ path: 'stt_treatment', message: 'Give the transaction tax on this row, or leave the treatment empty' });
     const type = ctx.record('txn_type', p.type);
     if (type && type.qty_effect !== 0) {
       if (!has(p.security)) out.push({ path: 'security', message: `Required for ${type.code}` });
@@ -181,7 +186,7 @@ transactionTemplate({
     trade_date: p.trade_date, settle_date: val(p.settle_date),
     // Files often show sells and outflows as negative figures; the type already says the direction.
     quantity: abs(p.quantity), price: val(p.price), gross_amount: abs(p.gross_amount),
-    brokerage: val(p.brokerage), taxes: val(p.taxes), stt: val(p.stt), stamp_duty: val(p.stamp_duty), gst: val(p.gst),
+    brokerage: val(p.brokerage), taxes: val(p.taxes), stt: val(p.stt), stamp_duty: val(p.stamp_duty), gst: val(p.gst), stt_treatment: val(p.stt_treatment),
     other_charges: val(p.other_charges), accrued_interest: abs(p.accrued_interest),
     net_amount: val(p.net_amount), broker_id: p.broker_id ?? undefined, external_ref: val(p.external_ref), narration: val(p.narration),
   }),

@@ -5,6 +5,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dbStats, poolSettings, query, trackQueries, withTx } from '../src/db.js';
 import { parseArgs, refusal } from '../src/cli/loadgen.js';
 import { ensureDaily, computeReturns } from '../src/modules/performance/service.js';
+import { twrDaily } from '../src/modules/performance/returns.js';
+import { addDays, eachDay } from '../src/lib/dates.js';
+import { D, Decimal } from '../src/lib/money.js';
 import { listTransactions } from '../src/modules/transactions/service.js';
 import { rebuildDaily, valuationAsOf } from '../src/modules/valuation/service.js';
 import { api, makeAccount, makePrice, makeSecurity, postTxn, resetDb, seedBasics } from './helpers.js';
@@ -93,6 +96,104 @@ describe('statement counts do not grow with the number of accounts', () => {
     const txnFirm = await count('/api/transactions?scope_kind=firm');
     expect(txnFirm).toBeLessThanOrEqual(txnOne);
     expect(txnOne).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('work that must not grow with the number of rows', () => {
+  const ids = (n) => accounts.slice(0, n).map((a) => a.id);
+
+  it('every transaction in one statement gives the same rows, in the same order, as reading every page', async () => {
+    const filters = { status: 'posted', sort: 'trade_date', dir: 'asc' };
+    const paged = [];
+    for (let page = 1; ; page += 1) {
+      const res = await listTransactions(db, ids(8), { ...filters, page, pageSize: 7 });
+      paged.push(...res.rows);
+      if (paged.length >= res.total) break;
+    }
+    const paging = await listTransactions(db, ids(8), { ...filters, pageSize: 7 });
+    let all;
+    const n = await statements(async () => { all = await listTransactions(db, ids(8), filters, { all: true }); });
+    expect(n).toBe(1);
+    expect(all.rows).toEqual(paged);
+    expect(all.total).toBe(paging.total);
+    expect(all.totals).toEqual(paging.totals);
+  });
+
+  it('the transaction statement report reads its rows in one statement, not a page at a time', async () => {
+    const url = '/api/reports/transaction-statement/run?scope_kind=firm&from=2024-04-01&to=2024-06-30';
+    await client.get(url);
+    const before = dbStats.queries;
+    const res = await client.get(url);
+    expect(res.status).toBe(200);
+    expect(res.body.row_count).toBe(accounts.length * 5);
+    expect(dbStats.queries - before).toBeLessThanOrEqual(12);
+  });
+
+  it('a complete daily cache is confirmed with one statement', async () => {
+    await ensureDaily(db, ids(8), '2024-05-01', '2024-06-30');
+    expect(await statements(() => ensureDaily(db, ids(8), '2024-05-01', '2024-06-30'))).toBe(1);
+  });
+
+  it('the total alone is the same as the total worked out with every account', async () => {
+    const full = await computeReturns(db, ids(8), { from: '2024-05-01', to: '2024-06-30' });
+    const total = await computeReturns(db, ids(8), { from: '2024-05-01', to: '2024-06-30', totalOnly: true });
+    expect(total.rows).toEqual([]);
+    expect(total.total).toEqual(full.total);
+    expect(full.rows).toHaveLength(8);
+  });
+
+  it('holdings for the whole firm, by account, cost no more statements than for one account', async () => {
+    const count = async (url) => {
+      await client.get(url);
+      const before = dbStats.queries;
+      const res = await client.get(url);
+      expect(res.status).toBe(200);
+      return { n: dbStats.queries - before, body: res.body };
+    };
+    const one = await count(`/api/reports/holdings/run?scope_kind=account&scope_id=${accounts[0].id}&as_of=2024-06-30`);
+    const firm = await count('/api/reports/holdings/run?scope_kind=firm&as_of=2024-06-30');
+    expect(firm.n).toBeLessThanOrEqual(one.n);
+    // Three holdings and a cash line per account.
+    expect(firm.body.row_count).toBe(accounts.length * 4);
+    const plain = await count('/api/valuation/holdings?scope_kind=firm&as_of=2024-06-30');
+    expect(plain.n).toBeLessThanOrEqual(one.n);
+  });
+});
+
+describe('helpers on the hot path give the same results as before', () => {
+  it('eachDay lists the same dates as stepping addDays', () => {
+    const stepped = (from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) out.push(d); return out; };
+    for (const [from, to] of [['2023-12-25', '2025-03-05'], ['2024-02-28', '2024-03-01'], ['2024-06-30', '2024-06-30'], ['2024-07-01', '2024-06-30']]) {
+      expect(eachDay(from, to)).toEqual(stepped(from, to));
+    }
+    expect(eachDay('2024-02-27', '2024-03-02')).toEqual(['2024-02-27', '2024-02-28', '2024-02-29', '2024-03-01', '2024-03-02']);
+  });
+
+  it('D returns a Decimal as it is and makes one from anything else', () => {
+    const x = new Decimal('12.3400');
+    expect(D(x)).toBe(x);
+    expect(D('12.34').eq(x)).toBe(true);
+    expect(D(null).isZero()).toBe(true);
+    expect(D('').isZero()).toBe(true);
+  });
+
+  it('a time-weighted return without the daily series is the same return with the same flags', () => {
+    const days = [
+      { date: '2024-01-01', value: D('0'), flow: D('0'), addBack: D('0') },
+      { date: '2024-01-02', value: D('1000'), flow: D('1000'), addBack: D('0') },
+      { date: '2024-01-03', value: D('1012.5'), flow: D('0'), addBack: D('1.25') },
+      { date: '2024-01-04', value: D('0'), flow: D('-1015'), addBack: D('0') },
+      { date: '2024-01-05', value: D('0'), flow: D('0'), addBack: D('0') },
+      { date: '2024-01-06', value: D('500'), flow: D('-10'), addBack: D('0') },
+    ];
+    const full = twrDaily(days);
+    const lean = twrDaily(days, { series: false });
+    expect(lean.return.toString()).toBe(full.return.toString());
+    expect(lean.flagged).toEqual(full.flagged);
+    expect(lean.flaggedLive).toBe(full.days.filter((d) => d.flagged && !d.empty).length);
+    expect(lean.days).toEqual([]);
+    expect(lean.index).toBeNull();
+    expect(full.flaggedLive).toBe(1);
   });
 });
 

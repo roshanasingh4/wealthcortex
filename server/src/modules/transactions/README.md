@@ -150,7 +150,7 @@ long-term-days parameter). Throws 422 if the replay finds a close larger than th
 - `getTransaction(db, id) → txn + { ledger_entries, lots, closures, created_by_name,
   updated_by_name, reversal_reason, reversed_at, reversed_by_name }` or `null`. The last three are
   set on a reversed (or amended) transaction and on its mirror, from the `audit_log` row.
-- `listTransactions(db, accountIds, filters) → { rows, total, page, pageSize, totals }`;
+- `listTransactions(db, accountIds, filters, { all }) → { rows, total, page, pageSize, totals }` (`all: true`: every matching row in one statement, for reports);
   `totals: { cash_in, cash_out, net }` sums `net_amount` over every row the filters match (not
   only the page) that still stands (`status = 'posted'`; reversed pairs cancel). Filters
   `account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize,

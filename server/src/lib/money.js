@@ -5,7 +5,8 @@ Decimal.set({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 export { Decimal };
 
 /** Decimal from a string/number/null (null and '' become 0). */
-export const D = (v) => new Decimal(v === null || v === undefined || v === '' ? 0 : v);
+// A Decimal is immutable, so one that is already a Decimal is returned as it is rather than copied.
+export const D = (v) => (v instanceof Decimal ? v : new Decimal(v === null || v === undefined || v === '' ? 0 : v));
 
 export const ZERO = new Decimal(0);
 

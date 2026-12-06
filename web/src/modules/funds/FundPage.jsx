@@ -5,6 +5,7 @@ import { api } from '../../lib/api.js';
 import { formatDate, formatPct, formatQty } from '../../lib/format.js';
 import { Delta, ErrorState, LinkButton, MetricCard, MetricRow, PageHeader, ProgressBar, Skeleton, SkeletonTable, StatusBadge, Tabs } from '../../ui';
 import { Distributions } from './Distributions.jsx';
+import { Expenses } from './Expenses.jsx';
 import { InvestorStatement } from './InvestorStatement.jsx';
 import { NavTab } from './NavTab.jsx';
 import { Overview } from './Overview.jsx';
@@ -15,7 +16,7 @@ import { formatNav, formatUnits } from './util.js';
 import './funds.css';
 
 const TABS = [
-  { id: 'overview', label: 'Overview' }, { id: 'nav', label: 'NAV' }, { id: 'holders', label: 'Unit holders' }, { id: 'transactions', label: 'Unit transactions' },
+  { id: 'overview', label: 'Overview' }, { id: 'nav', label: 'NAV' }, { id: 'expenses', label: 'Expenses' }, { id: 'holders', label: 'Unit holders' }, { id: 'transactions', label: 'Unit transactions' },
   { id: 'distributions', label: 'Distributions' }, { id: 'statement', label: 'Investor statement' },
 ];
 
@@ -109,6 +110,7 @@ export function FundPage() {
       <Tabs label="Fund sections" tabs={tabs} value={tab} onChange={(next) => setSearchParams(next === 'overview' ? {} : { tab: next })} />
       {tab === 'overview' ? <Overview summary={s} series={series} /> : null}
       {tab === 'nav' ? <NavTab fund={fund} classes={s.classes} /> : null}
+      {tab === 'expenses' ? <Expenses fund={fund} /> : null}
       {tab === 'holders' ? <UnitHolders fund={fund} /> : null}
       {tab === 'transactions' ? <UnitTransactions fund={fund} classes={s.classes} navDate={s.nav_date} /> : null}
       {tab === 'distributions' ? <Distributions fund={fund} /> : null}

@@ -4,7 +4,7 @@ import { api, errorMessage } from '../../lib/api.js';
 import { hasRole, useAuth } from '../../lib/auth.jsx';
 import { humanize } from '../../lib/format.js';
 import { BarChart3, BookOpen, Building2, Check, CirclePlay, FileText, Landmark, Receipt, ShieldCheck, ShoppingCart, SlidersHorizontal } from 'lucide-react';
-import { Card, ConfirmDialog, DateInput, EmptyState, ErrorState, NumberInput, PageHeader, Select, SkeletonText, Switch, Textarea, TextInput, cx } from '../../ui';
+import { Button, Card, ConfirmDialog, DateInput, Dialog, EmptyState, ErrorState, Field, NumberInput, PageHeader, Select, SkeletonText, Switch, Textarea, TextInput, cx, useToast } from '../../ui';
 import { SecurityPosture, useSecurityPosture } from './SecurityPosture.jsx';
 import './admin.css';
 
@@ -42,6 +42,44 @@ const RISKY = {
   },
 };
 
+const shownValue = (v) => (v === '' || v === null || v === undefined ? 'empty' : v === 'true' ? 'on' : v === 'false' ? 'off' : v);
+
+/** Ask for a parameter change that a second person approves (when parameter changes need approval). */
+function ChangeRequestDialog({ parameter, value, onClose, onSent }) {
+  const toast = useToast();
+  const [reason, setReason] = useState('');
+  const ask = useMutation({
+    mutationFn: () => api.post(`/admin/parameters/${parameter.id}/change-request`, { value, reason: reason.trim() }),
+    onSuccess: (out) => {
+      toast.success(out?.pending_approval ? 'Change sent for approval' : 'Parameter saved');
+      onSent(out);
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  });
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="md"
+      title="Ask for this change"
+      description={`Changes to parameters need a second approver. A checker or another administrator approves it in the approvals inbox; until then ${parameter.key} stays ${shownValue(parameter.value ?? '')}.`}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={() => ask.mutate()} disabled={!reason.trim()} busy={ask.isPending}>Send for approval</Button>
+        </>
+      )}
+    >
+      <div className="stack">
+        <p>Change <strong>{parameter.description || parameter.key}</strong> from {shownValue(parameter.value ?? '')} to <strong>{shownValue(value)}</strong>.</p>
+        <Field label="Reason" required help="Why the change is needed. The approver sees it.">
+          <Textarea value={reason} onChange={setReason} rows={3} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
 function ParameterRow({ parameter, canEdit, production = false }) {
   const queryClient = useQueryClient();
   const risky = RISKY[parameter.key];
@@ -50,6 +88,8 @@ function ParameterRow({ parameter, canEdit, production = false }) {
   const [draft, setDraft] = useState(stored);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [asking, setAsking] = useState(null); // the value to ask approval for
+  const [waiting, setWaiting] = useState(null); // the value sent for approval
   const savedTimer = useRef(null);
   useEffect(() => () => clearTimeout(savedTimer.current), []);
   const labelId = `admin-param-${parameter.id}`;
@@ -75,9 +115,15 @@ function ParameterRow({ parameter, canEdit, production = false }) {
       clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), SAVED_MS);
     },
-    onError: (err) => {
+    onError: (err, value) => {
       setSaved(false);
       sent.current = stored;
+      // Changes need a second approver: ask for this one instead of saving it.
+      if (err?.code === 'needs_second_approval') {
+        setError('');
+        setAsking(value);
+        return;
+      }
       // The server checks the value against the parameter's type; its message says what is wrong ("Must be a whole number").
       setError(errorMessage(err));
     },
@@ -170,7 +216,21 @@ function ParameterRow({ parameter, canEdit, production = false }) {
           </p>
         ) : null}
         {note ? <p className="admin-param__warning" role="note">{note}</p> : null}
+        {waiting !== null && !error ? <p className="admin-param__warning" role="note">Waiting for approval: {shownValue(waiting)}</p> : null}
       </div>
+      {asking !== null ? (
+        <ChangeRequestDialog
+          parameter={parameter}
+          value={asking}
+          onClose={() => { setAsking(null); setDraft(stored); }}
+          onSent={(out) => {
+            setAsking(null);
+            setDraft(stored);
+            if (out?.pending_approval) setWaiting(asking);
+            else queryClient.invalidateQueries({ queryKey: ['admin', 'parameters'] });
+          }}
+        />
+      ) : null}
       {risky ? (
         <ConfirmDialog
           open={Boolean(confirming)} title={confirming?.title || ''} message={confirming?.message || ''} destructive={Boolean(confirming?.destructive)}

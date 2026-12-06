@@ -24,7 +24,14 @@ const CASH_HELP = {
   fully_invest: 'Nothing is left in cash. The model weights are scaled up to 100%.',
   specified_pct: 'Every account ends with this share in cash. The model weights are scaled to fit the rest.',
 };
-const DEFAULTS = { cash: 'to_model', cash_pct: '', drift_threshold: '', min_trade_value: '', min_trade_pct: '', not_in_model: 'sell', include_accounts_with_open_orders: false };
+const DEFAULTS = {
+  cash: 'to_model', cash_pct: '', min_cash_amount: '', drift_threshold: '', drift_threshold_rel: '', min_trade_value: '', min_trade_pct: '', min_trade_units: '',
+  not_in_model: 'sell', restricted_weight: 'cash', include_accounts_with_open_orders: false, avoid_short_term_gains: false,
+};
+const RESTRICTED_WEIGHT = [
+  { value: 'cash', label: 'Leave it in cash' },
+  { value: 'spread', label: 'Share it over the rest of the model' },
+];
 
 /** The request body for a preview. Exported for tests. */
 export function previewBody(coverage, options, modelId) {
@@ -101,15 +108,31 @@ function RebalanceFlow() {
             <Field label="Ignore drift below (points)" helpTip="A security within this many percentage points of its target is not traded." error={errors.drift_threshold}>
               <NumberInput value={options.drift_threshold} onChange={(drift_threshold) => set({ drift_threshold })} allowNegative={false} placeholder="0" />
             </Field>
+            <Field label="Ignore drift within (% of target)" helpTip="A security whose weight is within this percent of its own target is not traded. 10 leaves a 20% target alone between 18% and 22%." error={errors.drift_threshold_rel}>
+              <NumberInput value={options.drift_threshold_rel} onChange={(drift_threshold_rel) => set({ drift_threshold_rel })} allowNegative={false} placeholder="0" />
+            </Field>
+            <Field label="Keep at least this much cash" helpTip="No account is left with less cash than this, whatever the cash option says. The account's own minimum-cash rules are always kept as well." error={errors.min_cash_amount}>
+              <NumberInput value={options.min_cash_amount} onChange={(min_cash_amount) => set({ min_cash_amount })} allowNegative={false} placeholder="0" />
+            </Field>
             <Field label="Smallest trade (amount)" helpTip="Trades worth less than this are dropped." error={errors.min_trade_value}>
               <NumberInput value={options.min_trade_value} onChange={(min_trade_value) => set({ min_trade_value })} allowNegative={false} placeholder="0" />
             </Field>
             <Field label="Smallest trade (% of portfolio)" helpTip="Trades smaller than this share of the account are dropped." error={errors.min_trade_pct}>
               <NumberInput value={options.min_trade_pct} onChange={(min_trade_pct) => set({ min_trade_pct })} allowNegative={false} placeholder="0" />
             </Field>
+            <Field label="Smallest trade (units)" helpTip="Trades of fewer units are dropped. Not applied to funds, or to selling a whole holding." error={errors.min_trade_units}>
+              <NumberInput value={options.min_trade_units} onChange={(min_trade_units) => set({ min_trade_units })} allowNegative={false} placeholder="0" />
+            </Field>
+            <Field label="Weight that cannot be bought" helpTip="A model security on the account's no-buy list is replaced by its substitute when the model names one. Otherwise its weight stays in cash, or is shared over the other model securities." error={errors.restricted_weight}>
+              <Select value={options.restricted_weight} onChange={(restricted_weight) => set({ restricted_weight })} options={RESTRICTED_WEIGHT} />
+            </Field>
             {options.cash === 'specified_pct' ? modelField : null}
             <Field span={options.cash === 'specified_pct' ? 2 : 'full'}>
-              <Checkbox checked={options.include_accounts_with_open_orders} onChange={(value) => set({ include_accounts_with_open_orders: value })} label="Include accounts that still have open orders" />
+              <Checkbox checked={options.include_accounts_with_open_orders} onChange={(value) => set({ include_accounts_with_open_orders: value })} label="Include accounts that still have open orders" description="Their open orders are counted as if already dealt, so only what is still missing is proposed." />
+            </Field>
+            <Field span="full">
+              <Checkbox checked={options.avoid_short_term_gains} onChange={(value) => set({ avoid_short_term_gains: value })} label="Avoid short-term gains"
+                description="Sales are cut to what realises no net short-term gain, using each account's lot method. Estimated gains are shown either way." />
             </Field>
           </FormSection>
           {canWrite ? (

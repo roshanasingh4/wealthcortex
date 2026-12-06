@@ -49,6 +49,12 @@ Each order then gets pre-trade checks, stored in `check_result`
 | `cash_depends_on_sells` (warning) | cash covers the buy only once open sell orders are executed | n/a |
 | `insufficient_quantity` | a sell is larger than held − open sell orders − frozen quantity | no |
 | `constraint` | a constraint rule would be broken with this order applied on top of the other open orders. Rules of severity `warning` give a warning instead | yes |
+| `expired` | the order's `valid_until` is before `asOf` | no |
+| `limit_price_band` | a limit more than `order_limit_price_band_pct` (default 20; 0 = off) from the last price, on the costly side (above for a buy, below for a sell). On the other side it is a warning: the order may simply not trade | no |
+| `stale_price` (warning) | a market order valued at a price older than `order_stale_price_days` (default 7; 0 = off) | n/a |
+| `duplicate_order`, `opposite_order` (warnings) | the account already has an open order in the security on the same side, or on the other side | n/a |
+| `cross_trade` (warning) | another account of the same family group has an open order on the other side in the security | n/a |
+| `four_eyes` (from `verifyOrders` only) | with `order_verify_four_eyes` on, the user who raised or last changed the order tries to verify it | no |
 
 - Values use the limit price, else the latest price on or before `asOf`. Charges are estimated with the
   parameter `order_est_charges_pct` (default 0.25, percent of value).
@@ -69,7 +75,12 @@ verifyOrders(db, ids, user, { asOf })          // -> { verified: [order], failed
 recheckOrders(db, ids, user, { asOf })         // draft or verified; a verified order that now fails returns to draft
 overrideOrder(db, id, reason, user)            // draft whose errors are all `constraint`; records an approved
                                                // pre_trade constraint_breach per rule; 422 if any other error
-updateOrder(db, id, patch, user, { asOf })     // draft only: quantity, amount, order_type, limit_price, reason_id, note
+updateOrder(db, id, patch, user, { asOf })     // draft only: quantity, amount, order_type, limit_price, reason_id, note, valid_until
+fitOrders(db, ids, user, { asOf })             // cut drafts failing for cash or quantity to what the account can do;
+                                               // -> { fitted: [{ id, field, from, to }], unchanged: [{ id, message }], orders }
+expireOrders(db, date, user)                   // draft and verified orders with valid_until < date are cancelled
+                                               // (cancel_reason "Validity ended on …", expired_at set); daily processing
+                                               // runs it as the optional step `expire_orders`. -> { date, expired, order_ids }
 cancelOrders(db, ids, reason, user)            // draft, verified or blocked; reason required; all or nothing
 getOrder(db, id) / getOrders(db, ids)
 listOrders(db, accountIds, filters)            // { rows, total, page, pageSize, counts: { status: n } }
@@ -86,10 +97,15 @@ cancelBlock(db, blockId, reason, user)         // nothing filled: block cancelle
                                                // Part filled: block closed at what was filled, part-filled orders
                                                // closed as `filled`, untouched orders back to `verified`
 blockExport(db, blockId)                       // { filename, columns, row } for the broker CSV
+blocksExport(db, filters, accountIds)          // one CSV of the open blocks of a broker (broker_id, or 'none'), a line each
 getBlock(db, id) / listBlocks(db, filters)     // block with orders and deals (each deal with allocations)
 
 enterDeal(db, blockId, deal, user)             // deal: { trade_date, settle_date?, quantity, price, brokerage?, taxes?,
-                                               //         other_charges?, deal_ref? }
+                                               //         other_charges?, accrued_interest?, outside_limit_reason?, deal_ref? }
+                                               // accrued_interest only for debt and discounted securities; shared
+                                               // over the allocations like a charge. A price on the costly side of a
+                                               // limit block is refused (422, path outside_limit_reason) until a reason
+                                               // is given, while `deal_limit_price_check` is on (default)
                                                // block must be sent; quantity <= open quantity (amount blocks:
                                                // quantity x price <= open amount); one unposted deal per block
 previewAllocation(db, dealId)                  // { deal, allocations, totals }, nothing saved
@@ -113,12 +129,27 @@ id is stored in `deal_allocation.txn_id`. Fills are then recomputed from posted 
 An amount order counts as filled when less than 1.00 of its amount is left. All or nothing: if one account's
 transaction is rejected the whole post rolls back.
 
+### Executions file (`executions.js`)
+
+The import template `executions` (target `deal`, registered with the import framework from this module) loads the
+broker's fills against sent blocks: `block_id`, `trade_date`, `quantity`, `price` required; `side` and
+`security_code` (checked against the block when given), `settle_date`, `brokerage`, `taxes`, `other_charges`,
+`accrued_interest`, `deal_ref` and `outside_limit_reason` optional. Validation refuses an unknown block, a block not
+sent or already closed, a side or security that does not match, fills of one block in the file adding up to more
+than is open on it, and a price on the costly side of a limit block without a reason (the `deal_limit_price_check`
+rule, said before approval). A reference already dealt on the block is a warning and the row is skipped. Batches
+need a checker's approval like every import. Posting runs `enterDeal` and `postDeal` per row in trade-date order,
+so allocation, charges and fills are exactly as if the dealer had entered the deal. Deleting a posted batch (second
+approver) cancels the deals with `cancelDeal`, latest first.
+
 ## Systematic plans (`plans.js`)
 
 `systematic_plan`: `account_id`, `kind` (`sip | swp | stp`), `security_id`, `target_security_id` (stp),
 `amount`, `frequency` (`monthly | quarterly | weekly`), `day_of_month`, `start_date`, `end_date`, `status`
 (`active | paused | completed`), `next_run_date`, `last_run_date`. CRUD is the resource `systematic-plans`;
-saving works out `next_run_date`. Both securities must be funds. Wherever a plan is referred to by
+saving works out `next_run_date`. Both securities must be funds. Since migration 109 a plan may end after
+`max_installments` (`installments_done` counts them; the plan completes when it reaches the number), and
+`skip_installments` skips the next instalments without orders (`skipped_count` counts them; the date still moves on). Wherever a plan is referred to by
 name (lookups, the audit trail) it reads `SIP, <account code>, <fund name>`, not a stored code and a row number.
 
 ```js
@@ -157,6 +188,11 @@ nextRunDate(plan, after, holidays = new Set())   // engine.js, pure
 | `GET /deals/:id/ticket.pdf` | any | Deal ticket (pdfkit) |
 | `GET /plans` + coverage, `status`, `kind` | any | Plans with account and fund names |
 | `POST /plans/run-due` `{ date? }` | operations, fund_manager | `generatePlanOrders` summary |
+| `POST /fit` `{ ids, as_of? }` | order roles | `fitOrders` result |
+| `POST /expire` `{ date? }` | operations, dealer; not for users limited to some clients | `expireOrders` result |
+| `GET /blocks/export.csv?broker_id&status` | any (blocks of visible accounts) | `blocksExport` file |
+
+Orders take an optional `valid_until` (good-till date, not before the order date).
 
 `as_of` (on create, check, verify, recheck and `PUT /:id`) is the date the pre-trade checks use for prices and
 holdings. When it is left out the routes use today, except that the firm's processing date is used when it is later
@@ -197,8 +233,7 @@ Admin passes every role check.
 
 - Orders are for BUY and SELL in equity, fund, debt, discounted and other securities. Derivatives, switches
   and IPO applications are not ordered here.
-- No four-eyes rule between the creator and the verifier of an order (the override of a constraint error does have one).
+- The four-eyes rule between the creator and the verifier of an order is off by default (`order_verify_four_eyes`).
 - The pre-trade date defaults to today; holdings and cash dated after it are not seen.
-- Accrued interest on debt trades is not entered on deals.
 - Cancelling a posted deal on a block that was closed short re-opens the fills of that block.
 - Broker file is one generic CSV layout; there is no per-broker format or electronic routing.

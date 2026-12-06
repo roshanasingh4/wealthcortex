@@ -72,13 +72,14 @@ export function Models() {
 let localKey = 0;
 const withKey = (line) => ({ ...line, key: `l${(localKey += 1)}` });
 const cashLine = (weight = '0') => withKey({ line_kind: 'cash', weight_pct: weight, min_pct: '', max_pct: '' });
-const blankLine = () => withKey({ line_kind: 'security', security_id: null, security_name: '', asset_class_id: null, asset_class: '', sector: '', weight_pct: '', min_pct: '', max_pct: '' });
+const blankLine = () => withKey({ line_kind: 'security', security_id: null, security_name: '', asset_class_id: null, asset_class: '', sector: '', weight_pct: '', min_pct: '', max_pct: '', substitute_security_id: null, substitute_security_name: '' });
 
 /** Lines as the editor holds them: every version has exactly one cash line, kept last. */
 function editableLines(lines) {
   const rest = (lines || []).filter((l) => l.line_kind !== 'cash').map((l) => withKey({
     line_kind: l.line_kind || 'security', security_id: l.security_id ?? null, security_name: l.security_name || '', asset_class_id: l.asset_class_id ?? null, asset_class: l.asset_class || '',
     sector: l.sector || '', weight_pct: trimWeight(l.weight_pct), min_pct: l.min_pct == null ? '' : trimWeight(l.min_pct), max_pct: l.max_pct == null ? '' : trimWeight(l.max_pct),
+    substitute_security_id: l.substitute_security_id ?? null, substitute_security_name: l.substitute_security_name || '',
   }));
   const cash = (lines || []).find((l) => l.line_kind === 'cash');
   return [...rest, cashLine(cash ? trimWeight(cash.weight_pct) : '0')];
@@ -95,6 +96,7 @@ export function modelBody(header, versions) {
       lines: v.lines.filter((l) => l.line_kind !== 'cash' || !/^0*(\.0*)?$/.test(String(l.weight_pct || '0'))).map((l) => ({
         line_kind: l.line_kind, security_id: l.line_kind === 'security' ? l.security_id : null, asset_class_id: l.line_kind === 'asset_class' ? l.asset_class_id : null,
         sector: l.line_kind === 'sector' ? l.sector : null, weight_pct: l.weight_pct, min_pct: blank(l.min_pct), max_pct: blank(l.max_pct),
+        substitute_security_id: l.line_kind === 'security' ? l.substitute_security_id || null : null,
       })),
     })),
   };
@@ -150,6 +152,14 @@ function WeightsTable({ version, kind, disabled, onChange, quiet = false }) {
           { key: 'weight_pct', label: 'Weight %', align: 'right', width: 110, render: (line) => num(line, 'weight_pct', 'Weight') },
           { key: 'min_pct', label: 'Min %', align: 'right', width: 96, render: (line) => (line.line_kind === 'cash' ? null : num(line, 'min_pct', 'Minimum')) },
           { key: 'max_pct', label: 'Max %', align: 'right', width: 96, render: (line) => (line.line_kind === 'cash' ? null : num(line, 'max_pct', 'Maximum')) },
+          {
+            // Bought instead when an account may not buy the line's security (a no-buy rule).
+            key: 'substitute', label: 'Substitute', width: 200,
+            render: (line) => (line.line_kind !== 'security' ? null : (
+              <RefPicker aria-label={`Substitute for line ${n(line)}`} resource="securities" value={line.substitute_security_id} label={line.substitute_security_name || undefined} disabled={disabled}
+                onChange={(id, option) => setLine(line.key, { substitute_security_id: id, substitute_security_name: option?.label || '' })} />
+            )),
+          },
         ]}
         rowActions={disabled ? undefined : (line) => (line.line_kind === 'cash' ? null : <IconButton size="sm" icon={Trash2} label={`Remove line ${n(line)}`} onClick={() => remove(line.key)} />)}
       />

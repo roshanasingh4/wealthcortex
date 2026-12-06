@@ -120,6 +120,29 @@ describe('Parameters', () => {
     expect(screen.queryByText('Saved')).not.toBeInTheDocument();
   });
 
+  it('asks for a second approver when parameter changes need one, and says the change is waiting', async () => {
+    const user = userEvent.setup();
+    const fetchMock = mockFetch(routes({
+      'PUT /api/parameters/4': [422, { error: { code: 'needs_second_approval', message: 'Changes to parameters need a second approver', details: [{ path: 'value', message: 'Ask for this change to be approved' }] } }],
+      'POST /api/admin/parameters/4/change-request': [202, { pending_approval: true, action_request: { id: 9, status: 'pending' } }],
+    }));
+    show();
+    const days = await screen.findByRole('textbox', { name: /Holding days after which/ });
+    await user.clear(days);
+    await user.type(days, '730{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: 'Ask for this change' });
+    const send = within(dialog).getByRole('button', { name: 'Send for approval' });
+    expect(send).toBeDisabled();
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'New rule from April');
+    await user.click(send);
+    expect(await screen.findByText('Change sent for approval')).toBeInTheDocument();
+    expect(screen.getByText('Waiting for approval: 730')).toBeInTheDocument();
+    expect(days).toHaveValue('365'); // the stored value stays until it is approved
+    const post = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/change-request'));
+    expect(JSON.parse(post[1].body)).toEqual({ value: '730', reason: 'New rule from April' });
+    expect(screen.queryByText(/Not saved/)).not.toBeInTheDocument();
+  });
+
   it('is read-only for a user who is not an administrator', async () => {
     const fetchMock = mockFetch(routes());
     show({ id: 7, login: 'ops', name: 'Test operator', roles: ['operations'] });

@@ -18,7 +18,9 @@ import { rebalance } from '../models/engine.js';
 - `model` (`code`, `name`, `strategy_id`, `kind` `static | dynamic`, `benchmark_id`, `notes`, `active`,
   maker-checker), `model_version` (`model_id`, `effective_date`, `note`), `model_line`
   (`line_kind` `security | asset_class | sector | cash`, `security_id`, `asset_class_id`, `sector`,
-  `weight_pct`, `min_pct`, `max_pct`). A version's weights total exactly 100 including its cash line.
+  `weight_pct`, `min_pct`, `max_pct`, `substitute_security_id`). A version's weights total exactly 100 including its cash line.
+  A security line may name a substitute: another security, not itself a line of that version, bought instead
+  when an account may not buy the line's security (migration 109).
   A static model has security lines and a cash line; a dynamic one may also have asset class and sector lines.
 - `model_assignment` (`model_id`, `scope_kind` `account | strategy | family_group`, `scope_id`, `valid_from`).
 - `allocation_preference` + `allocation_preference_line` (asset class target / min / max) +
@@ -26,7 +28,8 @@ import { rebalance } from '../models/engine.js';
 - `rebalance_run` (`kind` `rebalance | raise_cash | swap | deploy_cash`, `params`, `scope_kind`, `scope_id`,
   `as_of`, `status` `draft | orders_created | discarded`, `summary`, `batch_id`) and `rebalance_proposal`
   (one row per account and security: current quantity, value and %, target % and value, drift, price,
-  `trade_side`, `trade_qty`, `trade_value`, `post_pct`, `note`, `skipped_reason`, `order_id`).
+  `trade_side`, `trade_qty`, `trade_value`, `post_pct`, `note`, `skipped_reason`, `order_id`, `est_gain_short`,
+  `est_gain_long`).
 
 Only models that are `active` and `approved` are used. An account follows the model assigned to it
 directly, else to its family group, else to its strategy (the latest assignment on or before the date);
@@ -45,15 +48,26 @@ rebalance(portfolio, model, prices, options) // -> { lines, cash, totals }
 |---|---|---|
 | `cash` | `to_model` | `to_model`: the model's cash weight. `keep_current`: today's cash %. `fully_invest`: 0. `specified_pct`: `cash_pct`. Security weights are scaled so securities + target cash = 100% |
 | `drift_threshold` | 0 | Lines whose drift is smaller (in percentage points) are skipped |
+| `drift_threshold_rel` | 0 | Lines whose drift is smaller than this percent of their own target weight are skipped (10 leaves a 20% target alone between 18% and 22%) |
 | `min_trade_value`, `min_trade_pct` | 0 | Smaller trades (in money, or as % of the portfolio) are skipped |
+| `min_trade_units` | 0 | Trades of fewer units are skipped. Not applied to funds, nor to the sale of a whole holding |
+| `min_cash_amount` | 0 | A floor under the cash target. The account's own `min_cash_amount` and `min_cash_pct` rules are floors too, so the plan never proposes buys the pre-trade check would refuse. `totals.cash_floor` says when a floor raised the target |
+| `restricted_weight` | `cash` | Model weight on the account's no-buy list with no usable substitute: `cash` keeps it in cash; `spread` shares it over the other buyable model securities in proportion to their targets |
 | `not_in_model` | `sell` | Holdings the model does not name: `sell` them or `hold` them (they keep their weight) |
 | `charges_pct` | 0 | Estimated charges on both sides |
 | `sides` | `both` | `buys_only` or `sells_only` |
 | `rules` | `[]` | The account's constraint rules: `no_buy`, `no_sell` and `freeze_quantity` are respected |
+| `avoid_short_term_gains` | false | Each sale is cut to what realises no net short-term gain (needs the positions' `lots`) |
+| `lot_method` | `fifo` | The account's lot method (`fifo`, `lifo`, `highest_cost`, `average`): which lots a sale closes. Set by the service from the account, never from the request |
 
 Rules of the arithmetic:
 
 - Portfolio value = cash + positions at the given prices. All percentages are of that value.
+- With `not_in_model: 'hold'` the kept holdings take up room: the model shares what is left after them and cash.
+- Substitutes: when a model security is on the account's no-buy list, what the account already holds of it stays and
+  the part it would have to buy goes to the line's substitute (with a `note` on the substitute's line), provided
+  the substitute is not on the no-buy list itself. The service offers a substitute only while it is an active,
+  approved security.
 - A line by asset class or sector is spread over the securities already held in it, in proportion to their
   value. If nothing is held there the line is reported with a reason and its weight stays in cash.
 - A line is skipped with a plain-words `skipped_reason` when: the drift is below the threshold, it is inside
@@ -63,6 +77,14 @@ Rules of the arithmetic:
   to the nearest unit and never exceed the holding; a zero target sells the whole holding. Buys round down.
 - Sells first. Buys may spend cash + sale proceeds after charges − target cash. If they need more, every
   buy is scaled by the same factor and rounded down again.
+- Gains: when a position carries `lots` (`acquired_date`, `quantity`, `cost`, `term` on the trade date,
+  `long_term_on`), every sale line has `est_gain_short` and `est_gain_long`: Σ quantity × (price − lot cost per
+  unit) over the lots `selectLots` (transactions engine) closes with the lot method, before charges; the totals
+  add them up. `shortGainFreeQuantity(lots, unit, method)` is the most that can be sold with no net short-term
+  gain: lots are walked in closing order, long-term lots and short-term losses pass, and a short-term loss makes
+  room for a later short-term gain of the same size. With `average` every sale takes a share of every lot, so it
+  is all or nothing. With `avoid_short_term_gains` a sale above that quantity is cut (with a `note` naming the
+  lot that stops it and the date it turns long term) or skipped.
 - `totals.turnover_pct` = (buys + sells) ÷ portfolio value. `totals.total_abs_drift_pct` = Σ |current − target|
   over every security and cash.
 
@@ -87,7 +109,14 @@ previewRebalance(db, { coverage: { scope_kind, scope_id }, as_of, modelId?, opti
 // approved and active). Holdings, cash and prices as of `as_of`; the account's constraint rules and the
 // `order_est_charges_pct` parameter are applied. Accounts with no model, and (unless
 // options.include_accounts_with_open_orders) accounts with open orders, are listed in skipped_accounts.
-// options: cash, cash_pct, drift_threshold, min_trade_value, min_trade_pct, not_in_model (400 on bad values).
+// options: cash, cash_pct, drift_threshold, drift_threshold_rel, min_trade_value, min_trade_pct, min_trade_units,
+// min_cash_amount, restricted_weight, not_in_model, include_accounts_with_open_orders (400 on bad values).
+// With include_accounts_with_open_orders the account's open orders are counted as dealt (`simulate` from the
+// constraints evaluator) before the plan is made, so only what is still missing is proposed; totals.open_orders
+// says how many were counted. Open long lots as of `as_of` (`lotsForEngine`; derivatives left out) and the
+// account's lot method go to the engine, so each sale carries its estimated gains (stored on the proposal as
+// est_gain_short / est_gain_long, migration 113) and avoid_short_term_gains can hold sales back. A position with
+// open orders counted in is passed without lots.
 
 createOrdersFromRun(db, runId, user, { proposalIds = null } = {})
 // -> { run, orders, batch_id }. Draft runs only. The proposals with a trade (limited to proposalIds when given) go
@@ -157,7 +186,9 @@ force on the date), `allocation-vs-preference`.
 - A dynamic model does not choose new securities: a classification line with nothing held is reported and left in cash.
 - The engine values the portfolio as cash + positions; accrued income, margin and payables are not part of the base.
 - Orders are created with today's pre-trade checks, not the run's `as_of`.
-- Raise cash offers pro-rata and overweight-first; tax-aware selection (long-term lots with losses first) is not built.
+- Raise cash offers pro-rata and overweight-first; tax-aware selection (long-term lots with losses first) is not built
+  there (the rebalance has `avoid_short_term_gains` and gain estimates).
+- Gains are estimated on the preview's date, before charges and without the cost-inflation or grandfathering rules.
 - The subscription and redemption workflow that marks accounts for deployment or liquidation is not built
   (deploy cash and raise cash cover the trades).
 - Runs are not restricted by coverage when read by id.

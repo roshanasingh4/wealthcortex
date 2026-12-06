@@ -433,8 +433,19 @@ round half up or down by fund policy; money 2 decimals; average cost 4 decimals.
 **Sources.** SEBI (Mutual Funds) Regulations 1996 for the definition of NAV only; decimals and
 rounding direction are fund policy.
 
-**Tested.** `funds.diff.test.js`: 17 tests, 300 scenarios for each of 8 properties, identical
-strings; investor XIRR at 1e-7. Class allocation always sums exactly to net assets.
+*Fund expenses* (migration 112, `funds/expenses.js`). Accrued = Σ over calendar days from the first day to
+the earlier of the last day and the NAV date, both included, of annual amount / 365 (fixed) or rate % x base
+/ 365, the base of a day being NAV per unit x units after the dealing of the latest NAV published before
+it. Worked as a segment sum with one division and rounded half up to 2 places once; owed = accrued − paid
+on or before the date, deducted from net assets. Hand-checked: 36,50,000 in at 10.0000 on 1 April; audit
+36,500 a year and trustee 0.73% from 2 April. On 11 April: 1,000.00 + 730.00, NAV (36,50,000 − 1,730) /
+3,65,000 = 9.9953. On 21 April, 1,500 paid on 15 April: trustee (36,50,000 x 10 + 9.9953 x 3,65,000 x 10)
+x 0.00002 = 1,459.66, owed 3,459.66 − 1,500 = 1,959.66, NAV 9.9905 with or without the payment.
+
+**Tested.** `funds.diff.test.js`: 19 tests, 300 scenarios for each of 9 properties, identical
+strings; investor XIRR at 1e-7. Class allocation always sums exactly to net assets. The expense accrual is
+compared with a day-by-day exact sum (`refExpenseAccrued`) with and without end dates, bases before the
+start and days without a base.
 
 **Findings.** None.
 
@@ -443,7 +454,9 @@ strings; investor XIRR at 1e-7. Class allocation always sums exactly to net asse
   therefore not fair between investors who entered at different NAVs.
 - Half-up unit rounding can allot marginally more than was paid for (14,285.7143 × 7 =
   100,000.0001); `navPerUnit` has no round-down option; the class-fee year is 365 days.
-- Fund expense accruals, swing pricing and dilution levies are not modelled.
+- Swing pricing and dilution levies are not modelled. Fund expenses (audit, trustee, administration) are
+  now accrued into the NAV (below); a percentage expense works from the latest published NAV before each
+  day, so a fund that publishes rarely accrues on an older base, and the year is 365 days.
 - Dealing cut-off: an instruction received after the fund's cut-off time is dealt from the next
   calendar day's NAV (at the cut-off time is in time); there is no dealing-day calendar. Hand-checked:
   20,00,000 received late on a day at NAV 10.0000 is dealt next day at 10.5000 for 1,90,476.1905

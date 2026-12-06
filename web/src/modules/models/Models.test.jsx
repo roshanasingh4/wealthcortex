@@ -5,6 +5,7 @@ import { Route, Routes } from 'react-router-dom';
 import { Providers, mockFetch } from '../../test/helpers.jsx';
 import { ModelEditor, modelBody } from './Models.jsx';
 import { Rebalance, previewBody } from './Rebalance.jsx';
+import { gainText } from './RunView.jsx';
 import { diffDecimals, lineProblems, sumWeights, totalState, trimWeight } from './weights.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -42,8 +43,18 @@ describe('weights', () => {
     }]);
     expect(body).toEqual({
       code: 'M1', name: 'Model', kind: 'static', strategy_id: 3, benchmark_id: null, notes: null, active: true,
-      versions: [{ effective_date: '2026-01-01', note: null, lines: [{ line_kind: 'security', security_id: 7, asset_class_id: null, sector: null, weight_pct: '100', min_pct: null, max_pct: null }] }],
+      versions: [{ effective_date: '2026-01-01', note: null, lines: [{ line_kind: 'security', security_id: 7, asset_class_id: null, sector: null, weight_pct: '100', min_pct: null, max_pct: null, substitute_security_id: null }] }],
     });
+  });
+
+  it('sends the substitute of a security line, and never one for a classification line', () => {
+    const body = modelBody({ code: 'M2', name: 'Model', kind: 'dynamic', active: true }, [{
+      effective_date: '2026-01-01', note: '', lines: [
+        { line_kind: 'security', security_id: 7, substitute_security_id: 9, weight_pct: '60', min_pct: '', max_pct: '' },
+        { line_kind: 'asset_class', asset_class_id: 2, substitute_security_id: 9, weight_pct: '40', min_pct: '', max_pct: '' },
+      ],
+    }]);
+    expect(body.versions[0].lines.map((l) => l.substitute_security_id)).toEqual([9, null]);
   });
 });
 
@@ -105,9 +116,9 @@ describe('ModelEditor', () => {
     expect(await screen.findByText('Model saved. It is waiting for approval')).toBeInTheDocument();
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
     expect(JSON.parse(put[1].body).versions[0].lines).toEqual([
-      { line_kind: 'security', security_id: 21, asset_class_id: null, sector: null, weight_pct: '55', min_pct: null, max_pct: null },
-      { line_kind: 'security', security_id: 22, asset_class_id: null, sector: null, weight_pct: '35', min_pct: '30', max_pct: '40' },
-      { line_kind: 'cash', security_id: null, asset_class_id: null, sector: null, weight_pct: '10', min_pct: null, max_pct: null },
+      { line_kind: 'security', security_id: 21, asset_class_id: null, sector: null, weight_pct: '55', min_pct: null, max_pct: null, substitute_security_id: null },
+      { line_kind: 'security', security_id: 22, asset_class_id: null, sector: null, weight_pct: '35', min_pct: '30', max_pct: '40', substitute_security_id: null },
+      { line_kind: 'cash', security_id: null, asset_class_id: null, sector: null, weight_pct: '10', min_pct: null, max_pct: null, substitute_security_id: null },
     ]);
   });
 
@@ -158,6 +169,43 @@ describe('Rebalance', () => {
     expect(previewBody(coverage, { cash: 'specified_pct', cash_pct: '7' }, 4).options).toEqual({ cash: 'specified_pct', cash_pct: '7' });
   });
 
+  it('sends the cash floor, the relative band, the unit minimum and what to do with weight that cannot be bought', async () => {
+    const user = userEvent.setup();
+    const fetchMock = mockFetch({ 'POST /api/rebalance/preview': [201, run] });
+    render(<Providers route="/rebalance" user={manager}><Rebalance /></Providers>);
+    await user.type(screen.getByLabelText(/^Ignore drift within/), '10');
+    await user.type(screen.getByLabelText(/^Keep at least this much cash/), '25000');
+    await user.type(screen.getByLabelText(/^Smallest trade \(units\)/), '5');
+    await user.click(screen.getByRole('checkbox', { name: /Avoid short-term gains/ }));
+    await user.click(screen.getByRole('button', { name: 'Preview rebalance' }));
+    await screen.findByText('Preview ready: 2 trades proposed');
+    const preview = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/rebalance/preview'));
+    expect(JSON.parse(preview[1].body).options).toMatchObject({ drift_threshold_rel: '10', min_cash_amount: '25000', min_trade_units: '5', restricted_weight: 'cash', avoid_short_term_gains: true });
+  });
+
+  it('shows the gains each sale would realise, by term', async () => {
+    const user = userEvent.setup();
+    const taxed = {
+      ...run,
+      summary: { ...run.summary, totals: { ...run.summary.totals, est_gain_short: '1040.0000', est_gain_long: '2080.0000' } },
+      accounts: [{
+        ...run.accounts[0],
+        totals: { ...run.accounts[0].totals, est_gain_short: '1040.0000', est_gain_long: '2080.0000' },
+        lines: run.accounts[0].lines.map((l) => (l.trade_side === 'sell' ? { ...l, est_gain_short: '1040.0000', est_gain_long: '2080.0000' } : l)),
+      }],
+    };
+    mockFetch({ 'POST /api/rebalance/preview': [201, taxed] });
+    render(<Providers route="/rebalance" user={manager}><Rebalance /></Providers>);
+    await user.click(screen.getByRole('button', { name: 'Preview rebalance' }));
+    await screen.findByText('Preview ready: 2 trades proposed');
+    expect(screen.getByText('Short-term gains')).toBeInTheDocument();
+    const table = screen.getByRole('region', { name: 'Proposal for AC01' });
+    const alpha = within(table).getByText('Alpha Industries').closest('tr');
+    expect(within(alpha).getByText(/short term, .* long term/)).toBeInTheDocument();
+    expect(gainText('0.0000', '0.0000')).toBeNull();
+    expect(gainText('-200.0000', null)).toMatch(/short term$/);
+  });
+
   it('previews, lets lines be left out, and creates orders from the lines kept', async () => {
     const user = userEvent.setup();
     const fetchMock = mockFetch({
@@ -171,7 +219,7 @@ describe('Rebalance', () => {
 
     expect(await screen.findByText('Preview ready: 2 trades proposed')).toBeInTheDocument();
     const preview = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/rebalance/preview'));
-    expect(JSON.parse(preview[1].body)).toEqual({ scope_kind: 'firm', options: { cash: 'to_model', drift_threshold: '1', not_in_model: 'sell', include_accounts_with_open_orders: false } });
+    expect(JSON.parse(preview[1].body)).toEqual({ scope_kind: 'firm', options: { cash: 'to_model', drift_threshold: '1', not_in_model: 'sell', restricted_weight: 'cash', include_accounts_with_open_orders: false, avoid_short_term_gains: false } });
 
     const table = screen.getByRole('region', { name: 'Proposal for AC01' });
     const alpha = within(table).getByText('Alpha Industries').closest('tr');

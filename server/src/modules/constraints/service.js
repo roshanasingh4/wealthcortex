@@ -331,7 +331,7 @@ export async function recordPreTradeException(db, { rule_id, account_id, date, a
 }
 
 const BREACH_SQL = `
-  select b.*, a.code as account_code, a.name as account_name, r.kind, r.severity, r.scope_kind, u.name as approved_by_name,
+  select b.*, a.code as account_code, a.name as account_name, r.kind, r.severity, r.scope_kind, r.limit_unit, u.name as approved_by_name,
     b.detail->>'message' as message, r.cure_days,
     (b.status = 'open' and b.cure_by is not null and b.cure_by < coalesce((select processing_date from firm order by id limit 1), current_date)) as overdue,
     (coalesce(case when b.status = 'resolved' then b.resolved_at::date end, (select processing_date from firm order by id limit 1), current_date) - coalesce(b.first_date, b.date)) as days_open

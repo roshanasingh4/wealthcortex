@@ -1,5 +1,6 @@
 // Pure unit arithmetic for funds. No database. Everything is decimal.js; results are decimal strings.
 
+import { addDays, daysBetween } from '../../lib/dates.js';
 import { D, Decimal, ZERO } from '../../lib/money.js';
 import { xirr } from '../performance/returns.js';
 
@@ -159,4 +160,45 @@ export function investorXirr(flows, endDate, endValue) {
   if (D(endValue).gt(0)) all.push({ date: endDate, amount: D(endValue) });
   const r = all.length >= 2 ? xirr(all) : null;
   return r === null ? { rate: null, rate_pct: null } : { rate: r.toFixed(8), rate_pct: r.times(100).toFixed(4) };
+}
+
+export const EXPENSE_BASES = ['fixed', 'pct_net_assets'];
+
+/**
+ * A fund expense (audit, trustee, administration, ...) accrued from its first day up to `upTo`, both days included.
+ * Each calendar day carries 1/365 of a year (a leap year is charged 366/365, as for class fees):
+ *   basis 'fixed':          annual_amount / 365 a day
+ *   basis 'pct_net_assets': rate_pct / 100 x the base of the day / 365, where the base of a day is the fund's net
+ *                           assets in the latest published NAV dated before that day; a day with no earlier NAV
+ *                           carries nothing (counted in days_without_base)
+ * The total is worked out exactly and rounded half up to 2 decimals once, so the figure on a date never depends on
+ * which earlier dates had a NAV computed.
+ * @param expense { basis, annual_amount, rate_pct, accrue_from, accrue_to? }
+ * @param upTo 'YYYY-MM-DD'
+ * @param bases [{ date, net_assets }] published fund net assets, any order
+ * @returns { accrued: '0.00', days, days_without_base }
+ */
+export function expenseAccrued(expense, upTo, bases = []) {
+  const last = expense.accrue_to && expense.accrue_to < upTo ? expense.accrue_to : upTo;
+  if (!expense.accrue_from || last < expense.accrue_from) return { accrued: '0.00', days: 0, days_without_base: 0 };
+  const days = daysBetween(expense.accrue_from, last) + 1;
+  if (expense.basis === 'fixed') {
+    return { accrued: D(expense.annual_amount).times(days).div(365).toDecimalPlaces(2).toFixed(2), days, days_without_base: 0 };
+  }
+  // Base k (dated b_k) applies to the days after b_k up to and including the next base date; sum base x days, divide once.
+  const sorted = [...bases].filter((b) => b.date < last).sort((a, b) => a.date.localeCompare(b.date));
+  let weighted = ZERO;
+  let covered = 0;
+  sorted.forEach((b, i) => {
+    const next = sorted[i + 1]?.date ?? last;
+    const from = addDays(b.date, 1) > expense.accrue_from ? addDays(b.date, 1) : expense.accrue_from;
+    const to = next < last ? next : last;
+    if (to < from) return;
+    const n = daysBetween(from, to) + 1;
+    weighted = weighted.plus(D(b.net_assets).times(n));
+    covered += n;
+  });
+  return {
+    accrued: weighted.times(D(expense.rate_pct)).div(36500).toDecimalPlaces(2).toFixed(2), days, days_without_base: days - covered,
+  };
 }

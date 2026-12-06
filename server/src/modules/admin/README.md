@@ -36,6 +36,28 @@ All of them are refused (403) to a user limited to some clients.
 Exported: `accessReview`, `dormantUsers`, `dormantDays`, `deactivateUsers(tx, ids, reason, actor)`,
 `bulkScopes(tx, body, actor)`, `parameterHistory`, `retentionReport`, `registerReviewRoutes`.
 
+## Parameter changes with a second approver (`parameterChanges.js`)
+
+Migration 114 adds the parameter `parameter_changes_need_approval` (Security, boolean, default false). While it
+is true:
+
+- `PUT /api/parameters/:id` that changes a value answers 422 `needs_second_approval`, except switching that
+  parameter itself on (saving the value it already has is allowed too).
+- `POST /api/admin/parameters/:id/change-request` `{ value, reason }` (admin, not for users limited to some
+  clients) records an `action_request` of kind `parameter_change` (202 `{ pending_approval, action_request }`;
+  201 with the parameter when `second_approval_required` is off). 400 for a value that does not suit the type or
+  no reason, 422 when the value is already the parameter's, 409 when a request for the parameter is waiting.
+- A checker or another administrator approves it under `/api/action-requests`. The value is checked again, the
+  request is closed as out of date when the parameter changed since it was made, and the change is audited as
+  `parameter` / `update` by the approver (with `requested_by` and `action_request_id`), so the parameter history
+  lists it.
+
+The Parameters screen opens a dialog for the reason when a save is refused this way and shows the value that is
+waiting for approval.
+
+Exported: `parameterChangesNeedApproval(db)`, `assertDirectChangeAllowed(db, existing, value)`,
+`registerParameterChange(checkValue)`, `registerParameterChangeRoutes(router)`.
+
 ## Tests
 
 ```

@@ -815,10 +815,12 @@ const SORTS = { trade_date: 't.trade_date', id: 't.id', net_amount: 't.net_amoun
 /**
  * Search transactions within a set of accounts.
  * @param filters { account_id, security_id, type, family, from, to, status, source, batch_id, q, page, pageSize, sort, dir }
+ * @param opts { all = false }: every matching row in one statement instead of a page (for reports and exports; the
+ *   same rows in the same order as reading every page in turn, without a count and an ever larger offset per page)
  * @returns { rows, total, page, pageSize, totals: { cash_in, cash_out, net } } - totals are over every row the filters
  *   match (not only the page) that still stands: reversed transactions and their mirrors cancel and are left out
  */
-export async function listTransactions(db, accountIds, filters = {}) {
+export async function listTransactions(db, accountIds, filters = {}, { all = false } = {}) {
   // `accountIds` is the coverage the caller resolved; every filter below is an extra AND, so none can widen it.
   // Values only ever travel as bound parameters. The two pieces of SQL text a request can pick (sort column and
   // direction) come from the fixed lists here, looked up as own properties.
@@ -859,6 +861,17 @@ export async function listTransactions(db, accountIds, filters = {}) {
   const dir = filters.dir === 'asc' || filters.dir === 'ASC' ? 'asc' : 'desc';
   const sort = typeof filters.sort === 'string' && Object.prototype.hasOwnProperty.call(SORTS, filters.sort) ? SORTS[filters.sort] : SORTS.trade_date;
   const from = `from txn t join txn_type tt on tt.id = t.txn_type_id where ${where.join(' and ')}`;
+  if (all) {
+    const rows = await many(db, `${TXN_SELECT} where ${where.join(' and ')} order by ${sort} ${dir}, t.id ${dir}`, params);
+    let cashIn = ZERO;
+    let cashOut = ZERO;
+    for (const t of rows) {
+      if (t.status !== 'posted') continue;
+      const n = D(t.net_amount);
+      if (n.gt(0)) cashIn = cashIn.plus(n); else if (n.lt(0)) cashOut = cashOut.plus(n);
+    }
+    return { rows, total: rows.length, page: 1, pageSize: rows.length, totals: { cash_in: fix(cashIn, 4), cash_out: fix(cashOut, 4), net: fix(cashIn.plus(cashOut), 4) } };
+  }
   const { total, cash_in: cashIn, cash_out: cashOut } = await one(db, `
     select count(*)::int as total,
       coalesce(sum(t.net_amount) filter (where t.status = 'posted' and t.net_amount > 0), 0) as cash_in,

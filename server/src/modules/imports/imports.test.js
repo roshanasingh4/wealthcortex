@@ -35,7 +35,7 @@ describe('templates', () => {
     const byCode = Object.fromEntries(res.body.map((t) => [t.code, t]));
     expect(Object.keys(byCode).sort()).toEqual([
       'account_banks', 'account_custody', 'accounts', 'bank_balances', 'benchmark_values', 'capital_flows', 'corporate_actions', 'custodian_holdings',
-      'custodian_transactions', 'dividends_interest', 'family_groups', 'opening_cash', 'opening_holdings', 'owners', 'prices', 'securities', 'transactions',
+      'custodian_transactions', 'dividends_interest', 'executions', 'family_groups', 'opening_cash', 'opening_holdings', 'owners', 'prices', 'securities', 'transactions',
     ]);
     expect(byCode.prices).toMatchObject({ name: 'Prices and NAVs', target: 'price', requires_approval: false, postable: true, available: true });
     expect(byCode.prices.columns.map((c) => [c.key, c.required])).toEqual([['security', true], ['date', true], ['close', true], ['settle', false], ['source', false]]);

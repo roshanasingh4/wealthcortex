@@ -72,7 +72,7 @@ simpleReturn(beginValue, endValue, netFlow = 0)          // (end - begin - flow)
 dietz(beginValue, endValue, netFlow = 0)                 // gain / (begin + flow / 2)
 flowWeight(date, from, to)                               // (to - date + 1) / (to - from), clamped to 0..1
 modifiedDietz(beginValue, endValue, flows, from, to)     // flows: [{ date, amount }]
-twrDaily(days, { base = 100 })                           // days: [{ date, value, flow, addBack? }], days[0] = opening valuation
+twrDaily(days, { base = 100, series = true })            // days: [{ date, value, flow, addBack? }], days[0] = opening valuation
   // -> { return, index, days: [{ date, open, flow, close, return, index, flagged, empty }], flagged: [date] }
 dayReturn(open, flow, close, addBack = 0)                // one day by the same rules -> { open, flow, close, return, flagged, empty }
 activeSpan(days)                                         // -> { start, end } indexes of the part with capital, or null when there is none
@@ -104,7 +104,7 @@ rate becomes a per-period rate by simple division; downside deviation counts eve
 ## `service.js`
 
 ```js
-computeReturns(db, accountIds, { from, to, method, beforeExpenses = false })
+computeReturns(db, accountIds, { from, to, method, beforeExpenses = false, totalOnly = false })
 // method: 'simple' | 'dietz' | 'modified_dietz' | 'twr_daily' | 'xirr' (default: the parameter)
 // -> { from, to, method, before_expenses, annualize_after_days,
 //      rows:  [{ account_id, account_code, account_name, begin_value, end_value, net_flow, expenses, gain, days,

@@ -11,7 +11,7 @@
 // they undo what can be undone (import deleted, corporate action reversed, fee run cancelled) so they can be
 // repeated, and the processing date moves forward one business day per run.
 //
-// Options: --port (default 4100), --users 1,10,50, --seconds 20 (per load level), --iterations 15,
+// Options: --port (default 4100), --users 1,10,50, --seconds 20 (per load level), --iterations 15, --read-timeout 300,
 // --pool N (PG_POOL_MAX of the API), --only <text> (reads whose name contains it), --import-rows 5000,
 // --server-dir <path> (start the API from another checkout of server/, to compare two versions of the code).
 // See docs/performance.md.
@@ -81,21 +81,32 @@ async function main() {
   try {
     const tokens = {};
     for (const u of ['admin', 'ops', 'checker', 'fm', 'rm', 'rm2', 'compliance']) tokens[u] = await login(api.base, u, password);
-    const call = (user, method, url, body, opts) => timed(api.base, tokens[user], method, url, body, opts);
+    // A session can end during a very slow request (idle timeout): sign in again once and repeat, instead of
+    // recording every later request as a 401. Reads give up after --read-timeout seconds (default 300).
+    const call = async (user, method, url, body, opts = {}) => {
+      const o = { ...(method === 'GET' ? { timeoutMs: Number(args['read-timeout'] ?? 300) * 1000 } : {}), ...opts };
+      let r = await timed(api.base, tokens[user], method, url, body, o);
+      if (r.status === 401) {
+        tokens[user] = await login(api.base, user, password);
+        r = await timed(api.base, tokens[user], method, url, body, o);
+      }
+      return r;
+    };
 
     if (suites.includes('reads')) {
       api.resetPeak();
       const results = [];
-      line(cell('p50', 8), cell('p95', 8), cell('max', 8), cell('db p50', 8), cell('queries', 7), cell('KB', 8), ' read');
+      line(cell('p50', 8), cell('p95', 8), cell('max', 8), cell('db p50', 8), cell('queries', 7), cell('KB', 8), cell('peak MB', 8), ' read');
       for (const s of READS.filter((r) => !args.only || r.name.includes(args.only))) {
         const n = s.heavy ? Math.min(5, Number(args.iterations)) : Number(args.iterations);
+        api.resetPeak();
         const first = await call(s.user ?? 'admin', 'GET', s.path(ctx, 0)); // warm-up, kept apart: the first call may fill a cache
         const samples = [];
         const began = Date.now();
         for (let i = 0; i < n && Date.now() - began < 120000; i += 1) samples.push(await call(s.user ?? 'admin', 'GET', s.path(ctx, i + 1)));
-        const r = { name: s.name, first_ms: Math.round(first.ms), ...summarise(samples), error: samples.find((x) => x.error || x.status >= 400)?.json?.error?.message ?? samples.find((x) => x.error)?.error };
+        const r = { name: s.name, first_ms: Math.round(first.ms), ...summarise(samples), rss_peak_mb: api.peakRss(), error: samples.find((x) => x.error || x.status >= 400)?.json?.error?.message ?? samples.find((x) => x.error)?.error };
         results.push(r);
-        line(cell(r.p50, 8), cell(r.p95, 8), cell(r.max, 8), cell(r.db_p50, 8), cell(r.queries, 7), cell(r.kb, 8), ` ${s.name}${r.errors ? `  [${r.errors} errors ${r.statuses} ${r.error ?? ''}]` : ''}`);
+        line(cell(r.p50, 8), cell(r.p95, 8), cell(r.max, 8), cell(r.db_p50, 8), cell(r.queries, 7), cell(r.kb, 8), cell(r.rss_peak_mb, 8), ` ${s.name}${r.errors ? `  [${r.errors} errors ${r.statuses} ${r.error ?? ''}]` : ''}`);
       }
       out.suites.reads = { results, rss_peak_mb: api.peakRss() };
       console.log(`API memory after reads: ${api.rss()} MB (peak ${api.peakRss()} MB)`);

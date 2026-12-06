@@ -172,6 +172,7 @@ export function OrderBook() {
         columns={[
           { key: 'id', label: 'Order', width: 64, mono: true },
           { key: 'order_date', label: 'Date', width: 94, format: 'date', hideBelow: 1100 },
+          { key: 'valid_until', label: 'Good until', width: 100, format: 'date', hideBelow: 1300 },
           { key: 'account_code', label: 'Account', width: 92, mono: true, render: (row) => <Link to={`/clients/accounts/${row.account_id}`}>{row.account_code}</Link> },
           { key: 'security_name', label: 'Security', truncate: 170 },
           { key: 'side', label: 'Side', width: 60, render: (row) => <SideBadge side={row.side} /> },

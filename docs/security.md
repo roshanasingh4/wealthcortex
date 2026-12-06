@@ -324,6 +324,32 @@ production mode the Parameters screen also advises, without blocking, against em
   tasks at once is all or nothing; the history of a task is read from the audit log and follows the task's own
   visibility.
 
+### Parameter changes, order controls and broker fills (`modules/admin`, `modules/orders`, `modules/constraints`)
+
+- **Parameter changes can need a second approver.** With `parameter_changes_need_approval` on (off by default, so
+  an upgrade changes nothing until an administrator turns it on), a direct save of any parameter is refused (422
+  `needs_second_approval`) and the administrator asks for the change with a reason
+  (`POST /api/admin/parameters/:id/change-request`, administrators who see every client). A checker or another
+  administrator approves it in the inbox of actions waiting for a second approver; the person who asked never
+  can. The value is checked against the parameter's type when asked for and again when approved, and a request
+  whose parameter changed in the meantime is closed as out of date. Switching the approval on takes effect at
+  once; switching it off needs approval like any other change. The change is written to `audit_log` by the
+  approver, with the requester and the request id, so it shows in the parameter history. If
+  `second_approval_required` is off, the request is carried out at once by the requester, as for every other
+  second-approver action.
+- **Four eyes on order verification** is a parameter (`order_verify_four_eyes`, off by default): when on, whoever
+  raised or last changed an order cannot verify it (`allow_self_approval` applies). Turning it on is a candidate
+  for the approval above.
+- **Broker fills from a file** (import template `executions`) go through the import framework: upload and posting
+  only for operations and administrators who see every client, posting only after a checker approves the batch,
+  and deleting a posted batch only with a second approver. Each fill is entered and posted with the same
+  functions and checks as a deal typed by a dealer (open quantity, limit price with a reason, allocation); a
+  reference already dealt on the block is skipped rather than dealt twice.
+- **Breach decisions** (approve as an exception, resolve) stay with compliance and follow the breach's account; an
+  exception can be time-limited and covers only the figure measured when it was approved: the review opens it
+  again when it runs out or the account moves further outside the limit. Every step is kept in
+  `constraint_breach_event` and the decisions in `audit_log`.
+
 ## Deployment checklist
 
 [deploy.md](deploy.md) is the step-by-step guide (Docker image, `docker-compose.prod.yml`, backups, upgrades); the

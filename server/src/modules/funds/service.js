@@ -15,6 +15,7 @@ import {
   UNITS_IN, allocateClasses, costOfUnits, distributionPayout, holdingValue, investorXirr, navPerUnit, positions, redemptionProceeds,
   unitRollForward, unitsAllotted, unitsForAmount,
 } from './calc.js';
+import { expensesPayable } from './expenses.js';
 
 const inTx = (db, fn) => (typeof db.release === 'function' ? fn(db) : withTx(fn));
 const f2 = (v) => D(v).toFixed(2);
@@ -189,11 +190,14 @@ export async function fundNetAssets(db, fund, date, { afterDealing = false } = {
   const paid = afterDealing ? { amount: 0 } : await one(db, `
     select coalesce(sum(proceeds), 0) as amount from fund_unit_txn
     where fund_id = $1 and kind = 'redemption' and status = 'allotted' and nav_date = $2`, [fund.id, date]);
-  const net = D(value.net_value).minus(D(pending.amount)).plus(D(paid.amount));
+  // Fund expenses accrued and not yet paid (expenses.js); a fund without expense rows is not affected.
+  const expenses = await expensesPayable(db, fund.id, date);
+  const net = D(value.net_value).minus(D(pending.amount)).plus(D(paid.amount)).minus(D(expenses.payable));
   return {
     net_assets: f4(net), account_value: f4(value.net_value), market_value: f4(value.market_value), cash: f4(value.cash), accrued: f4(value.accrued),
     other_assets: f4(value.other_assets ?? 0), payables: f4(value.payables), subscriptions_awaiting_units: f4(pending.amount),
-    redemptions_paid_today: f4(paid.amount), holdings,
+    redemptions_paid_today: f4(paid.amount), expenses_accrued: f4(expenses.accrued), expenses_paid: f4(expenses.paid), expenses_payable: f4(expenses.payable),
+    ...(expenses.lines.length ? { expense_lines: expenses.lines } : {}), holdings,
   };
 }
 
@@ -1023,7 +1027,8 @@ export async function netAssetStatement(db, fundId, asOf) {
   return {
     fund: { id: fund.id, name: fund.name, unit_precision: fund.unit_precision }, as_of: asOf, investments: lines, market_value: f2(assets.market_value), cash: f2(assets.cash), accrued: f2(assets.accrued),
     other_assets: f2(assets.other_assets), total_assets: f2(totalAssets), payables: f2(assets.payables), subscriptions_awaiting_units: f2(assets.subscriptions_awaiting_units),
-    total_liabilities: f2(D(assets.payables).plus(D(assets.subscriptions_awaiting_units))),
-    net_assets: f2(totalAssets.minus(D(assets.payables)).minus(D(assets.subscriptions_awaiting_units))), units: unitRows,
+    expenses_payable: f2(assets.expenses_payable),
+    total_liabilities: f2(D(assets.payables).plus(D(assets.subscriptions_awaiting_units)).plus(D(assets.expenses_payable))),
+    net_assets: f2(totalAssets.minus(D(assets.payables)).minus(D(assets.subscriptions_awaiting_units)).minus(D(assets.expenses_payable))), units: unitRows,
   };
 }

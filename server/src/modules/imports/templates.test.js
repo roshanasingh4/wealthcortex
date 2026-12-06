@@ -130,6 +130,35 @@ describe('opening balances', () => {
     ]);
   });
 
+  it('books the transaction tax as cost or as an expense, row by row', async () => {
+    const account = await makeAccount({ name: 'Tax treatment account' });
+    await postTxn({ account_id: account.id, type: 'DEPOSIT', trade_date: '2024-05-02', gross_amount: '100000' });
+    // Row 2: expense, so cost = 1,000 + 10 brokerage + 15 taxes - 10 stt = 1,015. Row 3: empty, the account's own
+    // setting (cost): 1,000 + 10 + 15 = 1,025. Row 4: a treatment the template does not know. Row 5: a treatment
+    // on a row with no tax at all.
+    const up = await uploadBatch(ops, 'transactions', csvOf([
+      ['Account', 'Type', 'Security', 'Trade date', 'Qty', 'Rate', 'Brokerage', 'STT', 'Stamp duty', 'Tax treatment', 'Reference'],
+      [account.code, 'BUY', sec, '2024-05-06', '10', '100', '10', '10', '5', 'Expense', 'TT-1'],
+      [account.code, 'BUY', sec, '2024-05-07', '10', '100', '10', '10', '5', '', 'TT-2'],
+      [account.code, 'BUY', sec, '2024-05-08', '10', '100', '10', '10', '5', 'later', 'TT-3'],
+      [account.code, 'BUY', sec, '2024-05-08', '10', '100', '10', '', '', 'cost', 'TT-4'],
+    ]));
+    expect(up.status).toBe(201);
+    expect(up.body.mapping).toMatchObject({ 'Tax treatment': 'stt_treatment' });
+    expect(problems(await rowsOf(ops, up.body.id))).toEqual([
+      [4, 'stt_treatment: "later" is not one of: cost, expense'],
+      [5, 'stt_treatment: Give the transaction tax on this row, or leave the treatment empty'],
+    ]);
+    for (const [who, step] of [[ops, 'submit'], [checker, 'approve']]) expect((await who.post(`/api/imports/batches/${up.body.id}/${step}`)).status).toBe(200);
+    expect((await ops.post(`/api/imports/batches/${up.body.id}/post`)).body).toMatchObject({ posted_rows: 2, error_rows: 2 });
+    const { rows } = await query(`select t.external_ref, t.stt_treatment, t.net_amount, l.cost_total as cost from txn t join tax_lot l on l.open_txn_id = t.id
+      where t.account_id = $1 and t.external_ref like 'TT-%' order by t.external_ref`, [account.id]);
+    expect(rows).toEqual([
+      { external_ref: 'TT-1', stt_treatment: 'expense', net_amount: '-1025.0000', cost: '1015.0000' },
+      { external_ref: 'TT-2', stt_treatment: 'cost', net_amount: '-1025.0000', cost: '1025.0000' },
+    ]);
+  });
+
   it('brings holdings in at their original cost and date, and cash as capital', async () => {
     const account = await makeAccount({ name: 'Transferred in' });
     const bond = await makeBond({ code: 'BOND30', maturity_date: '2030-03-31' });

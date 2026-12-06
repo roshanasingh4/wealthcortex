@@ -24,8 +24,9 @@ export async function positionLines(db, accountIds, asOf) {
     quantity: null, avg_cost: null, price: null, price_date: null, cost: f4(amount), market_value: f4(amount), unrealized_gain: f4(0),
     accrued_income: f4(0), value: f4(amount), synthetic: true,
   });
+  const byAccount = groupBy(holdings, (h) => h.account_id); // one pass, not a scan of every holding per account
   for (const a of accounts) {
-    const held = holdings.filter((h) => h.account_id === a.account_id);
+    const held = byAccount.get(a.account_id) ?? [];
     const otherAccrued = D(a.accrued).minus(sumBy(held, 'accrued_income'));
     if (!D(a.cash).isZero()) synthetic(a, 'CASH', 'Cash', CASH_CLASS, D(a.cash));
     if (!D(a.other_assets).isZero()) synthetic(a, 'OTHER_ASSETS', 'Margin and application money', OTHER_CLASS, D(a.other_assets));

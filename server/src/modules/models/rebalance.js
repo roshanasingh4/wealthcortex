@@ -11,6 +11,8 @@ import { frozenQuantity, plain, restriction, simulate } from '../constraints/eva
 import { accountContexts, securityMeta } from '../constraints/service.js';
 import { OPEN_STATUSES, createOrders, openOrderTrades } from '../orders/service.js';
 import { getPrices } from '../securities/prices.js';
+import { holdingRule, longTermOn, termOf } from '../transactions/engine.js';
+import { HOLDING_COLS, termThresholds } from '../transactions/service.js';
 import { CASH_MODES, DEFAULT_OPTIONS, RESTRICTED_WEIGHT_MODES, raiseCashPlan, rebalance } from './engine.js';
 import { modelsForAccounts, preferencesForAccounts } from './service.js';
 
@@ -25,7 +27,7 @@ export function normalizeOptions(raw = {}) {
   // Only own, named keys are read: nothing inherited, and nothing the request did not literally contain.
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const input = {};
-  for (const k of ['cash', 'not_in_model', 'cash_pct', 'drift_threshold', 'drift_threshold_rel', 'min_trade_value', 'min_trade_pct', 'min_trade_units', 'min_cash_amount', 'restricted_weight', 'include_accounts_with_open_orders']) {
+  for (const k of ['cash', 'not_in_model', 'cash_pct', 'drift_threshold', 'drift_threshold_rel', 'min_trade_value', 'min_trade_pct', 'min_trade_units', 'min_cash_amount', 'restricted_weight', 'include_accounts_with_open_orders', 'avoid_short_term_gains']) {
     if (Object.prototype.hasOwnProperty.call(source, k)) input[k] = source[k];
   }
   const number = (key, { max = null } = {}) => {
@@ -55,6 +57,7 @@ export function normalizeOptions(raw = {}) {
   }
   if (out.cash === 'specified_pct' && out.cash_pct === undefined) errors.push({ path: 'options.cash_pct', message: 'Say what percentage to keep in cash' });
   if (input.include_accounts_with_open_orders !== undefined) out.include_accounts_with_open_orders = input.include_accounts_with_open_orders === true || input.include_accounts_with_open_orders === 'true';
+  if (input.avoid_short_term_gains !== undefined) out.avoid_short_term_gains = input.avoid_short_term_gains === true || input.avoid_short_term_gains === 'true';
   if (errors.length) throw badRequest('Some options are not valid', errors);
   return out;
 }
@@ -110,6 +113,47 @@ async function openOrderAccounts(db, accountIds) {
   return new Set((await many(db, 'select distinct account_id from trade_order where account_id = any($1) and status = any($2)', [accountIds, OPEN_STATUSES])).map((r) => r.account_id));
 }
 
+/**
+ * Open long lots of the accounts as of a date, with the term each has on that date and the date it turns long term,
+ * for the engine's gain estimates and its short-term-gain limit. Exact for a past date: closures after it are ignored.
+ * Derivatives are left out (their lots are not capital gains in the same way).
+ * @returns { lots: Map(account_id -> Map(security_id -> [lot])), methods: Map(account_id -> lot_method) }
+ */
+export async function lotsForEngine(db, accountIds, asOf) {
+  const lots = new Map();
+  const methods = new Map((await many(db, 'select id, lot_method from account where id = any($1)', [accountIds])).map((a) => [a.id, a.lot_method || 'fifo']));
+  if (!accountIds.length) return { lots, methods };
+  const rows = await many(db, `
+    select l.account_id, l.security_id, l.acquired_date, l.open_date, l.open_txn_id,
+      (l.quantity_open - coalesce(c.quantity, 0))::numeric(24,6)::text as quantity,
+      (l.cost_total - coalesce(c.cost, 0))::numeric(20,4)::text as cost, ${HOLDING_COLS}
+    from tax_lot l
+    join security s on s.id = l.security_id join security_type st on st.id = s.security_type_id
+    left join security_subtype ss on ss.id = s.security_subtype_id
+    left join lateral (select sum(c.quantity) as quantity, sum(c.cost) as cost from lot_closure c where c.tax_lot_id = l.id and c.close_date <= $2) c on true
+    where l.account_id = any($1) and l.side = 'long' and l.open_date <= $2 and l.quantity_open - coalesce(c.quantity, 0) > 0
+      and st.family not in ('future','option')
+    order by l.account_id, l.security_id, l.acquired_date, l.open_date, l.open_txn_id, l.id`, [accountIds, asOf]);
+  const thresholds = await termThresholds(db);
+  for (const r of rows) {
+    const rule_ = holdingRule(r, thresholds);
+    if (!lots.has(r.account_id)) lots.set(r.account_id, new Map());
+    const bySecurity = lots.get(r.account_id);
+    if (!bySecurity.has(r.security_id)) bySecurity.set(r.security_id, []);
+    bySecurity.get(r.security_id).push({
+      acquired_date: r.acquired_date, open_date: r.open_date, open_txn_id: r.open_txn_id, quantity: r.quantity, cost: r.cost,
+      term: termOf(r.acquired_date, asOf, rule_), long_term_on: longTermOn(r.acquired_date, rule_),
+    });
+  }
+  return { lots, methods };
+}
+
+/** Each position of a portfolio with its lots (positions with open trades counted in lose them: they no longer match). */
+function withLots(portfolio, lots, changed = new Set()) {
+  if (!lots) return portfolio;
+  return { ...portfolio, positions: portfolio.positions.map((p) => (changed.has(Number(p.security_id)) || !lots.get(Number(p.security_id)) ? p : { ...p, lots: lots.get(Number(p.security_id)) })) };
+}
+
 /** Everything the engine needs for a set of accounts: contexts, models, prices and classification of model securities. */
 async function loadForEngine(db, accountIds, asOf, forceModelId = null) {
   const contexts = await accountContexts(db, accountIds, asOf);
@@ -135,7 +179,8 @@ async function storeRun(db, { kind, params, coverage, asOf, summary, accounts },
       await insert(db, 'rebalance_proposal', {
         run_id: run.id, account_id: a.account_id, security_id: l.security_id, label: l.label ?? null, current_qty: l.current_qty, current_value: l.current_value,
         current_pct: l.current_pct, target_pct: l.target_pct, target_value: l.target_value, drift_pct: l.drift_pct, price: l.price, trade_side: l.trade_side,
-        trade_qty: l.trade_qty, trade_value: l.trade_value, post_pct: l.post_pct, note: l.note, skipped_reason: l.skipped_reason, created_by: user?.id ?? null,
+        trade_qty: l.trade_qty, trade_value: l.trade_value, post_pct: l.post_pct, note: l.note, skipped_reason: l.skipped_reason,
+        est_gain_short: l.est_gain_short ?? null, est_gain_long: l.est_gain_long ?? null, created_by: user?.id ?? null,
       });
     }
   }
@@ -154,6 +199,7 @@ const runSummary = (accounts, skipped) => {
       accounts: accounts.length, total_value: f4(total), sell_value: sumOf(accounts, 'sell_value'), buy_value: sumOf(accounts, 'buy_value'), est_charges: sumOf(accounts, 'est_charges'),
       cash_before: sumOf(accounts, 'cash_before'), cash_after: sumOf(accounts, 'cash_after'), turnover_pct: total.gt(0) ? f4(traded.times(100).div(total)) : f4(0),
       trades: accounts.reduce((n, a) => n + a.totals.trades, 0), skipped: accounts.reduce((n, a) => n + a.totals.skipped, 0),
+      est_gain_short: sumOf(accounts, 'est_gain_short'), est_gain_long: sumOf(accounts, 'est_gain_long'),
     },
   };
 };
@@ -186,6 +232,7 @@ export async function previewRebalance(db, { coverage = {}, as_of, modelId = nul
   const busy = opts.include_accounts_with_open_orders ? new Set() : await openOrderAccounts(db, accountIds);
   const charges = await chargesPct(db);
   const pending = opts.include_accounts_with_open_orders ? await openOrderTrades(db, accountIds) : new Map();
+  const { lots, methods } = await lotsForEngine(db, accountIds, as_of);
   const accounts = [];
   const skipped = [];
   for (const id of accountIds) {
@@ -197,12 +244,13 @@ export async function previewRebalance(db, { coverage = {}, as_of, modelId = nul
     // Open orders are counted as if they had been dealt, so the plan tops up what is still missing instead of
     // proposing the same trades a second time.
     const open = pending.get(id) ?? [];
-    const portfolio = open.length ? simulate(ctx.portfolio, open) : ctx.portfolio;
-    const result = rebalance(portfolio, model, prices, { ...opts, charges_pct: charges, rules: ctx.rules });
+    const simulated = open.length ? simulate(ctx.portfolio, open) : ctx.portfolio;
+    const portfolio = withLots(simulated, lots.get(id), new Set(open.map((t) => Number(t.security_id))));
+    const result = rebalance(portfolio, model, prices, { ...opts, charges_pct: charges, rules: ctx.rules, lot_method: methods.get(id) ?? 'fifo' });
     if (open.length) result.totals.open_orders = open.length;
     accounts.push({ account_id: id, model_id: model.model_id, model_name: model.model_name, effective_date: model.effective_date, ...result });
   }
-  return storeRun(db, { kind: 'rebalance', params: { options: { ...DEFAULT_OPTIONS, ...opts, rules: undefined, charges_pct: charges }, model_id: modelId }, coverage, asOf: as_of, summary: runSummary(accounts, skipped), accounts }, user);
+  return storeRun(db, { kind: 'rebalance', params: { options: { ...DEFAULT_OPTIONS, ...opts, rules: undefined, lot_method: undefined, charges_pct: charges }, model_id: modelId }, coverage, asOf: as_of, summary: runSummary(accounts, skipped), accounts }, user);
 }
 
 const RUN_SQL = 'select r.*, u.name as created_by_name from rebalance_run r left join app_user u on u.id = r.created_by';

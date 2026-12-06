@@ -145,10 +145,15 @@ export async function settleAccruals(db, accountIds) {
     from txn t join txn_type tt on tt.id = t.txn_type_id
     where t.account_id = any($1) and t.status = 'posted' and tt.code = 'INTEREST' and t.security_id = any($2)
     order by t.trade_date, t.id`, [accountIds, [...new Set(open.map((r) => r.security_id))]]);
+  const interestOf = new Map(); // 'account:security' -> its interest transactions in date order, in one pass
+  for (const t of interest) {
+    const k = `${t.account_id}:${t.security_id}`;
+    (interestOf.get(k) ?? interestOf.set(k, []).get(k)).push(t);
+  }
   let settled = 0;
   for (const { account_id: accountId, security_id: securityId } of open) {
     const key = `${accountId}:${securityId}`;
-    const candidates = interest.filter((t) => t.account_id === accountId && t.security_id === securityId).map((t) => ({ date: t.date, id: t.id }));
+    const candidates = (interestOf.get(key) ?? []).map((t) => ({ date: t.date, id: t.id }));
     // A day that ends with nothing held, having closed something, settles whatever had accrued.
     let quantity = ZERO;
     const list = events.get(key) ?? [];

@@ -90,6 +90,7 @@ export function consequence(action, batch) {
     if (target === 'benchmark_value') return `${plural(n, 'benchmark value')} will be saved, replacing any value already stored for the same date.${errors}`;
     if (target === 'master') return `${plural(n, 'record')} will be created, or updated where the code already exists.${errors}`;
     if (target === 'corporate_action') return `${plural(n, 'corporate action')} will be created as drafts for review. Nothing is applied to accounts yet.${errors}`;
+    if (target === 'deal') return `${plural(n, 'fill')} will be entered as deals on their blocks, allocated over the orders and posted to client accounts. A fill whose broker reference is already dealt on its block is skipped.${errors}`;
     return `${plural(n, 'row')} will be posted.${errors}`;
   }
   if (action === 'delete_posted') {
@@ -97,6 +98,7 @@ export function consequence(action, batch) {
     if (target === 'transaction') return `Each of the ${plural(p, 'transaction')} this batch posted is reversed with a linked entry, so holdings and cash go back to what they were. If a later transaction depends on one of them, nothing is changed and you are told which rows are in the way.`;
     if (target === 'price' || target === 'benchmark_value') return `The ${plural(p, 'value')} this batch saved are removed, and any it replaced are put back. Valuations for those dates change.`;
     if (target === 'master') return `The ${plural(p, 'record')} this batch created are deleted and the ones it changed are put back. If any of them is already in use, nothing is changed and you are told which rows are in the way.`;
+    if (target === 'deal') return `Each of the ${plural(p, 'deal')} this batch entered is cancelled: its transactions are reversed and the fills are taken off the orders and blocks, which can then be dealt again.`;
     return `Everything this batch posted (${plural(p, 'row')}) is undone.`;
   }
   return '';

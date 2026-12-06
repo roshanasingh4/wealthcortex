@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Providers, mockFetch } from '../../test/helpers.jsx';
-import { Constraints } from './Constraints.jsx';
+import { Constraints, decisionBody } from './Constraints.jsx';
 import { groupDigits, ruleSentence, trimNumber } from './sentence.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -95,6 +95,59 @@ describe('Constraints', () => {
 
     await user.click(screen.getByRole('button', { name: 'Run review' }));
     expect(await screen.findByText(/12 accounts checked, 1 opened, 2 still in breach, 3 resolved/)).toBeInTheDocument();
+  });
+
+  it('sends a reason and an end date with a decision only when they are given', () => {
+    expect(decisionBody('approve', { note: ' Client asked ', reason_code: '', approved_until: '' })).toEqual({ note: 'Client asked' });
+    expect(decisionBody('approve', { note: 'x', reason_code: 'client_instruction', approved_until: '2026-06-30' })).toEqual({ note: 'x', reason_code: 'client_instruction', approved_until: '2026-06-30' });
+    expect(decisionBody('resolve', { note: 'x', reason_code: 'market_movement', approved_until: '2026-06-30' })).toEqual({ note: 'x', reason_code: 'market_movement' });
+  });
+
+  it('shows the ageing, how a breach arose, its cure date and its history, and filters overdue ones', async () => {
+    const user = userEvent.setup();
+    const breach = {
+      id: 8, date: '2026-04-30', first_date: '2026-03-31', days_open: 30, cause: 'market', cure_by: '2026-04-15', overdue: true, limit_unit: 'pct',
+      account_id: 1, account_code: 'AC01', account_name: 'Sample', status: 'open', context: 'post_trade', sentence: rule.sentence, message: 'Alpha Industries is 15% of the portfolio; the limit is 10%', note: null,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/constraints/breaches/ageing': { open: 3, approved: 1, overdue: 1, due_soon: 2, by_cause: { trade: 1, market: 2 }, by_age: { '0-7': 1, '8-30': 1, '31-90': 1, '90+': 0 } },
+      'GET /api/constraints/breaches/reasons': [{ code: 'client_instruction', name: 'Client instruction' }],
+      'GET /api/constraints/breaches/8/history': {
+        breach: { ...breach },
+        events: [
+          { id: 1, date: '2026-03-31', event: 'opened', actual: '12.000000', limit_value: '10.000000', note: null, by_name: null },
+          { id: 2, date: '2026-04-30', event: 'worsened', actual: '15.000000', limit_value: '10.000000', note: null, by_name: null },
+        ],
+      },
+      'GET /api/constraints/breaches': { rows: [breach], total: 1, page: 1, pageSize: 50 },
+      'POST /api/constraints/breaches/8/approve': { ...breach, status: 'approved' },
+    });
+    render(<Providers route="/constraints/breaches" user={compliance}><Constraints tab="breaches" /></Providers>);
+    expect(await screen.findByText('2 due within 7 days')).toBeInTheDocument();
+    expect(screen.getByText('1 after a trade, 2 from market movement')).toBeInTheDocument();
+    const row = (await screen.findByText('Alpha Industries is 15% of the portfolio; the limit is 10%')).closest('tr');
+    expect(within(row).getByText(/Market movement · 30 days open/)).toBeInTheDocument();
+    expect(within(row).getByText(/Overdue since/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Past cure date' }));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/constraints/breaches?') && String(url).includes('overdue=1'))).toBe(true);
+
+    const again = (await screen.findByText('Alpha Industries is 15% of the portfolio; the limit is 10%')).closest('tr');
+    await user.click(within(again).getByRole('button', { name: 'History of the breach on AC01' }));
+    const history = await screen.findByRole('dialog', { name: 'Breach history' });
+    expect(await within(history).findByText('Got worse')).toBeInTheDocument();
+    expect(within(history).getByText('Measured 15.00% against a limit of 10.00%')).toBeInTheDocument();
+    await user.click(within(history).getByRole('button', { name: 'Close' }));
+
+    await user.click(within(again).getByRole('button', { name: /^Approve the breach on / }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve as an exception' });
+    await user.selectOptions(await within(dialog).findByLabelText('Reason'), 'client_instruction');
+    await user.type(within(dialog).getByLabelText(/^Exception runs until/), '2026-06-30');
+    await user.type(within(dialog).getByLabelText(/^Note/), 'Holding until the lock-in ends');
+    await user.click(within(dialog).getByRole('button', { name: 'Approve exception' }));
+    await screen.findByText('Breach approved as an exception');
+    const post = fetchMock.mock.calls.find(([url, init]) => init?.method === 'POST' && String(url).includes('/approve'));
+    expect(JSON.parse(post[1].body)).toEqual({ note: 'Holding until the lock-in ends', reason_code: 'client_instruction', approved_until: '2026-06-30' });
   });
 
   it('hides write actions from a viewer', async () => {

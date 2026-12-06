@@ -6,8 +6,8 @@ Investors are accounts with `service_type = 'fund_investor'`; they hold units, n
 transactions of their own. This module adds the unit layer: NAV per unit, subscriptions, redemptions, transfers,
 the unit holder register, the investor capital account and distributions.
 
-Files: `calc.js` (pure decimal.js arithmetic), `service.js` (everything that reads or writes), `reports.js`
-(report registrations), `index.js` (routes and the two CRUD resources; re-exports `service.js`, and `calc.js` as
+Files: `calc.js` (pure decimal.js arithmetic), `service.js` (everything that reads or writes), `expenses.js` (fund
+expenses accrued into the NAV and their payments), `reports.js` (report registrations), `index.js` (routes and the two CRUD resources; re-exports `service.js`, and `calc.js` as
 `calc`). Migration `070_funds.sql`: `fund`, `fund_class`, `fund_nav`, `fund_unit_txn`, `fund_distribution`,
 `fund_distribution_payout`, and the parameter `funds_nav_maker_checker` (boolean, default true).
 
@@ -31,6 +31,7 @@ import { computeNav, publishNav, subscribe, allotPending, unitRegister } from '.
   net assets(d) = accountValue(fund account, d).net_value
                   - subscription money received (dated <= d) whose units are not yet in the units outstanding
                   + redemption money already paid for units redeemed at the NAV of d
+                  - fund expenses accrued up to d and not paid on or before d (see "Fund expenses")
   units(d)      = units of allotted transactions with nav_date < d
   NAV(d)        = net assets(d) / units(d), rounded half up to 4 places; the unit face value while units(d) = 0
   ```
@@ -64,6 +65,24 @@ import { computeNav, publishNav, subscribe, allotPending, unitRegister } from '.
   was made). A partial redemption must be worth at least `min_redemption` and must not leave less than
   `fund.min_holding`, both at the latest NAV published on or before its date; redeeming everything is always
   allowed and the 422 says how many units that is. Empty or zero minimums are not checked.
+- **Fund expenses** (`fund_expense`, `fund_expense_payment`, migration 112). Expenses the fund bears (audit,
+  trustee, administration, ...) accrue every calendar day from `accrue_from` to `accrue_to` (both included; open
+  when empty), a 365th of the year a day: `fixed` = `annual_amount` a year; `pct_net_assets` = `rate_pct` a year of
+  the base of the day, the base being NAV per unit x the units outstanding after the dealing of the latest
+  published NAV dated before that day (summed over classes; a day before any published NAV carries nothing and is
+  counted in `days_without_base`). The accrual is worked out exactly when a NAV is computed
+  (`calc.expenseAccrued`, rounded half up to 2 places once, per expense) and nothing is stored per day. What is
+  owed = accrued to `d` - paid on or before `d`; it is deducted from net assets and shown in `fund_nav.detail`
+  (`expenses_accrued`, `expenses_paid`, `expenses_payable`, `expense_lines`) and as a liability in the net asset
+  statement. A payment posts an `EXPENSE` transaction on the fund account (`source_ref =
+  'fund_expense_payment:<id>'`): cash and the amount owed fall together, so paying does not move the NAV; paying
+  ahead of the accrual makes the amount owed negative (a prepayment, which adds to net assets). Cancelling a
+  payment reverses its transaction. A published NAV already includes an expense up to its date, so once one is
+  published on or after an expense's first day only its name, notes and an end date on or after that NAV may
+  change, and a new expense must start after the latest published NAV. Hand-checked in `expenses.test.js`;
+  `test/reference/funds.diff.test.js` compares the segment sum with a day-by-day exact sum over 300 scenarios.
+  These are separate from the management fee the fees module accrues into payables (already in `accountValue`):
+  do not record the same fee in both.
 - **Investors of a fund** are the `fund_investor` accounts whose `strategy_id` is the fund's strategy, plus any
   account holding or awaiting units. Commitments and drawdowns are read from the clients module's tables.
 
@@ -133,7 +152,7 @@ investorStatement(db, fundId, accountId, from, to)
 // opening units + subscribed + reinvested + transferred in - redeemed - transferred out = closing units; value = units x the NAV in force.
 // A redemption row carries `cost` (average cost of the units) and `gain` = paid out (after the exit load) - cost; totals.realised_gain adds them up.
 investorHoldings(db, accountId)                     // what one investor account holds, per fund
-netAssetStatement(db, fundId, asOf)                 // assets by asset class and security type, liabilities, net assets, units and NAV
+netAssetStatement(db, fundId, asOf)                 // assets by asset class and security type, liabilities (incl. expenses_payable), net assets, units and NAV
 
 declareDistribution(db, { fund_id, record_date, payment_date, kind: 'income' | 'capital', amount_per_unit, tds_rate?, class?, notes? }, user)
 getDistribution(db, id)                             // with payouts: a preview from the record-date register until paid, the stored rows after
@@ -143,6 +162,19 @@ cancelDistribution(db, id, user)   listDistributions(db, fundId)
 fundAccountIds(db, fund)        // the fund account and every investor account
 checkFund(db, data, { existing })                   // CRUD hook
 ```
+
+`expenses.js`:
+
+```js
+expensesPayable(db, fundId, date)   // -> { accrued, paid, payable, lines: [{ id, name, basis, accrued, paid, payable, days, days_without_base }] }
+listExpenses(db, fundId, asOf)      // -> { as_of, accrued, paid, payable, rows: [fund_expense + accrued, paid, payable, days_without_base, payments] }
+saveExpense(db, fund, input, user, existingId?)   // create or change; 400 bad input, 404, 422 when a published NAV already includes what would change
+payExpense(db, fund, expense, { date, amount, narration? }, user)   // posts the EXPENSE transaction; run inside a transaction
+cancelExpensePayment(db, paymentId, reason, user)  // reverses it; 400 without a reason, 422 when already cancelled
+publishedBases(db, fundId, before)  // [{ date, net_assets }] the bases of a percentage expense
+```
+
+`calc.expenseAccrued(expense, upTo, bases)` -> `{ accrued, days, days_without_base }` is the pure accrual.
 
 The investor's XIRR dates a subscription on its own date and everything else on the NAV or payment date; a
 transfer counts as money out (in) at the NAV value of the units, and a distribution at its gross amount.
@@ -176,6 +208,10 @@ transfer counts as money out (in) at the NAV value of the units, and a distribut
 | `GET :id/register?as_of` | any | `unitRegister` (default: the processing date) |
 | `GET :id/investors/:accountId/statement?from&to` | any | `investorStatement` (default: launch date to the processing date) |
 | `GET investor-holdings/:accountId` | any | `{ rows }` |
+| `GET :id/expenses?as_of` | any | `listExpenses` (default: the processing date) |
+| `POST :id/expenses`, `PUT :id/expenses/:expenseId` `{ name, basis, annual_amount \| rate_pct, accrue_from, accrue_to?, notes? }` | admin, operations, fund_manager | 201 / the row |
+| `POST :id/expenses/:expenseId/payments` `{ date, amount, narration? }` | admin, operations | 201 the payment with `txn_id` |
+| `POST :id/expense-payments/:paymentId/cancel` `{ reason }` | admin, operations | the cancelled payment |
 | `GET :id/distributions`, `POST :id/distributions` | any / admin, operations | list / 201 declared with its payout preview |
 | `GET distributions/:distId` | any | the distribution with payouts (`preview: true` until paid) |
 | `POST distributions/:distId/pay` `{ reason }` | admin, operations | 202 `{ pending_approval: true, action_request }`; paid when a second person approves |
@@ -212,9 +248,11 @@ WC_TEST_DB=wealthcortex_test_funds WC_ONLY_MODULES=org,admin,clients,securities,
   instruction on a Friday is dealt at the first NAV published on or after Saturday. The time received is typed in,
   as the firm's local time; it is not taken from a clock.
 - Minimums are checked when the instruction is recorded, at the latest published NAV, not again at allotment.
-- Fund expenses (audit, trustee, administration) are not accrued into the NAV by this module; only what the fees
-  module or a manual expense accrual puts into payables is deducted. No distribution waterfall, carry or
-  equalisation.
+- Fund expenses accrue on a 365-day year (a leap year carries 366/365) and a percentage expense works from the
+  latest published NAV before each day, not from the day's own net assets; a fund that publishes NAVs rarely
+  accrues on an older base. Expenses are fund-wide: they are not charged to one unit class (the class split takes
+  them in proportion like any other part of net assets). An expense payment does not ask for a second approver.
+  No distribution waterfall, carry or equalisation.
 - Reports and exports print units through the shared quantity format (up to 4 decimals); figures are stored and
   worked out to the fund's `unit_precision`, and the fund screens show that many decimals.
 
