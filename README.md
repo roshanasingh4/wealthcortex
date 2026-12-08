@@ -1,10 +1,8 @@
 # WealthCortex
 
-A source-available version of WealthSpectrum — a portfolio and wealth management platform for
-portfolio managers, alternative funds, advisors and family offices.
-
-WealthCortex is an independent project. It is not affiliated with or endorsed by the
-makers of WealthSpectrum.
+An open, self-hostable back office for portfolio managers, alternative funds, advisors and
+family offices: client records, accounting, valuation, performance, compliance and reports in
+one place, with every calculation open to review.
 
 ## What it does
 
