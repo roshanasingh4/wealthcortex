@@ -1,8 +1,33 @@
 # WealthCortex
 
-An open, self-hostable back office for portfolio managers, alternative funds, advisors and
-family offices: client records, accounting, valuation, performance, compliance and reports in
-one place, with every calculation open to review.
+A source-available, self-hostable back office for portfolio managers, alternative funds, advisors
+and family offices: client records, accounting, valuation, performance, compliance and reports in
+one place, with every calculation open to review. It is built first for Indian portfolio
+management services, alternative investment funds and investment advisers: it reads exchange
+bhavcopies, the AMFI NAV file and registrar reports as published, and produces regulatory output
+in the regulators' layouts.
+
+## Why WealthCortex exists
+
+Every investment firm needs back-office software for accounting, valuation, performance and
+regulatory reporting, and there are few vendors to choose from. I have seen small firms pay large
+amounts for it because there is no comparable alternative, and those firms still cannot inspect how
+the figures in their own books are calculated.
+
+WealthCortex starts from a different premise: a firm should be able to run its own back office,
+read how every figure is calculated, and check the results independently, including against the
+system it uses today.
+
+## Screenshots
+
+All data shown is the invented demo firm created by `npm run db:seed`.
+
+| | |
+|---|---|
+| ![Home: assets, gains, cash and the day's operations for the firm](docs/images/home.png) | ![A sale being entered, with the lots it closes, the realised gain and the ledger entries shown before it is saved](docs/images/transaction-entry.png) |
+| **Home**: the firm's position and the day's work queues | **Transaction entry**: lots closed, gains and ledger entries previewed before saving |
+| ![Performance: time-weighted returns by period against a benchmark](docs/images/performance.png) | ![Parallel run: figures recomputed and compared with another system, each difference with a likely cause](docs/images/parallel-run.png) |
+| **Performance**: returns by period against a benchmark | **Parallel run**: another system's figures recomputed and compared, with a likely cause for each difference |
 
 ## What it does
 
@@ -39,6 +64,27 @@ one place, with every calculation open to review.
 - **Access and sign-in**: role-based access limited to a user's own clients, sessions that
   can be ended per device, two-step sign-in with an authenticator app, single sign-on
   (OpenID Connect), encryption of tax ids and bank account numbers.
+
+## Checking the numbers independently
+
+Financial software should not ask to be trusted. WealthCortex gives a firm two ways to check it.
+
+**Parallel run against the system you use today.** Export a book from your current system along
+with the results it reported (holdings, realised gains, cash, returns, fees, NAV). WealthCortex
+loads the book into an isolated workspace, recomputes everything with the production code, and
+compares figure by figure, suggesting a likely cause for each difference. You review the
+differences and sign off. Nothing from the run reaches live data, and the exports can be anonymised
+on your own machine before they leave it ([docs/anonymising-exports.md](docs/anonymising-exports.md)).
+This is useful even to a firm with no plan to switch: it is an independent recomputation of
+its own books. Details: [server/src/modules/parallel-run/README.md](server/src/modules/parallel-run/README.md).
+
+**Independent reference implementations.** Each core calculation (tax lots, returns, valuation,
+accruals, corporate actions, fees, fund NAV, levies) has a second implementation in
+`server/test/reference`. Each one is written differently on purpose: exact rational arithmetic
+instead of decimal division, day-by-day loops instead of closed forms, brute-force root search
+instead of Newton's method. Seeded random tests require the two to agree.
+[docs/calculation-review.md](docs/calculation-review.md) records what each calculation does, the
+rule it follows, what was found and fixed, and what still needs a domain expert.
 
 See [docs/spec.md](docs/spec.md) for the functional spec, [docs/data-model.md](docs/data-model.md)
 for the original data model sketch, [docs/architecture.md](docs/architecture.md) for
@@ -122,6 +168,9 @@ Dockerfile, docker-compose.prod.yml   the production image and stack (docs/deplo
 
 Early and moving fast. Do not use it for real client money without your own review and
 testing. All sample data in this repository is invented.
+
+What is not built yet is listed by area in [docs/roadmap.md](docs/roadmap.md), and what still needs
+confirmation in each calculation is listed in [docs/calculation-review.md](docs/calculation-review.md).
 
 ## Security
 
